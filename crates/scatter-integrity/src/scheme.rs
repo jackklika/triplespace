@@ -6,8 +6,9 @@
 //!   signed-note signature type, and how a signature is checked.
 //! - A [`Signer`] is a private key of one scheme.
 //! - A [`PublicKey`] is public key bytes with their scheme.
-//! - [`Schemes`] is the set a verifier accepts. Its default is [`Ed25519`] alone, which
-//!   is every log this version writes.
+//! - [`Schemes`] is the set a verifier accepts. Its default is `Ed25519` alone, which
+//!   is every log this version writes, and is empty when the crate is built without the
+//!   `ed25519` feature.
 //!
 //! Both kinds of signer go through it: the instance key (checkpoints, segment manifests,
 //! instance and founding attestations) and an actor's own key (client signatures). Each
@@ -19,7 +20,9 @@
 
 use std::fmt;
 
+#[cfg(feature = "ed25519")]
 use ed25519_dalek::{Signature, SigningKey, Verifier as _, VerifyingKey};
+#[cfg(feature = "ed25519")]
 use scatter_log::registry::ALG_ED25519;
 
 /// A signature algorithm.
@@ -87,6 +90,7 @@ impl PublicKey {
     }
 
     /// An Ed25519 public key, or `None` when the bytes are not a valid point.
+    #[cfg(feature = "ed25519")]
     #[must_use]
     pub fn ed25519(bytes: [u8; 32]) -> Option<Self> {
         Self::new(&Ed25519, &bytes)
@@ -187,9 +191,13 @@ impl Schemes {
 }
 
 impl Default for Schemes {
-    /// Ed25519 alone.
+    /// Ed25519 alone; no scheme at all without the `ed25519` feature.
     fn default() -> Self {
-        Self(vec![&Ed25519])
+        #[cfg(feature = "ed25519")]
+        let built_in: Vec<&'static dyn Scheme> = vec![&Ed25519];
+        #[cfg(not(feature = "ed25519"))]
+        let built_in: Vec<&'static dyn Scheme> = Vec::new();
+        Self(built_in)
     }
 }
 
@@ -209,12 +217,14 @@ impl Eq for Schemes {}
 
 /// Ed25519 (RFC 8032): signed-note type `0x01`, a 32-byte public key and a 64-byte
 /// signature.
+#[cfg(feature = "ed25519")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Ed25519;
 
 /// The signed-note signature type of Ed25519.
 pub const NOTE_TYPE_ED25519: &[u8] = &[0x01];
 
+#[cfg(feature = "ed25519")]
 impl Scheme for Ed25519 {
     fn alg(&self) -> &'static str {
         ALG_ED25519
@@ -243,6 +253,7 @@ impl Scheme for Ed25519 {
     }
 }
 
+#[cfg(feature = "ed25519")]
 impl Signer for SigningKey {
     fn scheme(&self) -> &'static dyn Scheme {
         &Ed25519
@@ -259,7 +270,7 @@ impl Signer for SigningKey {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "ed25519"))]
 pub(crate) mod testing {
     //! A second scheme, for tests of the seam only. It is not a signature scheme: the
     //! "public key" is the secret, and a "signature" is a hash anyone with the key can
@@ -326,7 +337,7 @@ pub(crate) mod testing {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "ed25519"))]
 mod tests {
     use super::testing::{Toy, ToyKey};
     use super::*;

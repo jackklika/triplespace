@@ -11,8 +11,14 @@
 //! - [`mod@verify`]: levels 1 and 2 of 0006 §9.3 over a store and its checkpoints;
 //! - [`bundle`]: export bundles, written from any store and verified on their own;
 //! - [`records`]: the `records` export, a selection of records with their proofs.
+//!
+//! Two features, both on by default (0006 A39): `ed25519` is the Ed25519 scheme and the
+//! default set of schemes, and `backup-key` is [`backup_key`]. Without them the crate
+//! links no elliptic-curve code, and a caller passes its own scheme in a
+//! [`Schemes`].
 
 pub mod attest;
+#[cfg(feature = "backup-key")]
 pub mod backup_key;
 pub mod bundle;
 pub mod checkpoint;
@@ -33,5 +39,7 @@ pub use checkpoints::{CheckpointStore, CheckpointStoreError, FileCheckpoints, Me
 pub use keys::{ChainError, KeyChain};
 pub use note::{Note, NoteError, NoteSigner, NoteVerifier};
 pub use proof::ProofError;
-pub use scheme::{Ed25519, PublicKey, Scheme, Schemes, Signer};
+#[cfg(feature = "ed25519")]
+pub use scheme::Ed25519;
+pub use scheme::{PublicKey, Scheme, Schemes, Signer};
 pub use verify::{Level, Problem, Report, Verify, verify};

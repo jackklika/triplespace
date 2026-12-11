@@ -9,19 +9,37 @@ authors.workspace = true
 description = "Signed checkpoints, inclusion and consistency proofs, the key chain, attestation signatures, export bundles and verify"
 publish = false
 
+# Both features are on by default, and every crate of this workspace uses both. They exist
+# for a consumer that may not link elliptic-curve code (0006 A39): without them the crate
+# has no curve dependency, and the consumer gives `scheme::Schemes` a scheme of its own.
+[features]
+default = ["ed25519", "backup-key"]
+# The Ed25519 scheme, and with it the default set of schemes a verifier accepts.
+ed25519 = ["dep:ed25519-dalek"]
+# The backup key set (0103 A5, A6): X25519, XChaCha20-Poly1305 and secret sharing.
+backup-key = [
+    "dep:chacha20poly1305",
+    "dep:x25519-dalek",
+    "dep:hkdf",
+    "dep:vsss-rs",
+    "dep:rand_core",
+    "dep:getrandom",
+    "dep:serde_json",
+]
+
 [dependencies]
 scatter-log.workspace = true
-ed25519-dalek.workspace = true
+ed25519-dalek = { workspace = true, optional = true }
 sha2.workspace = true
 base64.workspace = true
 thiserror.workspace = true
-chacha20poly1305.workspace = true
-x25519-dalek.workspace = true
-hkdf.workspace = true
-vsss-rs.workspace = true
-rand_core.workspace = true
-getrandom.workspace = true
-serde_json.workspace = true
+chacha20poly1305 = { workspace = true, optional = true }
+x25519-dalek = { workspace = true, optional = true }
+hkdf = { workspace = true, optional = true }
+vsss-rs = { workspace = true, optional = true }
+rand_core = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true

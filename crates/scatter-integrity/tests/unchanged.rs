@@ -3,6 +3,8 @@
 //! the `signature` maps of a client and of an instance. The expected values were printed
 //! by the code before the change.
 
+#![cfg(feature = "ed25519")]
+
 use ed25519_dalek::SigningKey;
 use scatter_integrity::attest::{client_signature, instance_signature};
 use scatter_integrity::checkpoint::Checkpoint;

@@ -18,7 +18,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use sha2::{Digest as _, Sha256};
 
-use crate::scheme::{Ed25519, PublicKey, Schemes, Signer};
+use crate::scheme::{PublicKey, Schemes, Signer};
 
 /// The signed-note algorithm byte for Ed25519.
 pub const ALG_ED25519: u8 = 0x01;
@@ -143,11 +143,12 @@ pub struct NoteVerifier {
 
 impl NoteVerifier {
     /// A verifier for `name` and an Ed25519 public key.
+    #[cfg(feature = "ed25519")]
     pub fn new(name: &str, public_key: [u8; 32]) -> Result<Self, NoteError> {
         if !is_name(name) {
             return Err(NoteError::Name(name.to_string()));
         }
-        let key = PublicKey::new(&Ed25519, &public_key).ok_or(NoteError::PublicKey)?;
+        let key = PublicKey::ed25519(public_key).ok_or(NoteError::PublicKey)?;
         Self::with_key(name, key)
     }
 
@@ -164,7 +165,8 @@ impl NoteVerifier {
         })
     }
 
-    /// Parses `name+hash+base64(0x01 ‖ key)`: an Ed25519 verifier.
+    /// Parses `name+hash+base64(type ‖ key)` for a type of the default set: Ed25519's
+    /// `0x01`.
     pub fn parse(s: &str) -> Result<Self, NoteError> {
         Self::parse_with(s, &Schemes::default())
     }
@@ -334,11 +336,12 @@ impl Note {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "ed25519"))]
 mod tests {
     use ed25519_dalek::SigningKey;
 
     use super::*;
+    use crate::scheme::Ed25519;
     use crate::scheme::testing::{Toy, ToyKey};
 
     fn signer(seed: u8, name: &str) -> NoteSigner<'static> {

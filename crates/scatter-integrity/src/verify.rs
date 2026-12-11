@@ -637,7 +637,7 @@ impl From<CheckpointStoreError> for Problem {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "ed25519"))]
 mod tests {
     use super::*;
     use ed25519_dalek::SigningKey;
