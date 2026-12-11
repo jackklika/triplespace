@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-25
-- **Updated:** 2026-12-20 (A144)
+- **Updated:** 2026-12-30 (A145)
 - **Author:** James Hare / Claude Opus; revision by James Hare / Claude Fable
 - **Uses:** [0000](0000-init.md), [0002](0002-source-graphs-and-mass-ingest.md), [0003](0003-statement-ui.md), [0004](0004-identity-clusters-and-equivalence.md), [Wikibase data model and ontology contract](../api/wikibase-compat.md)
 
@@ -1237,5 +1237,14 @@ Replaced text: none.
 - **Source:** 0129 §2
 - **Change:** extends §3
 - **Summary:** A new crate rule, 14: an identifier compared after it is normalized has a type whose only constructor is its one normalizer, in the crate that owns the identifier, so raw and normalized values cannot be compared. Chapter text: 22 §1.2 rule 14.
+
+Replaced text: none.
+
+### A145. The log and the projection trait are on the wasm list
+
+- **Date:** 2026-12-30
+- **Source:** Direct: Claude, while building a consumer of the substrate that runs in a WebAssembly runtime, 2026-12-11; unconfirmed
+- **Change:** extends §3
+- **Summary:** `scatter-log` and `scatter-projection` join the crates the crate map marks `wasm` (rule 7), so that the record format, the Merkle tree, the `LogStore` contract with its memory backend, and the projection trait keep building for `wasm32-unknown-unknown`, for a consumer that runs the log outside a native process. Both already compiled for the target when built with the other listed crates; built alone, `scatter-log` did not, because it draws its salts from `getrandom` without asking for the JavaScript backend, which it now does on wasm targets as the other listed crates do. Nothing else changes: no format, no dependency edge and no native behaviour, and `scatter-wasm` does not bind either crate, so the browser bundle and its budget are as they were. Two calls are open for James. First, rule 7 was written for code the browser shares with the server, and neither crate is `pure`: the segments backend compiles for the target and cannot open a file there, so the claim is that the crate builds, not that every backend runs. Second, whether rule 7 should say so in general, or whether a list of its own for "builds for wasm, not for the browser" is the better shape. The chapter text is 22 §1.2 and §2.1 (`crates.toml`).
 
 Replaced text: none.
