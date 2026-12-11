@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-25
-- **Updated:** 2026-11-21 (A37)
+- **Updated:** 2026-12-11 (A38)
 - **Author:** James Hare / Claude Opus
 
 ## Context
@@ -422,3 +422,12 @@ Replaced text: 01 §4.2 ("at the end of every job ([0002] §8.3);"); 16 §2.2 ("
 - **Summary:** 0015 A52 (REVIEW G22) has offset 0 of every `config` partition carry the founding attestation, signed by the key the record registers, and a tenant's cite the instance's founding record as its authority. The verifier flagged a founding attestation at any other offset, and the key chain checked a signed first key record against the key it registers, but nothing required offset 0 to be a founding record, and a tenant's authority was not read. The calls made: (1) Verifying a `config` partition checks that offset 0 is a `key:` record under a founding attestation; an unsigned key record, or a record of another kind, is a problem (`NotFounded`), and the key chain goes on checking that the signature is by the key the record registers. (2) The instance's founding record cites no authority; a tenant's cites partition 0 at offset 0. (3) The leaf the authority cites is in another partition, which a partition's own verification does not read; it is left to a check across partitions. Chapter text: 01 §2.4.
 
 Replaced text: none; 01 §2.4 gains a sentence.
+
+### A38. Signatures go through a seam; the algorithm is the key record's
+
+- **Date:** 2026-12-11
+- **Source:** Direct: Claude, while building a consumer of the log that must sign with a post-quantum algorithm, 2026-12-11; unconfirmed
+- **Change:** extends §6
+- **Summary:** §6 signs everything with one algorithm, Ed25519, and the code had it fixed in its types: a 32-byte public key, a 64-byte signature, `ed25519-dalek`'s key as the argument of every function that signs. Nothing in the formats needs that. A `key:` record and an actor's key record already name their algorithm (`alg`), a `signature` map names it again, and a signed note's key hash and verifier text begin with a signature type. This entry makes the code follow the formats. The calls made, for James to confirm: (1) **A scheme is a name, a signed-note signature type, and a check** (`scatter_integrity::scheme::Scheme`): the `alg` text, the bytes that precede the public key in a note's key hash (one assigned byte, or `0xff` and a longer identifier, as C2SP signed-note provides for types it has not assigned), whether bytes are a public key or a signature of it, and whether a signature verifies. A signer is a private key of one scheme. Public keys and signatures are byte strings of any length. (2) **Both kinds of signer go through it:** the instance key, for checkpoints, segment manifests, and instance and founding attestations, and an actor's own key, for client signatures. Each takes its algorithm from the `alg` of the record that registers its public key. (3) **A verifier is given the set of schemes it accepts,** and the default set is Ed25519 alone, so every caller that names no set behaves as before. A key chain refuses a `key:` record whose `alg` is not in its set, a rotation may go from a key of one scheme to a key of another, and an attestation whose `alg` is not its key's does not verify. (4) **Nothing an Ed25519 key writes changes:** the note, the key hash, the verifier text, the checkpoint and the `signature` map are byte for byte what they were, which a test pins. No second scheme is added here; the tests use a stand-in that is not a signature scheme. (5) One check is earlier than it was: a `key:` record whose bytes are not a public key of its algorithm is refused when it joins the chain, where before a 32-byte string that is no curve point was refused at its first use. Open: which scheme comes second, and its signed-note type (C2SP assigns `0x06` to timestamped ML-DSA-44 cosignatures and nothing to a log's own ML-DSA signature); whether Ed25519 and the backup key set then move to crates of their own, so that a consumer can build `scatter-integrity` without a curve library; that `scatter-actors` checks a submitted client signature with its own Ed25519 code, which this entry does not touch; and that a witness cosignature here is an ordinary note signature, not the timestamped form of C2SP tlog-cosignature. Chapter text: 01 §2.4, §4.2.
+
+Replaced text: none; 01 §2.4 and §4.2 gain a sentence each.

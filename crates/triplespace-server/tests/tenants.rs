@@ -363,7 +363,11 @@ async fn two_tenants_on_one_instance() {
     let key = triplespace_cli::common::signing_key(&key_file).unwrap();
     let public = key.verifying_key().to_bytes();
     let key_id = scatter_log::registry::key_id(&public);
-    let lookup = |k: &str| (k == key_id).then_some(public);
+    let lookup = |k: &str| {
+        (k == key_id)
+            .then(|| scatter_integrity::PublicKey::ed25519(public))
+            .flatten()
+    };
     let att = Attestation::of(&instance_founding).unwrap();
     assert!(
         matches!(
