@@ -181,11 +181,12 @@ impl SignedCheckpoint {
 }
 
 /// The verifier for an origin and an instance's Ed25519 public key.
+#[cfg(feature = "ed25519")]
 pub fn verifier_for(origin: &str, public_key: [u8; 32]) -> Result<NoteVerifier, NoteError> {
     NoteVerifier::new(origin, public_key)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "ed25519"))]
 mod tests {
     use super::*;
     use ed25519_dalek::SigningKey;

@@ -328,7 +328,7 @@ fn signature_value(key_id: &str, alg: &str, sig: &[u8]) -> Value {
     ])
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "ed25519"))]
 mod tests {
     use super::*;
     use ed25519_dalek::SigningKey;

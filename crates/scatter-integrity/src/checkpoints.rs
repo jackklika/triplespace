@@ -328,7 +328,7 @@ pub async fn consistency<S: LogStore>(
     Ok(consistency_proof(&all, first, second))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "ed25519"))]
 mod tests {
     use super::*;
     use scatter_log::conformance::draft;
