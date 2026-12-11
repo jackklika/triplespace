@@ -18,6 +18,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use scatter_log::hash::Hash;
 
 use crate::note::{Note, NoteError, NoteSigner, NoteVerifier};
+use crate::scheme::Signer;
 
 /// The host of a base URI, `librarybase.org` or `wiki.example:8080`: what an origin line
 /// starts with, without scheme, path, query or fragment.
@@ -128,11 +129,8 @@ impl Checkpoint {
     }
 
     /// Signs the checkpoint with the instance key, under the origin as the key name.
-    pub fn sign(
-        &self,
-        key: &ed25519_dalek::SigningKey,
-    ) -> Result<SignedCheckpoint, CheckpointError> {
-        let signer = NoteSigner::new(&self.origin, key.clone())?;
+    pub fn sign(&self, key: &dyn Signer) -> Result<SignedCheckpoint, CheckpointError> {
+        let signer = NoteSigner::new(&self.origin, key)?;
         Ok(SignedCheckpoint {
             checkpoint: self.clone(),
             note: signer.sign(&self.body())?,
@@ -176,13 +174,13 @@ impl SignedCheckpoint {
     }
 
     /// Adds a cosignature, as a witness would.
-    pub fn cosign(&mut self, signer: &NoteSigner) -> Result<(), CheckpointError> {
+    pub fn cosign(&mut self, signer: &NoteSigner<'_>) -> Result<(), CheckpointError> {
         self.note.add_signature(signer)?;
         Ok(())
     }
 }
 
-/// The verifier for an origin and an instance public key.
+/// The verifier for an origin and an instance's Ed25519 public key.
 pub fn verifier_for(origin: &str, public_key: [u8; 32]) -> Result<NoteVerifier, NoteError> {
     NoteVerifier::new(origin, public_key)
 }

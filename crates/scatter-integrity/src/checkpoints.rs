@@ -19,13 +19,13 @@ use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 
-use ed25519_dalek::SigningKey;
 use scatter_log::hash::Hash;
 use scatter_log::store::{LogStore, StoreError};
 use scatter_log::tree::root_of;
 
 use crate::checkpoint::{Checkpoint, CheckpointError, SignedCheckpoint, segment_origin};
 use crate::proof::{consistency_proof, inclusion_proof};
+use crate::scheme::Signer;
 
 /// Why a checkpoint could not be stored, read or made.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -265,7 +265,7 @@ pub async fn checkpoint<S: LogStore>(
     store: &S,
     partition: u64,
     origin: &str,
-    key: &SigningKey,
+    key: &dyn Signer,
 ) -> Result<SignedCheckpoint, CheckpointStoreError> {
     let head = store.head(partition).await?;
     Ok(Checkpoint {
@@ -283,7 +283,7 @@ pub async fn segment_manifest<S: LogStore>(
     partition: u64,
     n: u64,
     origin: &str,
-    key: &SigningKey,
+    key: &dyn Signer,
 ) -> Result<SignedCheckpoint, CheckpointStoreError> {
     let head = store.head(partition).await?;
     if !head.segments.is_full(n, head.size) {
@@ -335,6 +335,8 @@ mod tests {
     use scatter_log::memory::MemoryStore;
     use scatter_log::segments::SegmentStore;
     use scatter_log::tree::Segments;
+
+    use ed25519_dalek::SigningKey;
 
     use crate::checkpoint::tenant_origin;
     use crate::note::NoteVerifier;

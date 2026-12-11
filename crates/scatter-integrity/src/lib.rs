@@ -1,6 +1,7 @@
 //! Integrity over the log (0006 §6–9): signed checkpoints, inclusion and consistency
 //! proofs, the key chain, attestation signatures, export bundles and `verify`.
 //!
+//! - [`scheme`]: the signature algorithms, and the seam every signature goes through;
 //! - [`note`]: C2SP signed notes;
 //! - [`checkpoint`]: C2SP tlog-checkpoints and segment manifests, signed by the instance key;
 //! - [`proof`]: RFC 9162 inclusion and consistency proofs;
@@ -20,6 +21,7 @@ pub mod keys;
 pub mod note;
 pub mod proof;
 pub mod records;
+pub mod scheme;
 pub mod verify;
 
 pub use attest::{
@@ -31,4 +33,5 @@ pub use checkpoints::{CheckpointStore, CheckpointStoreError, FileCheckpoints, Me
 pub use keys::{ChainError, KeyChain};
 pub use note::{Note, NoteError, NoteSigner, NoteVerifier};
 pub use proof::ProofError;
+pub use scheme::{Ed25519, PublicKey, Scheme, Schemes, Signer};
 pub use verify::{Level, Problem, Report, Verify, verify};

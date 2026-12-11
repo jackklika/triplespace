@@ -29,6 +29,7 @@ use crate::checkpoint::{SignedCheckpoint, segment_origin};
 use crate::checkpoints::{CheckpointStore, CheckpointStoreError};
 use crate::keys::{ChainError, KeyChain};
 use crate::proof::{consistency_proof, verify_consistency};
+use crate::scheme::PublicKey;
 
 /// The payload type of erasure records.
 pub const PAYLOAD_ERASE: &str = "scatter:v0/erase";
@@ -43,7 +44,7 @@ pub enum Level {
 }
 
 /// A lookup of an actor's public key by key ID.
-pub type KeyLookup<'a> = &'a dyn Fn(&str) -> Option<[u8; 32]>;
+pub type KeyLookup<'a> = &'a dyn Fn(&str) -> Option<PublicKey>;
 /// A lookup of a payload type's part names beyond the three core parts.
 pub type PartNames<'a> = &'a dyn Fn(&str) -> Vec<String>;
 
@@ -356,7 +357,7 @@ pub async fn verify<S: LogStore, C: CheckpointStore>(
     check_manifests(store, checkpoints, what, &leaves, &mut report).await;
 
     if what.is_config {
-        let mut chain = KeyChain::new();
+        let mut chain = KeyChain::with_schemes(what.chain.schemes().clone());
         for r in &key_records {
             if let Err(e) = chain.push(r) {
                 report.problems.push(Problem::Chain(e));
@@ -484,7 +485,7 @@ async fn check_manifests<S: LogStore, C: CheckpointStore>(
 
 fn check_signature(record: &Record, what: &Verify<'_>, report: &mut Report) {
     let offset = record.header().offset;
-    let attestation = match Attestation::of(record) {
+    let attestation = match Attestation::of_with(record, what.chain.schemes()) {
         Ok(a) => a,
         Err(error) => {
             report.problems.push(Problem::Signature { offset, error });
@@ -679,6 +680,18 @@ mod tests {
         key: &SigningKey,
         authority: Option<&crate::attest::Authority>,
     ) {
+        let entry = KeyEntry::ed25519(key.verifying_key().to_bytes());
+        founded_as(store, partition, key, entry, authority).await;
+    }
+
+    /// The same, under a key of any scheme.
+    async fn founded_as(
+        store: &mut MemoryStore,
+        partition: u64,
+        key: &dyn crate::scheme::Signer,
+        entry: KeyEntry,
+        authority: Option<&crate::attest::Authority>,
+    ) {
         let mut genesis = Genesis {
             partition,
             scope: if partition == CONFIG_PARTITION {
@@ -686,7 +699,7 @@ mod tests {
             } else {
                 Scope::Tenant
             },
-            key: KeyEntry::ed25519(key.verifying_key().to_bytes()),
+            key: entry,
             segment_exponent: 16,
             appended_at: 1,
             founding: Value::Null,
@@ -777,6 +790,68 @@ mod tests {
             is_config: false,
             withheld: None,
         }
+    }
+
+    // The seam (0006 A38): a log whose instance key is of another scheme verifies with a
+    // chain that accepts the scheme, and is refused by one that accepts Ed25519 alone.
+    #[test]
+    fn a_log_under_another_scheme_verifies_where_the_scheme_is_accepted() {
+        use crate::scheme::testing::{Toy, ToyKey};
+        use crate::scheme::{Ed25519, Scheme as _, Schemes};
+        pollster::block_on(async {
+            let key = ToyKey([17; 48]);
+            let entry = KeyEntry {
+                key_id: key_id(&key.0),
+                alg: Toy.alg().into(),
+                public_key: key.0.to_vec(),
+                final_checkpoint: None,
+            };
+            let mut store = MemoryStore::new();
+            founded_as(&mut store, CONFIG_PARTITION, &key, entry, None).await;
+            let founding = store.read(0, 0).await.unwrap().record().unwrap().clone();
+            assert!(matches!(
+                KeyChain::from_records([&founding]),
+                Err(ChainError::Key(0, _))
+            ));
+            let both = Schemes::of(&[&Ed25519, &Toy]);
+            let chain = KeyChain::from_records_with([&founding], both).unwrap();
+            store
+                .create_partition(7, Segments::new(2).unwrap())
+                .await
+                .unwrap();
+            let mut cps = MemoryCheckpoints::new();
+            for n in 0..5 {
+                store.append(7, draft(n)).await.unwrap();
+            }
+            let head = checkpoint(&store, 7, "h/log/local", &key).await.unwrap();
+            assert_eq!(head.note.signatures[0].bytes.len(), 4 + 65);
+            cps.put(7, &head).await.unwrap();
+            let manifest = segment_manifest(&store, 7, 0, "h/log/local", &key)
+                .await
+                .unwrap();
+            cps.put_manifest(7, 0, &manifest).await.unwrap();
+            let report = verify(&store, &cps, &what(&chain, Level::Bodies)).await;
+            assert!(report.is_clean(), "{:?}", report.problems);
+            assert_eq!((report.checkpoints, report.manifests), (1, 1));
+            let config = Verify {
+                partition: 0,
+                origin: "farm/instance/log/config",
+                is_config: true,
+                ..what(&chain, Level::Bodies)
+            };
+            let report = verify(&store, &cps, &config).await;
+            assert!(report.is_clean(), "{:?}", report.problems);
+            assert_eq!(report.signatures, 1, "the founding signature was checked");
+            // An Ed25519 chain does not know the checkpoint's key.
+            let ed = SigningKey::from_bytes(&[11; 32]);
+            let mut other = MemoryStore::new();
+            founded(&mut other, CONFIG_PARTITION, &ed, None).await;
+            let ed_chain =
+                KeyChain::from_records([other.read(0, 0).await.unwrap().record().unwrap()])
+                    .unwrap();
+            let report = verify(&store, &cps, &what(&ed_chain, Level::Structure)).await;
+            assert!(!report.is_clean());
+        });
     }
 
     #[test]
@@ -1112,7 +1187,11 @@ mod tests {
                 d.body = Body::core(&content, &comment, &attestation).unwrap();
                 f.store.append(7, d).await.unwrap();
             }
-            let lookup = |id: &str| (id == actor_id).then_some(actor_pk);
+            let lookup = |id: &str| {
+                (id == actor_id)
+                    .then(|| PublicKey::ed25519(actor_pk))
+                    .flatten()
+            };
             let w = Verify {
                 actor_keys: Some(&lookup),
                 ..what(&f.chain, Level::Bodies)

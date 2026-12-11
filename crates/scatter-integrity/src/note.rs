@@ -7,15 +7,18 @@
 //! — <name> <base64(key hash[0..4] ‖ signature)>
 //! ```
 //!
-//! The signature is Ed25519 over the text, trailing newline included. The key hash is
-//! `SHA-256(name ‖ "\n" ‖ 0x01 ‖ public key)`; its first four bytes let a verifier pick
-//! the key without trying every one. A verifier's text form is
-//! `<name>+<hash as 8 hex digits>+<base64(0x01 ‖ public key)>`.
+//! The signature is over the text, trailing newline included, by a key of a
+//! [`Scheme`](crate::scheme::Scheme): Ed25519 in every log this version writes. The key
+//! hash is `SHA-256(name ‖ "\n" ‖ type ‖ public key)`, where the type is the scheme's
+//! signature type, `0x01` for Ed25519; its first four bytes let a verifier pick the key
+//! without trying every one. A verifier's text form is
+//! `<name>+<hash as 8 hex digits>+<base64(type ‖ public key)>`.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use ed25519_dalek::{Signature, Signer as _, SigningKey, Verifier as _, VerifyingKey};
 use sha2::{Digest as _, Sha256};
+
+use crate::scheme::{Ed25519, PublicKey, Schemes, Signer};
 
 /// The signed-note algorithm byte for Ed25519.
 pub const ALG_ED25519: u8 = 0x01;
@@ -39,7 +42,7 @@ pub enum NoteError {
     /// A key string is not `name+hash+key`.
     #[error("signed note: bad verifier `{0}`")]
     Verifier(String),
-    /// The public key is not a valid Ed25519 point.
+    /// The bytes are not a public key of the scheme.
     #[error("signed note: bad public key")]
     PublicKey,
     /// No signature by a known key verified.
@@ -56,30 +59,44 @@ pub fn is_name(name: &str) -> bool {
 /// The key hash of a name and an Ed25519 public key.
 #[must_use]
 pub fn key_hash(name: &str, public_key: &[u8; 32]) -> [u8; 32] {
+    key_hash_of(name, &[ALG_ED25519], public_key)
+}
+
+/// The key hash of a name, a signature type and a public key of that type.
+#[must_use]
+pub fn key_hash_of(name: &str, note_type: &[u8], public_key: &[u8]) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(name.as_bytes());
     h.update(b"\n");
-    h.update([ALG_ED25519]);
+    h.update(note_type);
     h.update(public_key);
     h.finalize().into()
 }
 
 /// A key that signs notes, with the name it signs under.
-#[derive(Debug)]
-pub struct NoteSigner {
+pub struct NoteSigner<'a> {
     name: String,
-    key: SigningKey,
+    key: Box<dyn Signer + 'a>,
 }
 
-impl NoteSigner {
-    /// A signer for `name`.
-    pub fn new(name: &str, key: SigningKey) -> Result<Self, NoteError> {
+impl std::fmt::Debug for NoteSigner<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NoteSigner")
+            .field("name", &self.name)
+            .field("alg", &self.key.scheme().alg())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> NoteSigner<'a> {
+    /// A signer for `name`, with a key of any scheme, owned or borrowed.
+    pub fn new(name: &str, key: impl Signer + 'a) -> Result<Self, NoteError> {
         if !is_name(name) {
             return Err(NoteError::Name(name.to_string()));
         }
         Ok(Self {
             name: name.to_string(),
-            key,
+            key: Box::new(key),
         })
     }
 
@@ -92,17 +109,20 @@ impl NoteSigner {
     /// The matching verifier.
     #[must_use]
     pub fn verifier(&self) -> NoteVerifier {
-        NoteVerifier::new(&self.name, self.key.verifying_key().to_bytes())
-            .expect("the name was checked")
+        NoteVerifier::with_key(&self.name, PublicKey::of(&*self.key)).expect("the name was checked")
     }
 
     /// Signs the text, which must end with a newline, and returns the complete note.
     pub fn sign(&self, text: &str) -> Result<Note, NoteError> {
         Note::check_text(text)?;
         let sig = self.key.sign(text.as_bytes());
-        let hash = key_hash(&self.name, &self.key.verifying_key().to_bytes());
+        let hash = key_hash_of(
+            &self.name,
+            self.key.scheme().note_type(),
+            &self.key.public_key(),
+        );
         let mut bytes = hash[..4].to_vec();
-        bytes.extend_from_slice(&sig.to_bytes());
+        bytes.extend_from_slice(&sig);
         Ok(Note {
             text: text.to_string(),
             signatures: vec![NoteSignature {
@@ -117,7 +137,7 @@ impl NoteSigner {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoteVerifier {
     name: String,
-    public_key: [u8; 32],
+    public_key: PublicKey,
     hash: [u8; 32],
 }
 
@@ -127,16 +147,30 @@ impl NoteVerifier {
         if !is_name(name) {
             return Err(NoteError::Name(name.to_string()));
         }
-        VerifyingKey::from_bytes(&public_key).map_err(|_| NoteError::PublicKey)?;
+        let key = PublicKey::new(&Ed25519, &public_key).ok_or(NoteError::PublicKey)?;
+        Self::with_key(name, key)
+    }
+
+    /// A verifier for `name` and a public key of any scheme.
+    pub fn with_key(name: &str, public_key: PublicKey) -> Result<Self, NoteError> {
+        if !is_name(name) {
+            return Err(NoteError::Name(name.to_string()));
+        }
+        let hash = key_hash_of(name, public_key.scheme().note_type(), public_key.bytes());
         Ok(Self {
             name: name.to_string(),
             public_key,
-            hash: key_hash(name, &public_key),
+            hash,
         })
     }
 
-    /// Parses `name+hash+base64(0x01 ‖ key)`.
+    /// Parses `name+hash+base64(0x01 ‖ key)`: an Ed25519 verifier.
     pub fn parse(s: &str) -> Result<Self, NoteError> {
+        Self::parse_with(s, &Schemes::default())
+    }
+
+    /// Parses `name+hash+base64(type ‖ key)`, where the type is one of `schemes`.
+    pub fn parse_with(s: &str, schemes: &Schemes) -> Result<Self, NoteError> {
         let bad = || NoteError::Verifier(s.to_string());
         let mut parts = s.splitn(3, '+');
         let (name, hash, key) = (
@@ -145,12 +179,9 @@ impl NoteVerifier {
             parts.next().ok_or_else(bad)?,
         );
         let key = BASE64.decode(key).map_err(|_| bad())?;
-        let (&alg, pk) = key.split_first().ok_or_else(bad)?;
-        if alg != ALG_ED25519 {
-            return Err(bad());
-        }
-        let public_key: [u8; 32] = pk.try_into().map_err(|_| bad())?;
-        let v = Self::new(name, public_key)?;
+        let (scheme, pk) = schemes.split_note_key(&key).ok_or_else(bad)?;
+        let public_key = PublicKey::new(scheme, pk).ok_or_else(bad)?;
+        let v = Self::with_key(name, public_key)?;
         if hash != v.hash_hex() {
             return Err(bad());
         }
@@ -165,7 +196,7 @@ impl NoteVerifier {
 
     /// The public key.
     #[must_use]
-    pub fn public_key(&self) -> &[u8; 32] {
+    pub fn public_key(&self) -> &PublicKey {
         &self.public_key
     }
 
@@ -175,25 +206,21 @@ impl NoteVerifier {
         scatter_log::hash::hex(&self.hash[..4])
     }
 
-    /// The text form, `name+hash+base64(0x01 ‖ key)`.
+    /// The text form, `name+hash+base64(type ‖ key)`.
     #[must_use]
     pub fn to_text(&self) -> String {
-        let mut key = vec![ALG_ED25519];
-        key.extend_from_slice(&self.public_key);
+        let mut key = self.public_key.scheme().note_type().to_vec();
+        key.extend_from_slice(self.public_key.bytes());
         format!("{}+{}+{}", self.name, self.hash_hex(), BASE64.encode(key))
     }
 
     /// Whether a signature line's bytes are by this key over `text`.
     #[must_use]
     pub fn verifies(&self, text: &str, sig: &NoteSignature) -> bool {
-        if sig.name != self.name || sig.bytes.len() != 4 + 64 || sig.bytes[..4] != self.hash[..4] {
+        if sig.name != self.name || sig.bytes.len() < 4 || sig.bytes[..4] != self.hash[..4] {
             return false;
         }
-        let Ok(signature) = Signature::from_slice(&sig.bytes[4..]) else {
-            return false;
-        };
-        VerifyingKey::from_bytes(&self.public_key)
-            .is_ok_and(|k| k.verify(text.as_bytes(), &signature).is_ok())
+        self.public_key.verify(text.as_bytes(), &sig.bytes[4..])
     }
 }
 
@@ -282,7 +309,7 @@ impl Note {
     }
 
     /// Adds a signature by `signer`.
-    pub fn add_signature(&mut self, signer: &NoteSigner) -> Result<(), NoteError> {
+    pub fn add_signature(&mut self, signer: &NoteSigner<'_>) -> Result<(), NoteError> {
         let fresh = signer.sign(&self.text)?;
         self.signatures.extend(fresh.signatures);
         Ok(())
@@ -309,10 +336,46 @@ impl Note {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use ed25519_dalek::SigningKey;
 
-    fn signer(seed: u8, name: &str) -> NoteSigner {
+    use super::*;
+    use crate::scheme::testing::{Toy, ToyKey};
+
+    fn signer(seed: u8, name: &str) -> NoteSigner<'static> {
         NoteSigner::new(name, SigningKey::from_bytes(&[seed; 32])).unwrap()
+    }
+
+    #[test]
+    fn a_note_by_another_scheme_verifies_and_ed25519_alone_does_not_read_its_key() {
+        let key = ToyKey([5; 48]);
+        let s = NoteSigner::new("example.org/log/local", &key).unwrap();
+        let note = s.sign("example.org/log/local\n42\nAAAA\n").unwrap();
+        assert_eq!(note.signatures[0].bytes.len(), 4 + 65);
+        let back = Note::parse(note.to_text().as_bytes()).unwrap();
+        back.verify(&[s.verifier()]).unwrap();
+        // An Ed25519 key under the same name is another key hash: it does not verify.
+        let ed = signer(1, "example.org/log/local");
+        assert_eq!(back.verify(&[ed.verifier()]), Err(NoteError::Unverified));
+        // The text form names the scheme by its type, and only a set with it reads it.
+        let text = s.verifier().to_text();
+        assert!(matches!(
+            NoteVerifier::parse(&text),
+            Err(NoteError::Verifier(_))
+        ));
+        let both = Schemes::of(&[&Ed25519, &Toy]);
+        assert_eq!(
+            NoteVerifier::parse_with(&text, &both).unwrap(),
+            s.verifier()
+        );
+        assert_eq!(
+            NoteVerifier::parse_with(&ed.verifier().to_text(), &both).unwrap(),
+            ed.verifier()
+        );
+        // Two lines of two schemes on one note: each verifier finds its own.
+        let mut two = back;
+        two.add_signature(&ed).unwrap();
+        assert_eq!(two.verified_by(&[s.verifier(), ed.verifier()]).len(), 2);
+        assert_eq!(Note::parse(two.to_text().as_bytes()).unwrap(), two);
     }
 
     #[test]
