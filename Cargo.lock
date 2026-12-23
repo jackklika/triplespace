@@ -4469,6 +4469,9 @@ dependencies = [
 [[package]]
 name = "triplespace-cache-control"
 version = "0.1.0"
+dependencies = [
+ "http",
+]
 
 [[package]]
 name = "triplespace-cli"
