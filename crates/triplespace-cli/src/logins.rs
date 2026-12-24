@@ -360,7 +360,6 @@ pub async fn run_migration(database: &str, key_file: &std::path::Path) -> Result
             t,
         )
         .await?;
-        bindings::delete_row(cx.conn(), &tenant, &b.issuer, &b.subject).await?;
         done.identities += 1;
     }
 
