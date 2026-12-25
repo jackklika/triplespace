@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-26
-- **Updated:** 2026-12-27 (A127)
+- **Updated:** 2026-12-27 (A128)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0004](0004-identity-clusters-and-equivalence.md), [0007](0007-actor-identity.md), [0009](0009-keyed-entity-types-and-domain.md), [0014](0014-caches-and-search.md)
 
@@ -1188,3 +1188,12 @@ Replaced text: 01 §1.3; 03 §2.2.
 - **Summary:** The signing worker (0006 A74) signs the segments a bootstrap load seals while the load runs, so nothing is left for `triplespace checkpoint` to sign afterwards, as A85 had it until a worker existed. The load still signs nothing itself. Chapter text: 05 §3.8.
 
 Replaced text: 05 §3.8.
+
+### A128. A released hold keeps its row
+
+- **Date:** 2026-12-25
+- **Source:** Direct: Claude, while building the dump withdrawal of 0118 A13, 2026-12-25; unconfirmed
+- **Change:** amends §5.1
+- **Summary:** `view.mirror_hold` gains `released`, and a `hold` operation that releases a key marks its row where A124 had it removed. The dump routes withdraw every dump taken before a takedown (0118 A25) and read when it was from this table, the only place a takedown is recorded outside a mirror's log; a row that went with the release would bring the dumps back while they still hold what was erased. A sync and a write into a mirror read the rows that are not released. A key held again takes the row over, with the later time, which reaches every dump the earlier one did. Migration `0083_mirror_hold_released`. Chapter text: 03 §4.2.
+
+Replaced text: 03 §4.2.

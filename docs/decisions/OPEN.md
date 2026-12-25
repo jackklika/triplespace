@@ -27,13 +27,6 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0006 A46](0006-log-integrity-and-erasure.md#a46-how-the-base-check-is-held-and-refused) | 2026-12-13 | How the base check is held and refused |
 | [0006 A49](0006-log-integrity-and-erasure.md#a49-how-the-guards-fail-mode-and-total-are-built) | 2026-12-13 | How the guard's fail mode and total are built |
 | [0006 A67](0006-log-integrity-and-erasure.md#a67-how-the-takedown-of-a-mirrored-entity-and-its-hold-are-built) | 2026-12-18 | How the takedown of a mirrored entity and its hold are built |
-| [0006 A70](0006-log-integrity-and-erasure.md#a70-the-instance-key-is-held-while-it-signs-and-a-rotation-checks-every-chain) | 2026-12-27 | The instance key is held while it signs, and a rotation checks every chain |
-| [0006 A71](0006-log-integrity-and-erasure.md#a71-an-erasure-by-subject-waits-for-the-edits-in-progress-and-a-page-erased-whole-takes-no-more-records) | 2026-12-27 | An erasure by subject waits for the edits in progress, and a page erased whole takes no more records |
-| [0006 A73](0006-log-integrity-and-erasure.md#a73-key-repair-gives-a-tenants-key-chain-the-rotations-it-missed) | 2026-12-27 | `key repair` gives a tenant's key chain the rotations it missed |
-| [0006 A74](0006-log-integrity-and-erasure.md#a74-the-server-signs-checkpoints-and-segment-manifests-by-itself) | 2026-12-27 | The server signs checkpoints and segment manifests by itself |
-| [0006 A75](0006-log-integrity-and-erasure.md#a75-the-log-names-the-one-database-it-is-signed-in-and-only-two-commands-make-a-key) | 2026-12-27 | The log names the one database it is signed in, and only two commands make a key |
-| [0006 A76](0006-log-integrity-and-erasure.md#a76-a-bundle-carries-the-records-its-own-rest-on-and-verify-checks-against-them) | 2026-12-28 | A bundle carries the records its own rest on, and `verify` checks against them |
-| [0006 A77](0006-log-integrity-and-erasure.md#a77-chapter-01-says-that-an-erased-uploads-bytes-are-destroyed) | 2026-12-28 | Chapter 01 says that an erased upload's bytes are destroyed |
 | [0008 A55](0008-namespaces-and-document-pages.md#a55-the-site-is-told-the-wikis-names-for-registered-namespaces) | 2026-12-06 | The site is told the wiki's names for registered namespaces |
 | [0009 A17](0009-keyed-entity-types-and-domain.md#a17-only-same-as-with-a-keyword-or-notation-is-refused) | 2026-11-20 | Only `same-as` with a keyword or notation is refused |
 | [0010 A49](0010-site-ui.md#a49-the-compare-form-and-the-diff-views-the-calls-made-building-them) | 2026-11-04 | The compare form and the diff views: the calls made building them |
@@ -70,9 +63,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0013 A109](0013-postgres-storage.md#a109-the-page-id-lookup-opens-only-the-tenants-record-tables) | 2026-11-23 | The page ID lookup opens only the tenant's record tables |
 | [0013 A111](0013-postgres-storage.md#a111-viewentity-is-indexed-by-cluster) | 2026-12-03 | `view.entity` is indexed by cluster |
 | [0013 A124](0013-postgres-storage.md#a124-viewmirrorhold) | 2026-12-18 | `view.mirror_hold` |
-| [0013 A125](0013-postgres-storage.md#a125-a-retained-entity-is-exempt-from-compaction-from-the-commit-of-its-retain) | 2026-12-27 | A retained entity is exempt from compaction from the commit of its `retain` |
-| [0013 A126](0013-postgres-storage.md#a126-the-database-refuses-to-rewrite-the-log) | 2026-12-27 | The database refuses to rewrite the log |
-| [0013 A127](0013-postgres-storage.md#a127-a-loads-segments-are-signed-as-they-are-sealed) | 2026-12-27 | A load's segments are signed as they are sealed |
+| [0013 A125](0013-postgres-storage.md#a125-a-released-hold-keeps-its-row) | 2026-12-25 | A released hold keeps its row |
 | [0014 A36](0014-caches-and-search.md#a36-every-public-answer-carries-its-tenants-tag-and-the-pages-it-lists) | 2026-12-08 | Every public answer carries its tenant's tag, and the pages it lists |
 | [0014 A38](0014-caches-and-search.md#a38-how-l0-learns-of-a-change) | 2026-12-08 | How L0 learns of a change |
 | [0014 A39](0014-caches-and-search.md#a39-the-l0-epoch) | 2026-12-08 | The L0 epoch |
@@ -81,7 +72,6 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0014 A42](0014-caches-and-search.md#a42-an-entitys-etag-is-not-shared-across-preferences) | 2026-12-12 | An entity's `ETag` is not shared across preferences |
 | [0014 A43](0014-caches-and-search.md#a43-a-configurable-s-maxage) | 2026-12-12 | A configurable `s-maxage` |
 | [0015 A70](0015-record-format-and-partition-registry.md#a70-the-instances-page-range) | 2026-12-08 | The instance's page range |
-| [0015 A78](0015-record-format-and-partition-registry.md#a78-revision-and-page-ids-are-taken-under-the-partitions-lock) | 2026-12-27 | Revision and page IDs are taken under the partition's lock |
 | [0018 A33](0018-tenants.md#a33-multi-tenant-round-1-the-assumptions-the-implementation-made) | 2026-10-30 | Multi-tenant round 1: the assumptions the implementation made |
 | [0018 A36](0018-tenants.md#a36-instances-and-tenants-created-by-question-and-answer) | 2026-11-12 | Instances and tenants created by question and answer |
 | [0018 A41](0018-tenants.md#a41-viewpartition-joins-the-registry-to-the-view-tables) | 2026-12-05 | `view.partition` joins the registry to the `view` tables |
@@ -106,7 +96,6 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0024 A31](0024-subsidiary-accounts.md#a31-signing-keys-and-signed-entity-writes-as-built) | 2026-12-17 | Signing keys and signed entity writes as built |
 | [0024 A35](0024-subsidiary-accounts.md#a35-what-building-the-reservation-settled) | 2026-12-18 | What building the reservation settled |
 | [0024 A37](0024-subsidiary-accounts.md#a37-grants-for-uploading) | 2026-12-18 | Grants for uploading |
-| [0024 A38](0024-subsidiary-accounts.md#a38-a-change-to-a-signing-key-waits-for-the-writes-it-signs) | 2026-12-28 | A change to a signing key waits for the writes it signs |
 | [0026 A8](0026-sitelinks.md#a8-a-stray-does-not-gain-an-escape-from-a-decoded-digit) | 2026-11-06 | A stray `%` does not gain an escape from a decoded digit |
 | [0029 A11](0029-resolver-namespaces.md#a11-a-doi-is-percent-decoded-only-when-written-as-a-uri) | 2026-11-06 | A DOI is percent-decoded only when written as a URI |
 | [0029 A12](0029-resolver-namespaces.md#a12-resolver-pages-and-get-resolve-as-built) | 2026-11-22 | Resolver pages and `GET /resolve`, as built |
@@ -130,7 +119,6 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0039 A28](0039-files-and-media.md#a28-hiding-or-erasing-a-version-queues-all-of-its-tags) | 2026-12-23 | Hiding or erasing a version queues all of its tags |
 | [0040 A11](0040-instance-prerogatives.md#a11-one-instanceact-event-and-acts-opened-on-the-unit-of-work) | 2026-12-13 | One `instance/act` event, and acts opened on the unit of work |
 | [0040 A13](0040-instance-prerogatives.md#a13-a-tenants-surrogates-are-its-actors-and-strict-names-needs-the-instance-key) | 2026-12-14 | A tenant's surrogates are its actors, and strict names needs the instance key |
-| [0040 A15](0040-instance-prerogatives.md#a15-what-a-public-export-shows-of-an-authority) | 2026-12-28 | What a public export shows of an authority |
 | [0042 A22](0042-template-expansion-and-parsoid.md#a22-which-template-drew-a-block) | 2026-11-04 | Which template drew a block |
 | [0042 A24](0042-template-expansion-and-parsoid.md#a24-arguments-and-calls-inside-references) | 2026-12-17 | Arguments, and calls inside references |
 | [0046 A14](0046-primary-tenant.md#a14-how-a-load-names-its-account) | 2026-12-13 | How a load names its account |
@@ -187,8 +175,6 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0103 A11](0103-export-transfer-and-backup.md#a11-a-backup-of-an-older-schema-is-migrated-forward) | 2026-11-12 | A backup of an older schema is migrated forward |
 | [0103 A12](0103-export-transfer-and-backup.md#a12-what-a-restore-refuses-before-it-starts) | 2026-11-12 | What a restore refuses before it starts |
 | [0103 A13](0103-export-transfer-and-backup.md#a13-a-bundle-says-what-it-holds-and-no-table-is-held-whole) | 2026-11-13 | A bundle says what it holds, and no table is held whole |
-| [0103 A19](0103-export-transfer-and-backup.md#a19-an-export-is-held-to-the-logs-root-and-a-restore-freezes-what-was-frozen) | 2026-12-27 | An export is held to the log's root, and a restore freezes what was frozen |
-| [0103 A22](0103-export-transfer-and-backup.md#a22-a-bundle-says-how-often-each-partition-was-signed) | 2026-12-27 | A bundle says how often each partition was signed |
 | [0106 A5](0106-create-entities-grid-and-drafts.md#a5-what-a-draft-needed-to-hold-the-tables-text-found-while-building) | 2026-11-10 | What a draft needed to hold the table's text, found while building |
 | [0106 A6](0106-create-entities-grid-and-drafts.md#a6-how-the-grid-and-the-mapping-step-are-built-found-while-building) | 2026-11-10 | How the grid and the mapping step are built, found while building |
 | [0106 A7](0106-create-entities-grid-and-drafts.md#a7-a-quantitys-unit-in-the-text-found-while-building) | 2026-11-10 | A quantity's unit in the text, found while building |
@@ -205,6 +191,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0116 A4](0116-inverse-properties.md#a4-an-acl-change-queues-what-it-encloses) | 2026-12-03 | An ACL change queues what it encloses |
 | [0117 A4](0117-rollback.md#a4-rollback-from-the-diff-of-the-latest-revision) | 2026-12-06 | Rollback from the diff of the latest revision |
 | [0117 A6](0117-rollback.md#a6-a-rollback-names-no-hidden-user) | 2026-12-19 | A rollback names no hidden user |
+| [0118 A25](0118-enforcement-below-the-handler.md#a25-which-dumps-an-erasure-a-takedown-and-a-confidential-restriction-withdraw) | 2026-12-25 | Which dumps an erasure, a takedown and a confidential restriction withdraw |
 | [0119 A2](0119-the-shared-cache-in-valkey.md#a2-a-composition-draws-one-version-however-many-records-it-folds) | 2026-12-13 | A composition draws one version, however many records it folds |
 | [0119 A3](0119-the-shared-cache-in-valkey.md#a3-how-the-counters-and-spent-challenges-fall-back-and-how-they-are-keyed) | 2026-12-13 | How the counters and spent challenges fall back, and how they are keyed |
 | [0119 A4](0119-the-shared-cache-in-valkey.md#a4-how-an-external-login-flow-is-kept-in-valkey) | 2026-12-13 | How an external-login flow is kept in Valkey |
@@ -230,6 +217,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0126 A15](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a15-an-erased-entitys-cluster-partners-are-composed-and-withdrawn-with-it-and-the-vacuum-queue-is-read-last) | 2026-12-24 | An erased entity's cluster partners are composed and withdrawn with it, and the VACUUM queue is read last |
 | [0126 A18](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a18-thirteen-more-tables-of-view-are-declared-and-one-is-left-that-nothing-writes) | 2026-12-24 | Thirteen more tables of `view` are declared, and one is left that nothing writes |
 | [0126 A19](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a19-outputstoml-is-drafted-with-a-field-for-what-is-not-reached) | 2026-12-24 | `outputs.toml` is drafted, with a field for what is not reached |
+| [0126 A21](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a21-the-dumps-are-withdrawn-and-withdrawn-is-a-value-of-erase-and-hide) | 2026-12-25 | The dumps are withdrawn, and `withdrawn` is a value of `erase` and `hide` |
 | [0127 A1](0127-one-cache-policy-for-every-response.md#a1-the-policy-and-tag-types-and-the-check-before-any-route-uses-them) | 2026-12-22 | The policy and tag types and the check, before any route uses them |
 | [0127 A2](0127-one-cache-policy-for-every-response.md#a2-the-l1-purge-reads-a-tag-by-its-type) | 2026-12-22 | The L1 purge reads a tag by its type |
 | [0127 A3](0127-one-cache-policy-for-every-response.md#a3-the-one-writer-with-the-private-and-unstorable-answers-on-it) | 2026-12-22 | The one writer, with the private and unstorable answers on it |
@@ -669,11 +657,6 @@ Every unsettled question in every ADR (24 §8), with its first sentence. Settle 
 | [0127 Q1](0127-one-cache-policy-for-every-response.md) | Whether an answer about no one target stays public | Lists, the settings, the version and the registries carry the tenant's tag alone today (03 §12.4). |
 | [0129 Q1](0129-one-owner-per-table-and-one-type-per-normal-form.md) | Where a table's owner is declared | The draft puts `owner` in the table's entry in `view-tables.toml` or `private-tables.toml` (0126 Q1), so one entry says who reads a table, who writes it and what erasure does to it. |
 | [0129 Q2](0129-one-owner-per-table-and-one-type-per-normal-form.md) | Which user-name normalizer is right | `normalize_name` collapses runs of spaces, as MediaWiki's `User::getCanonicalName` does through its title rules; `normalize_user` does not. |
-| [0130 Q1](0130-leaving-for-mediawiki.md) | The item of a page's statements | §8 keeps the numbers and the namespace; what ties the item to its page is to be settled when page statements are built (0038 §2). |
-| [0130 Q2](0130-leaving-for-mediawiki.md) | Federated Items | Whether, once Triplespace's reference version is 1.47 or later, a value that names an item of Wikidata's is written by its URL instead of a stand-in. |
-| [0130 Q3](0130-leaving-for-mediawiki.md) | Files | The dump carries File pages and counts the files, but not their bytes. |
-| [0130 Q4](0130-leaving-for-mediawiki.md) | Accounts | Authors arrive as names (`imported>Alice`). |
-| [0130 Q5](0130-leaving-for-mediawiki.md) | Logs | Protections, blocks and the deletion and move logs are not carried. |
 
 ## Pending registry allocations
 

@@ -442,7 +442,7 @@ mod tests {
         assert_eq!(names[3], "scatter-log-postgres/0004_manifest_key");
         assert_eq!(names[4], "scatter-log-postgres/0005_append_only");
         assert_eq!(names[5], "triplespace-db/0001_ops");
-        assert!(names.last().unwrap().ends_with("0082_binding_record"));
+        assert!(names.last().unwrap().ends_with("0083_mirror_hold_released"));
         assert_eq!(checksum("").len(), 64);
         assert_ne!(checksum("a"), checksum("b"));
     }
