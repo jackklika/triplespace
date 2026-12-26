@@ -439,3 +439,24 @@ pub async fn acts<C: PgClient>(
         })
         .collect())
 }
+
+/// Whether every change set in a partition is an adoption: its operation is `adopt` (a
+/// `--current-only` record) or an adoption job wrote it, since a revision adopted with
+/// its history shows the source's summary and names no operation (0035 A12). The write
+/// path projects inline, so the activity rows are current for what this instance wrote.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn only_adoptions<C: PgClient>(client: &C, partition: u64) -> Result<bool, Error> {
+    Ok(client
+        .query_one(
+            "SELECT NOT EXISTS (SELECT 1 FROM view.activity a WHERE a.partition = $1 AND a.kind IN ('edit', 'erased')
+                                AND a.summary_op IS DISTINCT FROM 'adopt'
+                                AND NOT EXISTS (SELECT 1 FROM view.job j
+                                                WHERE j.tenant = a.tenant AND j.job_id = a.job_id AND j.mode = 'adopt'))",
+            &[&partition_to_db(partition)],
+        )
+        .await?
+        .get(0))
+}

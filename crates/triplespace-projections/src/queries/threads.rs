@@ -251,3 +251,69 @@ pub async fn listing_version<C: PgClient>(
         .await?
         .map(|r| (r.get(0), r.get(1))))
 }
+
+/// The talk page minted for a target (`view.talk_page`), by the target's kind and ID as
+/// [`crate::threads::target_columns`] gives them. A thread write's read of its target.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn talk_page_of<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    kind: i16,
+    id: &str,
+) -> Result<Option<i64>, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT page_id FROM view.talk_page WHERE tenant = $1 AND target_kind = $2 AND target_id = $3",
+            &[&tenant, &kind, &id],
+        )
+        .await?
+        .map(|r| r.get(0)))
+}
+
+/// Whether a page can take threads as far as its row says: a live document page with a
+/// revision, or a local entity's page (14 §1.3). The caller decides its deletion chain.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn target_page_stands<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    page_id: i64,
+) -> Result<bool, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT 1 FROM view.page
+             WHERE tenant = $1 AND page_id = $2 AND NOT deleted AND latest_offset IS NOT NULL
+             UNION ALL
+             SELECT 1 FROM view.entity
+             WHERE tenant = $1 AND page_id = $2 AND NOT deleted
+             LIMIT 1",
+            &[&tenant, &page_id],
+        )
+        .await?
+        .is_some())
+}
+
+/// How many threads are pinned on a talk page (`view.thread_attachment`).
+///
+/// # Errors
+///
+/// The database's.
+pub async fn pinned_count<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    talk_page_id: i64,
+) -> Result<i64, Error> {
+    Ok(client
+        .query_one(
+            "SELECT count(*) FROM view.thread_attachment
+             WHERE tenant = $1 AND talk_page_id = $2 AND pinned IS NOT NULL",
+            &[&tenant, &talk_page_id],
+        )
+        .await?
+        .get(0))
+}

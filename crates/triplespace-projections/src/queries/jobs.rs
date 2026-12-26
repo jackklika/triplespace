@@ -300,3 +300,47 @@ pub async fn hash_mismatches<C: PgClient>(
         })
         .collect())
 }
+
+/// The sources a tenant's adoption jobs read. An ingest's read; it answers no principal.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn adoption_sources<C: PgClient>(client: &C, tenant: &str) -> Result<Vec<String>, Error> {
+    Ok(client
+        .query(
+            "SELECT DISTINCT source FROM view.job WHERE tenant = $1 AND mode = 'adopt'",
+            &[&tenant],
+        )
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect())
+}
+
+/// The running jobs of a source into a graph, oldest first; those that follow a feed only
+/// when `followers`. A job's read of the jobs it would run beside.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn running<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    source: &str,
+    graph: &str,
+    followers: bool,
+) -> Result<Vec<i64>, Error> {
+    Ok(client
+        .query(
+            "SELECT job_id FROM view.job
+              WHERE tenant = $1 AND source = $2 AND graph = $3 AND status = 'running'
+                AND ($4 OR params->>'follow' IS DISTINCT FROM 'true')
+              ORDER BY job_id",
+            &[&tenant, &source, &graph, &followers],
+        )
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect())
+}

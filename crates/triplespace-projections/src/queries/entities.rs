@@ -747,3 +747,229 @@ pub async fn held<C: PgClient>(
         .map(|r| r.get(0))
         .collect())
 }
+
+/// A property's row as the write path reads it (0129 §1): the tenant that holds it, the
+/// tenant's own before the instance's, and its materialized state when one is kept. It is
+/// a write's read of a property it validates against, not an answer to a principal.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn property_row<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    id: &str,
+) -> Result<Option<(String, Option<Vec<u8>>)>, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT tenant, resolved FROM view.entity WHERE id = $1 AND (tenant = $2 OR tenant = '') AND type = 'property'
+             ORDER BY tenant DESC LIMIT 1",
+            &[&id, &tenant],
+        )
+        .await?
+        .map(|r| (r.get(0), r.get(1))))
+}
+
+/// One graph that holds a current record for an entity, with the record's offset: the
+/// tenant's before the instance's. The write path reads a property's whole state from it.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn source_of<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    id: &str,
+) -> Result<Option<(String, i64)>, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT graph, \"offset\" FROM view.entity_source WHERE entity_id = $1 AND (tenant = $2 OR tenant = '')
+             ORDER BY tenant DESC LIMIT 1",
+            &[&id, &tenant],
+        )
+        .await?
+        .map(|r| (r.get(0), r.get(1))))
+}
+
+/// An ingest's cursor on an entity in a graph, as `view.entity_source` holds it: where
+/// the entity's current record is and what the source last sent for it (0013 §4).
+#[derive(Debug, Clone)]
+pub struct SourceCursor {
+    /// The current record's offset, in its database form.
+    pub offset: i64,
+    /// The source's version of the entity.
+    pub upstream_version: Option<String>,
+    /// The hash of what the source last sent.
+    pub content_hash: Vec<u8>,
+    /// When it was last synced.
+    pub synced_at: std::time::SystemTime,
+    /// The record's size.
+    pub size: i32,
+}
+
+impl SourceCursor {
+    /// The columns, in the order [`Self::read`] takes them from `at`.
+    const COLUMNS: &'static str = "\"offset\", upstream_version, content_hash, synced_at, size";
+
+    fn read(r: &tokio_postgres::Row) -> Self {
+        Self {
+            offset: r.get(0),
+            upstream_version: r.get(1),
+            content_hash: r.get(2),
+            synced_at: r.get(3),
+            size: r.get(4),
+        }
+    }
+}
+
+/// The cursor of an entity in a graph of `owner` (the tenant, or `""` for a mirror's).
+/// An ingest's read of its own target.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn cursor<C: PgClient>(
+    client: &C,
+    owner: &str,
+    id: &str,
+    graph: &str,
+) -> Result<Option<SourceCursor>, Error> {
+    Ok(client
+        .query_opt(
+            &format!(
+                "SELECT {} FROM view.entity_source
+                 WHERE tenant = $1 AND entity_id = $2 AND graph = $3",
+                SourceCursor::COLUMNS
+            ),
+            &[&owner, &id, &graph],
+        )
+        .await?
+        .map(|r| SourceCursor::read(&r)))
+}
+
+/// The cursors of those of `ids` that a graph of `owner` holds, each with its entity's ID.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn cursors<C: PgClient>(
+    client: &C,
+    owner: &str,
+    ids: &[&str],
+    graph: &str,
+) -> Result<Vec<(String, SourceCursor)>, Error> {
+    Ok(client
+        .query(
+            &format!(
+                "SELECT {}, entity_id
+                 FROM view.entity_source WHERE tenant = $1 AND entity_id = ANY($2) AND graph = $3",
+                SourceCursor::COLUMNS
+            ),
+            &[&owner, &ids, &graph],
+        )
+        .await?
+        .iter()
+        .map(|r| (r.get(5), SourceCursor::read(r)))
+        .collect())
+}
+
+/// The ID of every entity a graph of `owner` holds a current record for.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn ids_in_graph<C: PgClient>(
+    client: &C,
+    owner: &str,
+    graph: &str,
+) -> Result<Vec<String>, Error> {
+    Ok(client
+        .query(
+            "SELECT entity_id FROM view.entity_source WHERE tenant = $1 AND graph = $2",
+            &[&owner, &graph],
+        )
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect())
+}
+
+/// The keyed entity each upstream ID of a provider maps to, as `type:key`, aliases left
+/// out (`view.keyed_map`; 0115).
+///
+/// # Errors
+///
+/// The database's.
+pub async fn keyed_owners<C: PgClient>(
+    client: &C,
+    provider: &str,
+) -> Result<Vec<(String, String)>, Error> {
+    Ok(client
+        .query(
+            "SELECT upstream_id, keyed_type || ':' || key FROM view.keyed_map
+             WHERE tenant = '' AND provider = $1 AND NOT alias",
+            &[&provider],
+        )
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect())
+}
+
+/// The entity that holds an identifier, the tenant's before the instance's
+/// (`view.identifier`): how an ingest matches a record to an entity it already has.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn by_identifier<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    property: &str,
+    value_key: &str,
+) -> Result<Option<String>, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT entity_id FROM view.identifier
+             WHERE (tenant = $1 OR tenant = '') AND property = $2 AND value_key = $3
+             ORDER BY tenant DESC LIMIT 1",
+            &[&tenant, &property, &value_key],
+        )
+        .await?
+        .map(|r| r.get(0)))
+}
+
+/// Whether the tenant or the instance holds a row for an entity. An ingest's match of a
+/// record to an entity by its ID; it answers no principal.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn exists<C: PgClient>(client: &C, tenant: &str, id: &str) -> Result<bool, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT 1 FROM view.entity WHERE id = $1 AND (tenant = $2 OR tenant = '') LIMIT 1",
+            &[&id, &tenant],
+        )
+        .await?
+        .is_some())
+}
+
+/// The surrogate number of a keyed entity (`view.keyed_surrogate`; 0115).
+///
+/// # Errors
+///
+/// The database's.
+pub async fn keyed_surrogate<C: PgClient>(
+    client: &C,
+    keyed_type: &str,
+    key: &str,
+) -> Result<Option<i64>, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT surrogate FROM view.keyed_surrogate WHERE tenant = '' AND keyed_type = $1 AND key = $2",
+            &[&keyed_type, &key],
+        )
+        .await?
+        .map(|r| r.get(0)))
+}

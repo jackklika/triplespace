@@ -756,3 +756,42 @@ pub async fn signing_keys<C: PgClient>(
         })
         .collect())
 }
+
+/// The key of the surrogate actor a tenant made for an imported author (`issuer`
+/// `actor`), the earliest when there are several. An ingest's read of what it wrote.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn surrogate_actor<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    kind: &str,
+    raw: &str,
+) -> Result<Option<String>, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT actor_key FROM view.actor
+             WHERE tenant = $1 AND issuer = 'actor' AND kind = $2 AND raw = $3
+             ORDER BY \"offset\" LIMIT 1",
+            &[&tenant, &kind, &raw],
+        )
+        .await?
+        .map(|r| r.get(0)))
+}
+
+/// Whether a tenant has a row for an actor key. A write's read of its target (a thread
+/// on an account's talk page); it answers no principal.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn known<C: PgClient>(client: &C, tenant: &str, key: &str) -> Result<bool, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT 1 FROM view.actor WHERE tenant = $1 AND actor_key = $2",
+            &[&tenant, &key],
+        )
+        .await?
+        .is_some())
+}

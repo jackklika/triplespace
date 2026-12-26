@@ -735,6 +735,50 @@ pub async fn text_hits<C: PgClient>(
         .collect())
 }
 
+/// The live titles of a namespace that are `base` or match the `LIKE` pattern `pattern`:
+/// what a minted title must avoid. A write's read; it answers no principal.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn titles_taken<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    ns: i32,
+    base: &str,
+    pattern: &str,
+) -> Result<Vec<String>, Error> {
+    Ok(client
+        .query(
+            "SELECT title FROM view.page WHERE tenant = $1 AND ns = $2 AND NOT deleted
+               AND (title = $3 OR title LIKE $4)",
+            &[&tenant, &ns, &base, &pattern],
+        )
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect())
+}
+
+/// A page's namespace by its ID, a deleted page's included. A write's read of its target.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn ns_of<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    page_id: i64,
+) -> Result<Option<i32>, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT ns FROM view.page WHERE tenant = $1 AND page_id = $2",
+            &[&tenant, &page_id],
+        )
+        .await?
+        .map(|r| r.get(0)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::prefix_pattern;

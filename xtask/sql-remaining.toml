@@ -71,17 +71,11 @@ view = 1
 ["crates/triplespace-api-ingest/src/shallow.rs"]
 view = 1
 
-["crates/triplespace-api-ingest/src/store.rs"]
-view = 14
-
 ["crates/triplespace-api-ingest/src/subsidiaries.rs"]
 view = 2
 
 ["crates/triplespace-api-ingest/src/talk_import.rs"]
 view = 3
-
-["crates/triplespace-api-ingest/src/threads.rs"]
-view = 7
 
 ["crates/triplespace-cli/src/accounts.rs"]
 view = 3
