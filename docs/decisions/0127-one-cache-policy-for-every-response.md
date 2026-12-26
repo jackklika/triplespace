@@ -1,8 +1,8 @@
 # 0127. One cache policy for every response
 
-- **Status:** Accepted
+- **Status:** Accepted with proposed amendment (A11)
 - **Date:** 2026-12-18
-- **Updated:** 2026-12-26 (A10)
+- **Updated:** 2026-12-26 (A11)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0039](0039-files-and-media.md), [0056](0056-security-model.md), [0057](0057-web-tier.md), [0118](0118-enforcement-below-the-handler.md)
 
@@ -58,7 +58,7 @@ James's question, after the daily review of 2026-12-18: **"Are there architectur
 
 ## Open questions
 
-- **Q1. Whether an answer about no one target stays public.** Lists, the settings, the version and the registries carry the tenant's tag alone today (03 §12.4). The draft keeps them public through `tenant_wide`, held to the default `s-maxage` whatever `cache.s_maxage` says, since no purge of one target reaches them. The alternative makes them private, which costs every anonymous list a trip to the API.
+- **Q1. Whether an answer about no one target stays public.** *Settled by A11.*
 
 ## References
 
@@ -153,3 +153,10 @@ Replaced text: 03 §9.6 step 3, §10.1 and §10.4, the clauses that held such an
 - **Summary:** Media bytes, and a dump's file asked for by its dump's name, are kept long by a proxy only where the deployment sets a purge address (`purge.url`); without one a proxy keeps them the deployment's `s-maxage`, as it does any other answer. A browser keeps either a day, which no purge reaches and is accepted. James decided this on 2026-12-25 (recorded in 0126 A20) and it is built here. Before it media was sent with thirty days at a proxy whether or not anything purged it, and a named dump file as immutable for a year at proxy and browser alike, so a withdrawn dump or erased bytes could be served long after. As built: the policy's writer takes a `Proxy`, the `s-maxage` and whether purges are sent, which the server sets from `purge.url`; a dump's policy takes the dump's name, for its tag (0118 A28); and the site's own files with a hash in their name keep their year, since nothing withdraws them. A deployment whose proxy is purged by an operator's script reading `GET /purges`, with no `purge.url`, gets the short life: the server cannot know of the script. Chapter text: 03 §9.6, §9.9, §10.4; 12 §4.4.
 
 Replaced text: 03 §10.4, the bullets for `immutable` and `dump`; 12 §4.4, the first sentence on a public version's `Cache-Control`.
+
+### A11. An answer about no one target stays public, for a short life
+
+- **Date:** 2026-12-26
+- **Source:** Direct: James, design discussion of 2026-12-26
+- **Change:** extends §1
+- **Summary:** James settled Q1 as the draft had it: a list, the settings, the version and a registry stay public through `tenant_wide`, kept no longer than the default `s-maxage` whatever `cache.s_maxage` says, since no purge of one target reaches them. Making them private was not taken: every anonymous list would reach the API. Nothing changes in the code. Chapter text: 03 §10.4.

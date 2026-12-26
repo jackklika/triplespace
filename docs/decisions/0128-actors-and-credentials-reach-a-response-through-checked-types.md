@@ -163,7 +163,7 @@ Replaced text: 09 §9.9.
 ### A13. A feed that leaves a hidden account's rows out leaves nothing out
 
 - **Date:** 2026-12-25
-- **Source:** Direct: Claude, while fixing what a review of the branch found, 2026-12-25; unconfirmed
+- **Source:** Direct: James, confirmed 2026-12-26; Claude's call while fixing what a review of the branch found, 2026-12-25
 - **Change:** amends §1
 - **Summary:** A feed whose filter leaves out an account hidden from the reader is run without that filter: it holds the account's rows, by nobody, as the feed with no filter does, and as the same request does for a key that is no account's. A10 had it answer empty with the feeds of the account's rows and of the events about it. For those two an empty answer is what a key that is no account's gets, so it says nothing; for the filter that leaves rows out it is not, since leaving out a key that is no account's returns the whole feed, so the empty answer told a reader who held any key whether it was a hidden account's. "As one asked for by no account" (A10) now holds for each way of asking: a feed of nobody's rows is empty, and a feed that leaves nobody's rows out is whole. The alternative, an empty answer for a key that is no account's too, was not taken: it would change what `rcexcludeuser` and `exclude_actor` answer for a mistyped name, and a reader could still tell a hidden key from one of an account with rows. Which accounts a feed is asked for by, and which of them are hidden, is now settled before the query is built, since the filter is part of the query. Chapter text: 09 §9.9.
 
