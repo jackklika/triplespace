@@ -973,3 +973,161 @@ pub async fn keyed_surrogate<C: PgClient>(
         .await?
         .map(|r| r.get(0)))
 }
+
+/// The state a key held before a record: the newest stored state of the key below
+/// `offset` (`view.entity_revision`). A revert's read of its target.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn state_before<C: tokio_postgres::GenericClient>(
+    client: &C,
+    tenant: &str,
+    key: &str,
+    offset: i64,
+) -> Result<Option<Vec<u8>>, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT state FROM view.entity_revision
+             WHERE tenant = $1 AND entity_id = $2 AND \"offset\" < $3
+             ORDER BY \"offset\" DESC LIMIT 1",
+            &[&tenant, &key, &offset],
+        )
+        .await?
+        .map(|r| r.get(0)))
+}
+
+/// The state a record left a key in, within a partition: the newest stored state at or
+/// below `offset`, or the newest of all when `offset` is `None`. A rollback's read of
+/// its target.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn state_at<C: tokio_postgres::GenericClient>(
+    client: &C,
+    tenant: &str,
+    key: &str,
+    partition: i64,
+    offset: Option<i64>,
+) -> Result<Option<Vec<u8>>, Error> {
+    let row = match offset {
+        Some(offset) => {
+            client
+                .query_opt(
+                    "SELECT state FROM view.entity_revision
+                     WHERE tenant = $1 AND entity_id = $2 AND partition = $3 AND \"offset\" <= $4
+                     ORDER BY \"offset\" DESC LIMIT 1",
+                    &[&tenant, &key, &partition, &offset],
+                )
+                .await?
+        }
+        None => {
+            client
+                .query_opt(
+                    "SELECT state FROM view.entity_revision
+                     WHERE tenant = $1 AND entity_id = $2 AND partition = $3
+                     ORDER BY \"offset\" DESC LIMIT 1",
+                    &[&tenant, &key, &partition],
+                )
+                .await?
+        }
+    };
+    Ok(row.map(|r| r.get(0)))
+}
+
+/// Those of `ids` that a graph of the tenant holds a current record for.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn held_in_graph<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    graph: &str,
+    ids: &[&str],
+) -> Result<Vec<String>, Error> {
+    Ok(client
+        .query(
+            "SELECT entity_id FROM view.entity_source
+             WHERE tenant = $1 AND graph = $2 AND entity_id = ANY($3)",
+            &[&tenant, &graph, &ids],
+        )
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect())
+}
+
+/// A provider's key index as the mirror projected it (`view.keyed_map`), aliases
+/// included: each upstream ID with its keyed type, its key and whether it is an alias
+/// (0092 §2).
+///
+/// # Errors
+///
+/// The database's.
+pub async fn keyed_map<C: tokio_postgres::GenericClient>(
+    client: &C,
+    tenant: &str,
+    provider: &str,
+) -> Result<Vec<(String, String, String, bool)>, Error> {
+    Ok(client
+        .query(
+            "SELECT upstream_id, keyed_type, key, alias FROM view.keyed_map
+             WHERE tenant = $1 AND provider = $2",
+            &[&tenant, &provider],
+        )
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        .collect())
+}
+
+/// The highest upstream version a graph holds, among those that are numbers: the newest
+/// revision a follower has written.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn newest_upstream_version<C: tokio_postgres::GenericClient>(
+    client: &C,
+    tenant: &str,
+    graph: &str,
+) -> Result<Option<i64>, Error> {
+    Ok(client
+        .query_one(
+            "SELECT max(upstream_version::bigint) FROM view.entity_source
+             WHERE tenant = $1 AND graph = $2 AND upstream_version ~ '^[0-9]{1,18}$'",
+            &[&tenant, &graph],
+        )
+        .await?
+        .get(0))
+}
+
+/// The entities a graph holds that the crawl's listing did not name, in order, at most
+/// `cap` of them. The listing is the caller's temporary table `pg_temp.crawl_listed`
+/// (`entity_id`), on the same connection (0092 A16).
+///
+/// # Errors
+///
+/// The database's.
+pub async fn not_in_crawl_listing<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    graph: &str,
+    cap: i64,
+) -> Result<Vec<String>, Error> {
+    Ok(client
+        .query(
+            "SELECT s.entity_id FROM view.entity_source s
+             WHERE s.tenant = $1 AND s.graph = $2
+               AND NOT EXISTS (SELECT 1 FROM pg_temp.crawl_listed l
+                               WHERE l.entity_id = s.entity_id)
+             ORDER BY s.entity_id LIMIT $3",
+            &[&tenant, &graph, &cap],
+        )
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect())
+}

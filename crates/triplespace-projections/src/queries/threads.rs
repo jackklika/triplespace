@@ -317,3 +317,47 @@ pub async fn pinned_count<C: PgClient>(
         .await?
         .get(0))
 }
+
+/// The subjects of those of `ids` that are threads, each with its page ID.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn subjects<C: tokio_postgres::GenericClient>(
+    client: &C,
+    tenant: &str,
+    ids: &[i64],
+) -> Result<Vec<(i64, String)>, Error> {
+    Ok(client
+        .query(
+            "SELECT page_id, subject FROM view.thread WHERE tenant = $1 AND page_id = ANY($2)",
+            &[&tenant, &ids],
+        )
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect())
+}
+
+/// The threads homed on a target, by the target's kind and ID as
+/// [`crate::threads::target_columns`] gives them. An import's read of what it wrote.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn on_target<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    kind: i16,
+    id: &str,
+) -> Result<Vec<i64>, Error> {
+    Ok(client
+        .query(
+            "SELECT page_id FROM view.thread WHERE tenant = $1 AND target_kind = $2 AND target_id = $3",
+            &[&tenant, &kind, &id],
+        )
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect())
+}

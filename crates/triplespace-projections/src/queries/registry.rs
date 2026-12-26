@@ -168,3 +168,85 @@ pub async fn memberless_reading_groups<C: PgClient>(
         .map(|r| (r.get(0), r.get(1)))
         .collect())
 }
+
+/// A tenant's base address, from the instance's record of it; `None` when the instance
+/// has no such tenant or the record names no base.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn tenant_base<C: PgClient>(client: &C, tenant: &str) -> Result<Option<String>, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT config->>'base' FROM view.registry WHERE tenant = '' AND kind = 'tenant' AND code = $1",
+            &[&tenant],
+        )
+        .await?
+        .and_then(|r| r.get(0)))
+}
+
+/// The earliest tenant whose base address is `base`: its slug and that base.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn tenant_at_base<C: tokio_postgres::GenericClient>(
+    client: &C,
+    base: &str,
+) -> Result<Option<(String, Option<String>)>, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT code, config->>'base' FROM view.registry
+             WHERE tenant = '' AND kind = 'tenant' AND (config->>'base') = $1
+             ORDER BY \"offset\" LIMIT 1",
+            &[&base],
+        )
+        .await?
+        .map(|r| (r.get(0), r.get(1))))
+}
+
+/// An instance record of a kind and code: its content, its offset and the actor whose
+/// record it is.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn instance_entry<C: tokio_postgres::GenericClient>(
+    client: &C,
+    kind: &str,
+    code: &str,
+) -> Result<Option<(serde_json::Value, i64, Option<String>)>, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT config, \"offset\", actor FROM view.registry
+             WHERE tenant = '' AND kind = $1 AND code = $2",
+            &[&kind, &code],
+        )
+        .await?
+        .map(|r| (r.get(0), r.get(1), r.get(2))))
+}
+
+/// A site setting's stored values: the tenant's own (`kind` `site`) and the instance's
+/// template for it, each with the tenant that holds it (`""` for the instance's).
+///
+/// # Errors
+///
+/// The database's.
+pub async fn site_values<C: tokio_postgres::GenericClient>(
+    client: &C,
+    tenant: &str,
+    code: &str,
+) -> Result<Vec<(String, Option<serde_json::Value>)>, Error> {
+    Ok(client
+        .query(
+            "SELECT tenant, coalesce(config->'record'->'value', config->'value')
+             FROM view.registry
+             WHERE (tenant = $1 AND $1 <> '' AND kind = 'site' AND code = $2)
+                OR (tenant = '' AND kind = 'template' AND code = 'site:' || $2)",
+            &[&tenant, &code],
+        )
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect())
+}

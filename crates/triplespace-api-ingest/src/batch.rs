@@ -53,15 +53,11 @@ pub async fn operator_of<C: GenericClient>(
     tenant: &str,
     actor: &str,
 ) -> Result<String, tokio_postgres::Error> {
-    let row = client
-        .query_opt(
-            "SELECT operator FROM view.actor WHERE tenant = $1 AND actor_key = $2",
-            &[&tenant, &actor],
-        )
-        .await?;
-    Ok(row
-        .and_then(|r| r.get::<_, Option<String>>(0))
-        .unwrap_or_else(|| actor.to_string()))
+    Ok(
+        triplespace_projections::queries::actors::operator_of(client, tenant, actor)
+            .await?
+            .unwrap_or_else(|| actor.to_string()),
+    )
 }
 
 /// Why a write could not join its batch.
@@ -104,18 +100,12 @@ pub async fn attach(
     hash: &str,
     now: u64,
 ) -> Result<Attached, BatchError> {
-    let row = cx
-        .conn()
-        .query_opt(
-            "SELECT job_id, status FROM view.job WHERE tenant = $1 AND batch = $2
-             ORDER BY job_id DESC LIMIT 1",
-            &[&tenant, &hash],
-        )
+    let row = triplespace_projections::queries::jobs::newest_of_batch(cx, tenant, hash)
         .await
         .map_err(|e| IngestError::Store(e.to_string()))?;
-    if let Some(r) = row {
-        let job = u64::try_from(r.get::<_, i64>(0)).unwrap_or(0);
-        match r.get::<_, String>(1).as_str() {
+    if let Some((job, status)) = row {
+        let job = u64::try_from(job).unwrap_or(0);
+        match status.as_str() {
             "running" => return Ok(Attached { job, opened: false }),
             "rejected" => return Err(BatchError::Rejected { job }),
             _ => {}
@@ -174,17 +164,7 @@ pub async fn close_idle<C: GenericClient>(
     now: u64,
 ) -> Result<u64, IngestError> {
     let store_err = |e: tokio_postgres::Error| IngestError::Store(e.to_string());
-    let rows = client
-        .query(
-            "SELECT j.tenant, j.job_id, j.actor_key,
-                    extract(epoch FROM greatest(j.started, coalesce(
-                      (SELECT max(a.time) FROM view.activity a
-                        WHERE a.tenant = j.tenant AND a.job_id = j.job_id), j.started)))::float8
-               FROM view.job j
-              WHERE j.mode = 'batch' AND j.status = 'running' AND j.batch IS NOT NULL
-              ORDER BY j.tenant, j.job_id",
-            &[],
-        )
+    let rows = triplespace_projections::queries::jobs::running_batches(client)
         .await
         .map_err(store_err)?;
     #[allow(clippy::cast_precision_loss)]
@@ -192,9 +172,7 @@ pub async fn close_idle<C: GenericClient>(
     let mut periods: std::collections::BTreeMap<String, Option<Duration>> =
         std::collections::BTreeMap::new();
     let mut closed = 0;
-    for r in &rows {
-        let (tenant, job, actor, last): (String, i64, String, f64) =
-            (r.get(0), r.get(1), r.get(2), r.get(3));
+    for (tenant, job, actor, last) in rows {
         let period = if let Some(p) = periods.get(&tenant) {
             *p
         } else {
@@ -208,17 +186,11 @@ pub async fn close_idle<C: GenericClient>(
         }
         let mut cx = store.begin().await?;
         // Another process's sweep, or the submitter, may have closed it meanwhile.
-        let still = cx
-            .conn()
-            .query_opt(
-                "SELECT 1 FROM view.job WHERE tenant = $1 AND job_id = $2
-                    AND status = 'running' FOR UPDATE",
-                &[&tenant as &(dyn tokio_postgres::types::ToSql + Sync), &job],
-            )
+        let still = triplespace_projections::queries::jobs::lock_running(&cx, &tenant, job)
             .await
             .map_err(store_err);
         let written = match still {
-            Ok(Some(_)) => {
+            Ok(true) => {
                 let id = u64::try_from(job).unwrap_or(0);
                 match Job::handle(store, &mut cx, &tenant, id, Attestation::by(&actor)).await {
                     Ok(handle) => handle
@@ -228,7 +200,7 @@ pub async fn close_idle<C: GenericClient>(
                     Err(e) => Err(e),
                 }
             }
-            Ok(None) => Ok(None),
+            Ok(false) => Ok(None),
             Err(e) => Err(e),
         };
         match written {

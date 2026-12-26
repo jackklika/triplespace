@@ -779,6 +779,162 @@ pub async fn ns_of<C: PgClient>(
         .map(|r| r.get(0)))
 }
 
+/// The namespace, title and deleted flag of those of `ids` that are pages, each with its
+/// ID. A Nuke's read of the pages its target wrote; the caller decides what its reader
+/// may see of them.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn rows_of<C: tokio_postgres::GenericClient>(
+    client: &C,
+    tenant: &str,
+    ids: &[i64],
+) -> Result<Vec<(i64, i32, String, bool)>, Error> {
+    Ok(client
+        .query(
+            "SELECT page_id, ns, title, deleted FROM view.page
+             WHERE tenant = $1 AND page_id = ANY($2)",
+            &[&tenant, &ids],
+        )
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        .collect())
+}
+
+/// Those of the titles, given as parallel arrays of namespace and title, that a live page
+/// with a revision holds, in order. An import's census of what it would overwrite.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn held_among<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    namespaces: &[i32],
+    titles: &[String],
+) -> Result<Vec<(i32, String)>, Error> {
+    Ok(client
+        .query(
+            "SELECT t.ns, t.title FROM unnest($2::int[], $3::text[]) AS t(ns, title)
+             JOIN view.page p ON p.tenant = $1 AND p.ns = t.ns AND p.title = t.title
+             WHERE NOT p.deleted AND p.latest_offset IS NOT NULL
+             ORDER BY t.ns, t.title",
+            &[&tenant, &namespaces, &titles],
+        )
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect())
+}
+
+/// The ID of the page under a title, a deleted one's included and a reservation's not.
+/// A write's read of its target, whose chain the caller decides next.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn unreserved_id<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    ns: i32,
+    title: &str,
+) -> Result<Option<i64>, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT page_id FROM view.page
+             WHERE tenant = $1 AND ns = $2 AND title = $3 AND NOT reserved",
+            &[&tenant, &ns, &title],
+        )
+        .await?
+        .map(|r| r.get(0)))
+}
+
+/// The live page with a revision under a title: its ID and content model. An import's
+/// read of the page it would write over.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn live_with_model<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    ns: i32,
+    title: &str,
+) -> Result<Option<(i64, Option<String>)>, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT page_id, content_model FROM view.page
+             WHERE tenant = $1 AND ns = $2 AND title = $3 AND NOT deleted AND latest_offset IS NOT NULL",
+            &[&tenant, &ns, &title],
+        )
+        .await?
+        .map(|r| (r.get(0), r.get(1))))
+}
+
+/// The page a redirect points at: `None` when the page is no redirect, `Some(None)` when
+/// its target is no page here. A revert's read of its target.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn redirect_target<C: tokio_postgres::GenericClient>(
+    client: &C,
+    tenant: &str,
+    page_id: i64,
+) -> Result<Option<Option<i64>>, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT target_page_id FROM view.redirect WHERE tenant = $1 AND page_id = $2",
+            &[&tenant, &page_id],
+        )
+        .await?
+        .map(|r| r.get(0)))
+}
+
+/// Whether a title is held by a live page or a reservation other than `page_id`.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn title_held_by_other<C: tokio_postgres::GenericClient>(
+    client: &C,
+    tenant: &str,
+    ns: i32,
+    title: &str,
+    page_id: i64,
+) -> Result<bool, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT 1 FROM view.page
+             WHERE tenant = $1 AND ns = $2 AND title = $3 AND NOT deleted AND page_id <> $4",
+            &[&tenant, &ns, &title, &page_id],
+        )
+        .await?
+        .is_some())
+}
+
+/// A page's namespace and title by its ID, a deleted page's included. A revert's read of
+/// its target.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn name_of<C: tokio_postgres::GenericClient>(
+    client: &C,
+    tenant: &str,
+    page_id: i64,
+) -> Result<Option<(i32, String)>, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT ns, title FROM view.page WHERE tenant = $1 AND page_id = $2",
+            &[&tenant, &page_id],
+        )
+        .await?
+        .map(|r| (r.get(0), r.get(1))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::prefix_pattern;

@@ -795,3 +795,204 @@ pub async fn known<C: PgClient>(client: &C, tenant: &str, key: &str) -> Result<b
         .await?
         .is_some())
 }
+
+/// The tenant's own row for an actor key as a rename reads it: its kind, status and
+/// name. A write's read of its target.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn named_row<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    key: &str,
+) -> Result<Option<(String, String, Option<String>)>, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT kind, status, name FROM view.actor WHERE tenant = $1 AND actor_key = $2",
+            &[&tenant, &key],
+        )
+        .await?
+        .map(|r| (r.get(0), r.get(1), r.get(2))))
+}
+
+/// A registered account's name on the tenant's own row; `None` for any other kind of
+/// actor. A rename's read of the accounts a login holds.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn registered_name<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    key: &str,
+) -> Result<Option<String>, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT name FROM view.actor WHERE tenant = $1 AND actor_key = $2 AND kind = 'registered'",
+            &[&tenant, &key],
+        )
+        .await?
+        .and_then(|r| r.get(0)))
+}
+
+/// The keys of the actors an account operates, on the tenant and the instance (0024 §1).
+/// A Nuke's read of what its target stands for.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn operated<C: tokio_postgres::GenericClient>(
+    client: &C,
+    tenant: &str,
+    operator: &str,
+) -> Result<Vec<String>, Error> {
+    Ok(client
+        .query(
+            "SELECT DISTINCT actor_key FROM view.actor
+             WHERE tenant IN ($1, '') AND operator = $2 AND actor_key <> $2",
+            &[&tenant, &operator],
+        )
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect())
+}
+
+/// The account that operates an actor, as the tenant's own row has it; `None` when there
+/// is no row or the actor operates itself.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn operator_of<C: tokio_postgres::GenericClient>(
+    client: &C,
+    tenant: &str,
+    key: &str,
+) -> Result<Option<String>, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT operator FROM view.actor WHERE tenant = $1 AND actor_key = $2",
+            &[&tenant, &key],
+        )
+        .await?
+        .and_then(|r| r.get(0)))
+}
+
+/// The bots an account operates, by name: each one's key, name, status and groups. The
+/// operator's own list; the handler decides who the caller is.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn operated_bots<C: tokio_postgres::GenericClient>(
+    client: &C,
+    tenant: &str,
+    operator: &str,
+) -> Result<Vec<(String, Option<String>, String, Vec<String>)>, Error> {
+    Ok(client
+        .query(
+            "SELECT a.actor_key, a.name, a.status,
+                    COALESCE((SELECT array_agg(DISTINCT m.\"group\" ORDER BY m.\"group\")
+                              FROM view.membership m
+                              WHERE m.tenant = a.tenant AND m.actor_key = a.actor_key), '{}')
+             FROM view.actor a
+             WHERE a.tenant = $1 AND a.operator = $2 AND a.kind = 'bot'
+             ORDER BY lower(a.name)",
+            &[&tenant, &operator],
+        )
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        .collect())
+}
+
+/// The groups an account is an explicit member of in the tenant's layer at `now`. A
+/// membership write's read of its target.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn explicit_groups<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    key: &str,
+    now: i64,
+) -> Result<Vec<String>, Error> {
+    Ok(client
+        .query(
+            "SELECT \"group\" FROM view.membership
+             WHERE tenant = $1 AND actor_key = $2 AND layer = 'tenant'
+               AND (expires IS NULL OR expires > $3)",
+            &[&tenant, &key, &now],
+        )
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect())
+}
+
+/// The groups with an explicit member in the tenant's layer at `now`.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn populated_groups<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    now: i64,
+) -> Result<Vec<String>, Error> {
+    Ok(client
+        .query(
+            "SELECT DISTINCT \"group\" FROM view.membership
+             WHERE tenant = $1 AND layer = 'tenant' AND (expires IS NULL OR expires > $2)",
+            &[&tenant, &now],
+        )
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect())
+}
+
+/// Whether a tenant has an owner whose membership stands by the database's clock.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn has_owner<C: tokio_postgres::GenericClient>(
+    client: &C,
+    tenant: &str,
+) -> Result<bool, Error> {
+    Ok(client
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM view.membership
+                            WHERE tenant = $1 AND \"group\" = 'owner'
+                              AND (expires IS NULL OR expires > (extract(epoch FROM now()) * 1e6)::bigint))",
+            &[&tenant],
+        )
+        .await?
+        .get(0))
+}
+
+/// Whether an account has a block in force in the tenant's layer at `now`. A block
+/// write's read of its target.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn blocked_in_tenant<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    key: &str,
+    now: i64,
+) -> Result<bool, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT 1 FROM view.block
+             WHERE tenant = $1 AND actor_key = $2 AND layer = 'tenant'
+               AND (expires IS NULL OR expires > $3)",
+            &[&tenant, &key, &now],
+        )
+        .await?
+        .is_some())
+}

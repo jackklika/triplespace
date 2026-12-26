@@ -322,14 +322,9 @@ async fn no_login_method(
             })
         })
         .unwrap_or_else(|| vec!["*".into()]);
-    let base: Option<String> = client
-        .query_opt(
-            "SELECT config->>'base' FROM view.registry WHERE tenant = '' AND kind = 'tenant' AND code = $1",
-            &[&tenant],
-        )
+    let base = triplespace_projections::queries::registry::tenant_base(client, tenant)
         .await
-        .map_err(store_error)?
-        .and_then(|r| r.get(0));
+        .map_err(store_error)?;
     let offered = triplespace_accounts::oauth::offered(
         accounts,
         scatter_actors::issuer::IssuerRegistry::default_registry(),

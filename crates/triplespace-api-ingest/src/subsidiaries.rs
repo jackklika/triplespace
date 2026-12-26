@@ -66,26 +66,16 @@ pub async fn list<C: tokio_postgres::GenericClient>(
     tenant: &str,
     operator: &str,
 ) -> Result<Vec<Subsidiary>, CreateError> {
-    let rows = client
-        .query(
-            "SELECT a.actor_key, a.name, a.status,
-                    COALESCE((SELECT array_agg(DISTINCT m.\"group\" ORDER BY m.\"group\")
-                              FROM view.membership m
-                              WHERE m.tenant = a.tenant AND m.actor_key = a.actor_key), '{}')
-             FROM view.actor a
-             WHERE a.tenant = $1 AND a.operator = $2 AND a.kind = 'bot'
-             ORDER BY lower(a.name)",
-            &[&tenant, &operator],
-        )
+    let rows = triplespace_projections::queries::actors::operated_bots(client, tenant, operator)
         .await
         .map_err(store_error)?;
     Ok(rows
-        .iter()
-        .map(|r| Subsidiary {
-            actor_key: r.get(0),
-            name: r.get::<_, Option<String>>(1).unwrap_or_default(),
-            status: r.get(2),
-            groups: r.get(3),
+        .into_iter()
+        .map(|(actor_key, name, status, groups)| Subsidiary {
+            actor_key,
+            name: name.unwrap_or_default(),
+            status,
+            groups,
         })
         .collect())
 }

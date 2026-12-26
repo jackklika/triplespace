@@ -23,60 +23,6 @@ view = 1
 ["crates/triplespace-accounts/src/settings/store.rs"]
 view = 2
 
-["crates/triplespace-api-ingest/src/accounts.rs"]
-view = 4
-
-["crates/triplespace-api-ingest/src/backup_keys.rs"]
-view = 2
-
-["crates/triplespace-api-ingest/src/batch.rs"]
-view = 5
-
-["crates/triplespace-api-ingest/src/blocks.rs"]
-view = 1
-
-["crates/triplespace-api-ingest/src/crawl.rs"]
-view = 1
-
-["crates/triplespace-api-ingest/src/fetch.rs"]
-view = 1
-
-["crates/triplespace-api-ingest/src/follow.rs"]
-view = 3
-
-["crates/triplespace-api-ingest/src/groups.rs"]
-view = 1
-
-["crates/triplespace-api-ingest/src/import.rs"]
-view = 3
-
-["crates/triplespace-api-ingest/src/jobs.rs"]
-view = 2
-
-["crates/triplespace-api-ingest/src/membership.rs"]
-view = 3
-
-["crates/triplespace-api-ingest/src/nuke.rs"]
-view = 8
-
-["crates/triplespace-api-ingest/src/revert.rs"]
-view = 6
-
-["crates/triplespace-api-ingest/src/rollback.rs"]
-view = 3
-
-["crates/triplespace-api-ingest/src/settings.rs"]
-view = 1
-
-["crates/triplespace-api-ingest/src/shallow.rs"]
-view = 1
-
-["crates/triplespace-api-ingest/src/subsidiaries.rs"]
-view = 2
-
-["crates/triplespace-api-ingest/src/talk_import.rs"]
-view = 3
-
 ["crates/triplespace-cli/src/accounts.rs"]
 view = 3
 

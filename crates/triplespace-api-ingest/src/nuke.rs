@@ -43,6 +43,7 @@ use serde::{Deserialize, Serialize};
 use tokio_postgres::GenericClient;
 use triplespace_projections::acl_read;
 use triplespace_projections::common::Partitions;
+use triplespace_projections::queries::activity::{self, Theirs};
 
 use crate::PgIngest;
 use crate::revert::{Moderated, delete_target, groups, hide_post};
@@ -215,15 +216,11 @@ async fn actors_of<C: GenericClient>(
     };
     let mut out = vec![target.clone()];
     if request.subsidiaries {
-        let rows = client
-            .query(
-                "SELECT DISTINCT actor_key FROM view.actor
-                 WHERE tenant IN ($1, '') AND operator = $2 AND actor_key <> $2",
-                &[&tenant, &target],
-            )
-            .await
-            .map_err(store_err)?;
-        out.extend(rows.iter().map(|r| r.get::<_, String>(0)));
+        out.extend(
+            triplespace_projections::queries::actors::operated(client, tenant, &target)
+                .await
+                .map_err(store_err)?,
+        );
     }
     Ok(out)
 }
@@ -257,13 +254,6 @@ async fn window<C: GenericClient>(
     ))
 }
 
-/// The condition that makes an activity row `a` the target's, over `$2` (the actor keys),
-/// `$3` (the tag), `$4` and `$5` (the window).
-const THEIRS: &str = "a.time >= to_timestamp($4::bigint / 1000000.0)
-       AND a.time < to_timestamp($5::bigint / 1000000.0)
-       AND (($3::text IS NULL AND a.actor_key = ANY($2))
-            OR ($3::text IS NOT NULL AND a.tags @> ARRAY[$3::text]))";
-
 /// One subject the target wrote to: a key in the `local` or `pages` partition.
 struct Touched {
     partition: i64,
@@ -279,25 +269,12 @@ async fn ends<C: GenericClient>(
     tenant: &str,
     partitions: &[i64],
     keys: &[String],
-    order: &str,
+    newest: bool,
 ) -> Result<BTreeMap<(i64, String), (i64, Option<String>)>, IngestError> {
-    let rows = client
-        .query(
-            &format!(
-                "SELECT DISTINCT ON (a.partition, a.target_id)
-                        a.partition, a.target_id, a.\"offset\", a.actor_key
-                 FROM view.activity a
-                 WHERE a.tenant = $1 AND a.kind IN ('edit', 'erased')
-                   AND a.partition = ANY($2) AND a.target_id = ANY($3)
-                 ORDER BY a.partition, a.target_id, a.\"offset\" {order}"
-            ),
-            &[&tenant, &partitions, &keys],
-        )
+    Ok(activity::ends(client, tenant, partitions, keys, newest)
         .await
-        .map_err(store_err)?;
-    Ok(rows
-        .iter()
-        .map(|r| ((r.get(0), r.get(1)), (r.get(2), r.get(3))))
+        .map_err(store_err)?
+        .into_iter()
         .collect())
 }
 
@@ -337,30 +314,22 @@ async fn touched_by<C: GenericClient>(
     }
     let actors = actors_of(client, tenant, request).await?;
     let (from, until) = window(client, tenant, request, now).await?;
-    let p = scatter_log_postgres::registry::join("p", "a.partition");
-    let rows = client
-        .query(
-            &format!(
-                "SELECT a.partition, p.name, a.target_id, count(*)::bigint, min(a.\"offset\")
-                 FROM view.activity a {p}
-                 WHERE a.tenant = $1 AND a.kind = 'edit' AND a.target_id IS NOT NULL
-                   AND ((a.target_kind = 1 AND p.name = 'local')
-                        OR (a.target_kind = 2 AND p.name = 'pages'))
-                   AND {THEIRS}
-                 GROUP BY a.partition, p.name, a.target_id"
-            ),
-            &[&tenant, &actors, &request.tag, &from, &until],
-        )
+    let theirs = Theirs {
+        actors: &actors,
+        tag: request.tag.as_deref(),
+        from,
+        until,
+    };
+    let touched: Vec<Touched> = activity::touched(client, tenant, theirs)
         .await
-        .map_err(store_err)?;
-    let touched: Vec<Touched> = rows
-        .iter()
-        .map(|r| Touched {
-            partition: r.get(0),
-            graph: r.get(1),
-            key: r.get(2),
-            records: u64::try_from(r.get::<_, i64>(3)).unwrap_or(0),
-            first_theirs: r.get(4),
+        .map_err(store_err)?
+        .into_iter()
+        .map(|(partition, graph, key, records, first_theirs)| Touched {
+            partition,
+            graph,
+            key,
+            records: u64::try_from(records).unwrap_or(0),
+            first_theirs,
         })
         .collect();
     if touched.is_empty() {
@@ -373,8 +342,8 @@ async fn touched_by<C: GenericClient>(
         .into_iter()
         .collect();
     let keys: Vec<String> = touched.iter().map(|t| t.key.clone()).collect();
-    let firsts = ends(client, tenant, &partitions, &keys, "ASC").await?;
-    let lasts = ends(client, tenant, &partitions, &keys, "DESC").await?;
+    let firsts = ends(client, tenant, &partitions, &keys, false).await?;
+    let lasts = ends(client, tenant, &partitions, &keys, true).await?;
 
     // The pages' and threads' names.
     let page_ids: Vec<i64> = touched
@@ -382,27 +351,19 @@ async fn touched_by<C: GenericClient>(
         .filter(|t| t.graph == "pages")
         .filter_map(|t| t.key.parse().ok())
         .collect();
-    let pages: BTreeMap<i64, (i32, String, bool)> = client
-        .query(
-            "SELECT page_id, ns, title, deleted FROM view.page
-             WHERE tenant = $1 AND page_id = ANY($2)",
-            &[&tenant, &page_ids],
-        )
-        .await
-        .map_err(store_err)?
-        .iter()
-        .map(|r| (r.get(0), (r.get(1), r.get(2), r.get(3))))
-        .collect();
-    let threads: BTreeMap<i64, String> = client
-        .query(
-            "SELECT page_id, subject FROM view.thread WHERE tenant = $1 AND page_id = ANY($2)",
-            &[&tenant, &page_ids],
-        )
-        .await
-        .map_err(store_err)?
-        .iter()
-        .map(|r| (r.get(0), r.get(1)))
-        .collect();
+    let pages: BTreeMap<i64, (i32, String, bool)> =
+        triplespace_projections::queries::pages::rows_of(client, tenant, &page_ids)
+            .await
+            .map_err(store_err)?
+            .into_iter()
+            .map(|(id, ns, title, deleted)| (id, (ns, title, deleted)))
+            .collect();
+    let threads: BTreeMap<i64, String> =
+        triplespace_projections::queries::threads::subjects(client, tenant, &page_ids)
+            .await
+            .map_err(store_err)?
+            .into_iter()
+            .collect();
 
     let mut out = Vec::new();
     let mut others_threads: Vec<i64> = Vec::new();
@@ -485,36 +446,11 @@ async fn touched_by<C: GenericClient>(
 
     // The target's posts in threads others began.
     if !others_threads.is_empty() {
-        let rows = client
-            .query(
-                &format!(
-                    "SELECT a.partition, a.\"offset\", po.thread_id,
-                            (po.hidden <> 0 OR a.visibility <> 0)
-                     FROM view.post po
-                     JOIN view.activity a ON a.tenant = po.tenant AND a.revid = po.revid
-                     WHERE po.tenant = $1 AND po.thread_id = ANY($6) AND NOT po.erased
-                       AND {THEIRS}
-                     ORDER BY a.\"offset\""
-                ),
-                &[
-                    &tenant,
-                    &actors,
-                    &request.tag,
-                    &from,
-                    &until,
-                    &others_threads,
-                ],
-            )
+        let rows = activity::posts_in(client, tenant, theirs, &others_threads)
             .await
             .map_err(store_err)?;
-        for r in &rows {
-            let thread: i64 = r.get(2);
-            let hidden: bool = r.get(3);
-            let id = format!(
-                "post:{}:{}",
-                partition_from_db(r.get(0)),
-                r.get::<_, i64>(1)
-            );
+        for (partition, offset, thread, hidden) in rows {
+            let id = format!("post:{}:{offset}", partition_from_db(partition));
             post_threads.insert(id.clone(), thread);
             out.push(Candidate {
                 id,
@@ -894,24 +830,18 @@ async fn hide_summaries<C: GenericClient>(
         .filter_map(|c| c.id.split_once(':').map(|(_, key)| key.to_string()))
         .collect();
     let (from, until) = window(client, tenant, request, now()).await?;
-    let p = scatter_log_postgres::registry::join("p", "a.partition");
-    let rows = client
-        .query(
-            &format!(
-                "SELECT a.partition, a.\"offset\"
-                 FROM view.activity a {p}
-                 WHERE a.tenant = $1 AND a.kind = 'edit' AND a.target_id = ANY($6)
-                   AND p.name IN ('local', 'pages') AND coalesce(a.comment, '') <> ''
-                   AND {THEIRS}
-                 ORDER BY a.partition, a.\"offset\""
-            ),
-            &[&tenant, &actors, &request.tag, &from, &until, &keys],
-        )
+    let theirs = Theirs {
+        actors,
+        tag: request.tag.as_deref(),
+        from,
+        until,
+    };
+    let rows = activity::commented(client, tenant, theirs, &keys)
         .await
         .map_err(store_err)?;
-    for r in &rows {
-        let partition = partition_from_db(r.get(0));
-        let offset = u64::try_from(r.get::<_, i64>(1)).unwrap_or(0);
+    for (partition, offset) in rows {
+        let partition = partition_from_db(partition);
+        let offset = u64::try_from(offset).unwrap_or(0);
         let mut cx = store.begin().await?;
         let done = crate::revert::hide_part(
             store,

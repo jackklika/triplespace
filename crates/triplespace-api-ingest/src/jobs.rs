@@ -665,14 +665,13 @@ async fn status_of<C: GenericClient>(
     tenant: &str,
     job_id: u64,
 ) -> Result<Option<String>, IngestError> {
-    Ok(client
-        .query_opt(
-            "SELECT status FROM view.job WHERE tenant = $1 AND job_id = $2",
-            &[&tenant, &i64::try_from(job_id).map_err(store_err)?],
-        )
-        .await
-        .map_err(store_err)?
-        .map(|r| r.get(0)))
+    triplespace_projections::queries::jobs::status(
+        client,
+        tenant,
+        i64::try_from(job_id).map_err(store_err)?,
+    )
+    .await
+    .map_err(store_err)
 }
 
 /// Ends job `job_id` as failed with `error`: its `job/fail` record, after the start
@@ -1317,14 +1316,9 @@ async fn run_dump(
     store.commit(cx).await?;
 
     let mut client = store.backend().pool().get().await.map_err(store_err)?;
-    let base = client
-        .query_opt(
-            "SELECT config->>'base' FROM view.registry WHERE tenant = '' AND kind = 'tenant' AND code = $1",
-            &[&tenant],
-        )
+    let base = triplespace_projections::queries::registry::tenant_base(&client, tenant)
         .await
         .map_err(store_err)?
-        .and_then(|r| r.get::<_, Option<String>>(0))
         .ok_or_else(|| store_err(format!("no tenant `{tenant}`")))?;
     let registry = triplespace_projections::entity_sources::registry_for(&**client, tenant)
         .await

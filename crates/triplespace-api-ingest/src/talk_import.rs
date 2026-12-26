@@ -28,7 +28,6 @@ use scatter_ingest::IngestStore;
 use scatter_ingest::adopt::Author;
 use scatter_ingest::import::surrogate;
 use scatter_ingest::write::{Attestation, Request};
-use scatter_log_postgres::PgClient;
 use scatter_projection::{Backend, Pipeline};
 use scatter_talk::{
     Blame, Conversion, Markup, Options, Revision, Site, Stamp, Zone, attribute, convert,
@@ -730,13 +729,8 @@ async fn home_of(
         let Some(key) = actor_key(store, pipeline, cx, ctx, author, surrogates, now).await? else {
             return Ok(None);
         };
-        let present = cx
-            .query_opt(
-                "SELECT 1 FROM view.actor WHERE tenant = $1 AND actor_key = $2",
-                &[&ctx.tenant, &key.as_str()],
-            )
-            .await?
-            .is_some();
+        let present =
+            triplespace_projections::queries::actors::known(cx, ctx.tenant, key.as_str()).await?;
         return Ok(present.then_some(Target::Actor(key)));
     }
     // `view.page` holds a title without its namespace's name.
@@ -744,13 +738,14 @@ async fn home_of(
         return Ok(None);
     }
     let subject_title = name.to_string();
-    let row = cx
-        .query_opt(
-            "SELECT page_id FROM view.page WHERE tenant = $1 AND ns = $2 AND title = $3 AND NOT deleted",
-            &[&ctx.tenant, &subject_ns, &subject_title.as_str()],
-        )
-        .await?;
-    Ok(row.map(|r| Target::Page(u64::try_from(r.get::<_, i64>(0)).unwrap_or(0))))
+    let page = triplespace_projections::queries::pages::live_id(
+        cx,
+        ctx.tenant,
+        subject_ns,
+        &subject_title,
+    )
+    .await?;
+    Ok(page.map(Target::Page))
 }
 
 /// Whether a thread on `home` already says it was imported from this talk page: the
@@ -766,14 +761,9 @@ async fn already_converted(
         return Ok(false);
     };
     let (kind, id) = target_columns(home);
-    let rows = cx
-        .query(
-            "SELECT page_id FROM view.thread WHERE tenant = $1 AND target_kind = $2 AND target_id = $3",
-            &[&tenant, &kind, &id.as_str()],
-        )
-        .await?;
-    for row in rows {
-        let thread: i64 = row.get(0);
+    let threads =
+        triplespace_projections::queries::threads::on_target(cx, tenant, kind, &id).await?;
+    for thread in threads {
         let records =
             scatter_log_postgres::log::read_by_key(cx, partition, &thread.to_string()).await?;
         let Some((_, first)) = records.first() else {

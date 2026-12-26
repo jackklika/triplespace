@@ -344,3 +344,90 @@ pub async fn running<C: PgClient>(
         .map(|r| r.get(0))
         .collect())
 }
+
+/// A job's status; `None` where the tenant has no such job (it has no start record).
+///
+/// # Errors
+///
+/// The database's.
+pub async fn status<C: tokio_postgres::GenericClient>(
+    client: &C,
+    tenant: &str,
+    job_id: i64,
+) -> Result<Option<String>, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT status FROM view.job WHERE tenant = $1 AND job_id = $2",
+            &[&tenant, &job_id],
+        )
+        .await?
+        .map(|r| r.get(0)))
+}
+
+/// The newest job of a batch, by the batch's hash, with its status (0104 §1).
+///
+/// # Errors
+///
+/// The database's.
+pub async fn newest_of_batch<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    batch: &str,
+) -> Result<Option<(i64, String)>, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT job_id, status FROM view.job WHERE tenant = $1 AND batch = $2
+             ORDER BY job_id DESC LIMIT 1",
+            &[&tenant, &batch],
+        )
+        .await?
+        .map(|r| (r.get(0), r.get(1))))
+}
+
+/// Every running batch of every tenant: its tenant, job, account, and when it last wrote
+/// (its newest activity row, or its start), in seconds since the epoch. The sweep that
+/// closes idle batches reads it; it answers no principal.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn running_batches<C: tokio_postgres::GenericClient>(
+    client: &C,
+) -> Result<Vec<(String, i64, String, f64)>, Error> {
+    Ok(client
+        .query(
+            "SELECT j.tenant, j.job_id, j.actor_key,
+                    extract(epoch FROM greatest(j.started, coalesce(
+                      (SELECT max(a.time) FROM view.activity a
+                        WHERE a.tenant = j.tenant AND a.job_id = j.job_id), j.started)))::float8
+               FROM view.job j
+              WHERE j.mode = 'batch' AND j.status = 'running' AND j.batch IS NOT NULL
+              ORDER BY j.tenant, j.job_id",
+            &[],
+        )
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        .collect())
+}
+
+/// Whether a job is still running, taking its row's lock for the caller's transaction,
+/// so that two sweeps do not close one job.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn lock_running<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    job_id: i64,
+) -> Result<bool, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT 1 FROM view.job WHERE tenant = $1 AND job_id = $2
+                AND status = 'running' FOR UPDATE",
+            &[&tenant, &job_id],
+        )
+        .await?
+        .is_some())
+}

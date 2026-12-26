@@ -651,23 +651,18 @@ pub async fn rename(
     comment: &str,
     now: u64,
 ) -> Result<(), CreateError> {
-    let row = cx
-        .conn()
-        .query_opt(
-            "SELECT kind, status, name FROM view.actor WHERE tenant = $1 AND actor_key = $2",
-            &[&tenant, &actor_key],
-        )
-        .await
-        .map_err(store_error)?
-        .ok_or_else(|| CreateError::Store(format!("no account `{actor_key}` on `{tenant}`")))?;
-    if row.get::<_, String>(0) != "registered" {
+    let (kind, status, old_name) =
+        triplespace_projections::queries::actors::named_row(cx, tenant, actor_key)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| CreateError::Store(format!("no account `{actor_key}` on `{tenant}`")))?;
+    if kind != "registered" {
         return Err(CreateError::Store(format!(
             "`{actor_key}` is not a registered account"
         )));
     }
     let status: ActorStatus =
-        serde_json::from_value(serde_json::Value::String(row.get(1))).map_err(store_error)?;
-    let old_name: Option<String> = row.get(2);
+        serde_json::from_value(serde_json::Value::String(status)).map_err(store_error)?;
     let key = ActorKey::parse(actor_key).map_err(|e| CreateError::Store(e.to_string()))?;
     let mut record = ActorRecord::registered(new_name);
     record.status = status;
@@ -775,15 +770,10 @@ pub async fn rename_to_derived(
         .await
         .map_err(store_error)?
     {
-        let name: Option<String> = cx
-            .conn()
-            .query_opt(
-                "SELECT name FROM view.actor WHERE tenant = $1 AND actor_key = $2 AND kind = 'registered'",
-                &[&tenant, &actor_key],
-            )
-            .await
-            .map_err(store_error)?
-            .and_then(|r| r.get(0));
+        let name =
+            triplespace_projections::queries::actors::registered_name(cx, &tenant, &actor_key)
+                .await
+                .map_err(store_error)?;
         let Some(from) = name else { continue };
         if from == derived {
             continue;
@@ -1250,18 +1240,12 @@ where
             })
         })
         .unwrap_or_else(|| vec!["*".into()]);
-    let primary = public
-        .query_opt(
-            "SELECT code, config->>'base' FROM view.registry
-             WHERE tenant = '' AND kind = 'tenant' AND (config->>'base') = $1
-             ORDER BY \"offset\" LIMIT 1",
-            &[&farm_base],
-        )
+    let primary = triplespace_projections::queries::registry::tenant_at_base(public, farm_base)
         .await
         .map_err(store_error)?;
     let (slug, base): (String, String) = primary.map_or_else(
         || (String::new(), farm_base.to_string()),
-        |r| (r.get(0), r.get::<_, Option<String>>(1).unwrap_or_default()),
+        |(slug, base)| (slug, base.unwrap_or_default()),
     );
     let offered = triplespace_accounts::oauth::offered(client, registry, &slug, &base, &issuers)
         .await
@@ -1320,15 +1304,9 @@ pub async fn reclaim(
     let login = if let Some(login) = held {
         login
     } else {
-        let name: Option<String> = cx
-            .conn()
-            .query_opt(
-                "SELECT name FROM view.actor WHERE tenant = $1 AND actor_key = $2",
-                &[&tenant, &actor_key],
-            )
+        let name = triplespace_projections::queries::actors::own_name(cx, tenant, actor_key)
             .await
-            .map_err(store_error)?
-            .and_then(|r| r.get(0));
+            .map_err(store_error)?;
         let login = create_login(
             store,
             pipeline,

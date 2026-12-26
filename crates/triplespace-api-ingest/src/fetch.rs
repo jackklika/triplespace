@@ -91,23 +91,10 @@ pub async fn enqueue_closure<C: GenericClient>(
     ids: &[(String, String)],
     depth: i16,
 ) -> Result<u64, tokio_postgres::Error> {
-    if ids.is_empty() {
-        return Ok(0);
-    }
-    let upstream: Vec<&str> = ids.iter().map(|(u, _)| u.as_str()).collect();
-    let stored: Vec<&str> = ids.iter().map(|(_, s)| s.as_str()).collect();
-    client
-        .execute(
-            "INSERT INTO ops.entity_fetch (tenant, provider, entity_id, reason, depth)
-             SELECT $1, $2, c.upstream, 'closure', $6
-             FROM unnest($3::text[], $4::text[]) AS c(upstream, stored)
-             WHERE NOT EXISTS (SELECT 1 FROM view.entity_source s
-                               WHERE s.tenant = $1 AND s.graph = $5
-                                 AND s.entity_id = c.stored)
-             ON CONFLICT (tenant, provider, entity_id) DO NOTHING",
-            &[&tenant, &provider, &upstream, &stored, &graph, &depth],
-        )
-        .await
+    triplespace_projections::fetch_queue::enqueue_closure(
+        client, tenant, provider, graph, ids, depth,
+    )
+    .await
 }
 
 /// How many entities wait for `provider` under `tenant`, counted to at most `cap`, so that

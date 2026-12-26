@@ -372,6 +372,40 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for FetchQueueProjection {
     }
 }
 
+/// Queues entities for `provider` as a closure's fetch at `depth`: those of `ids`, each an
+/// upstream ID with the ID it is stored under, that `graph` holds no current record for.
+/// Returns how many were queued.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn enqueue_closure<C: tokio_postgres::GenericClient>(
+    client: &C,
+    tenant: &str,
+    provider: &str,
+    graph: &str,
+    ids: &[(String, String)],
+    depth: i16,
+) -> Result<u64, tokio_postgres::Error> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let upstream: Vec<&str> = ids.iter().map(|(u, _)| u.as_str()).collect();
+    let stored: Vec<&str> = ids.iter().map(|(_, s)| s.as_str()).collect();
+    client
+        .execute(
+            "INSERT INTO ops.entity_fetch (tenant, provider, entity_id, reason, depth)
+             SELECT $1, $2, c.upstream, 'closure', $6
+             FROM unnest($3::text[], $4::text[]) AS c(upstream, stored)
+             WHERE NOT EXISTS (SELECT 1 FROM view.entity_source s
+                               WHERE s.tenant = $1 AND s.graph = $5
+                                 AND s.entity_id = c.stored)
+             ON CONFLICT (tenant, provider, entity_id) DO NOTHING",
+            &[&tenant, &provider, &upstream, &stored, &graph, &depth],
+        )
+        .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
