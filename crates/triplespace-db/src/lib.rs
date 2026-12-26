@@ -375,6 +375,14 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0083_mirror_hold_released",
         sql: include_str!("../migrations/0083_mirror_hold_released.sql"),
     },
+    Migration {
+        name: "0084_export_epoch",
+        sql: include_str!("../migrations/0084_export_epoch.sql"),
+    },
+    Migration {
+        name: "0085_dump_withdrawn",
+        sql: include_str!("../migrations/0085_dump_withdrawn.sql"),
+    },
 ];
 
 /// The crate name migrations are recorded under.
