@@ -8,6 +8,7 @@ use scatter_log::body::Body;
 use scatter_log::cbor::Value;
 use scatter_log::store::Draft;
 use scatter_projection::Pipeline;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio_postgres::{Client, Config, NoTls};
 use triplespace_api_ingest::PgIngest;
 use triplespace_db::pool::{tls, wants_tls};
@@ -173,6 +174,55 @@ where
             eprintln!("connection: {e}");
         }
     });
+}
+
+/// A connection that listens on `channel`: its client, for statements of the caller's own,
+/// and the payload of each notification from the moment this returns. The receiver ends
+/// when the connection does.
+///
+/// # Errors
+///
+/// As [`connect`], or the database's.
+pub async fn listen(database: &str, channel: &str) -> Result<(Client, UnboundedReceiver<String>)> {
+    let config: Config = database.parse().context("database URL")?;
+    let (heard, payloads) = unbounded_channel();
+    let client = if wants_tls(&config) {
+        let (client, connection) = config
+            .connect(tls().context("TLS")?)
+            .await
+            .context("connect")?;
+        tokio::spawn(hear(connection, heard));
+        client
+    } else {
+        let (client, connection) = config.connect(NoTls).await.context("connect")?;
+        tokio::spawn(hear(connection, heard));
+        client
+    };
+    client.batch_execute(&format!("LISTEN {channel}")).await?;
+    Ok((client, payloads))
+}
+
+/// Runs a connection's I/O, passing on what is notified, until it ends.
+async fn hear<S, T>(
+    mut connection: tokio_postgres::Connection<S, T>,
+    heard: tokio::sync::mpsc::UnboundedSender<String>,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    while let Some(message) = std::future::poll_fn(|cx| connection.poll_message(cx)).await {
+        match message {
+            Ok(tokio_postgres::AsyncMessage::Notification(n)) => {
+                // Nobody listening any more is no reason to stop: the client may be in use.
+                let _ = heard.send(n.payload().to_string());
+            }
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!("connection: {e}");
+                return;
+            }
+        }
+    }
 }
 
 /// The store and its pipeline.

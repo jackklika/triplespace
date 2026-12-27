@@ -83,9 +83,27 @@ pub async fn partition_rows<C: GenericClient>(
         None => scatter_log_postgres::registry::all(client).await,
     }
     .map_err(|e| format!("reading the partition registry: {e}"))?;
-    Ok(rows
-        .into_iter()
-        .map(|r| PartitionRow {
+    Ok(rows.into_iter().map(PartitionRow::from).collect())
+}
+
+/// One partition, where it is registered.
+///
+/// # Errors
+///
+/// The database's, as text.
+pub async fn partition_row<C: PgClient>(
+    client: &C,
+    partition: u64,
+) -> Result<Option<PartitionRow>, String> {
+    let row = scatter_log_postgres::registry::describe(client, partition)
+        .await
+        .map_err(|e| format!("reading the partition registry: {e}"))?;
+    Ok(row.map(PartitionRow::from))
+}
+
+impl From<scatter_log_postgres::registry::Registered> for PartitionRow {
+    fn from(r: scatter_log_postgres::registry::Registered) -> Self {
+        Self {
             partition: r.partition,
             tenant: r.tenant.unwrap_or_default(),
             name: r.name,
@@ -95,8 +113,8 @@ pub async fn partition_rows<C: GenericClient>(
             graph_iri: r.graph_iri,
             history: r.history,
             hash: r.hash,
-        })
-        .collect())
+        }
+    }
 }
 
 /// The tenant's current base, from the instance registry.
@@ -128,12 +146,11 @@ pub async fn origin_of<C: PgClient + GenericClient>(
         return Ok(origin.clone());
     }
     let s = |e: scatter_integrity::checkpoints::CheckpointStoreError| e.to_string();
-    if let Some(first) = checkpoints::list(client, row.partition)
+    if let Some(first) = checkpoints::covering(client, row.partition, 0)
         .await
         .map_err(s)?
-        .first()
     {
-        return Ok(first.checkpoint.origin.clone());
+        return Ok(first.checkpoint.origin);
     }
     if let Some((n, first)) = checkpoints::manifests(client, row.partition)
         .await

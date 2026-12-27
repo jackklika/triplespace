@@ -355,11 +355,8 @@ async fn signed(o: &Opened, size: Option<&String>) -> Result<(u64, String), Resp
             format!("partition {partition} has no checkpoints"),
         ));
     }
-    let all = checkpoints::list(&**o.client, partition)
-        .await
-        .map_err(|e| internal(&e))?;
     let found = match size {
-        None => all.last(),
+        None => checkpoints::latest(&**o.client, partition).await,
         Some(s) => {
             let Ok(want) = s.parse::<u64>() else {
                 return Err(error(
@@ -368,10 +365,11 @@ async fn signed(o: &Opened, size: Option<&String>) -> Result<(u64, String), Resp
                     "checkpoint is a tree size",
                 ));
             };
-            all.iter().find(|c| c.checkpoint.size == want)
+            checkpoints::of_size(&**o.client, partition, want).await
         }
     };
     found
+        .map_err(|e| internal(&e))?
         .map(|c| (c.checkpoint.size, c.to_text()))
         .ok_or_else(|| {
             error(

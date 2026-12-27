@@ -401,12 +401,22 @@ async fn partition_row<C: PgClient>(
 
 /// The partition's size, root and layout.
 pub async fn head<C: PgClient>(client: &C, partition: u64) -> Result<Head, StoreError> {
+    Ok(signable_head(client, partition).await?.0)
+}
+
+/// The partition's head, and whether it is `logged`: what the signer signs, a checkpoint of
+/// the head or the manifests of its sealed segments (01 §4.2).
+pub(crate) async fn signable_head<C: PgClient>(
+    client: &C,
+    partition: u64,
+) -> Result<(Head, bool), StoreError> {
     let row = partition_row(client, partition, false).await?;
-    Ok(Head {
+    let head = Head {
         size: row.size,
         root: merkle::root(client, partition, row.size).await?,
         segments: row.segments,
-    })
+    };
+    Ok((head, row.logged))
 }
 
 /// The head of `partition` and, for a `hashed` one, its last sealed segment's number and
@@ -420,17 +430,9 @@ pub async fn written_head<C: PgClient>(
     client: &C,
     partition: u64,
 ) -> Result<(Head, Option<(u64, Hash)>), StoreError> {
-    let head = head(client, partition).await?;
-    let integrity: String = client
-        .query_one(
-            "SELECT integrity FROM log.partition WHERE partition = $1",
-            &[&partition_to_db(partition)],
-        )
-        .await
-        .map_err(|e| storage_error(&e))?
-        .get(0);
+    let (head, logged) = signable_head(client, partition).await?;
     let full = head.segments.full_segments(head.size);
-    let sealed = if integrity == "hashed" && full > 0 {
+    let sealed = if !logged && full > 0 {
         let n = full - 1;
         let root = merkle::subtree_root(
             client,

@@ -113,6 +113,11 @@ Node 22 or later, and PostgreSQL (CI uses 18). A small instance needs Postgres a
 
    Then open <http://127.0.0.1:8080/> and log in as the owner.
 
+   The server also signs the log with the instance key, about a minute after something is
+   written. To try a copy of this database with a second server, give that one `--workers 0`, so
+   that it signs nothing: two servers signing different copies would sign two histories of one
+   log.
+
    **In production**, set `TRIPLESPACE_MODE=production` and remove `TRIPLESPACE_DEV_TENANT`: the
    server then answers only for its wikis' hosts and expects a TLS-terminating proxy in front of
    each (see *Deploying behind a proxy* below). **Also give each part of the server its own
@@ -218,8 +223,8 @@ Node 22 or later, and PostgreSQL (CI uses 18). A small instance needs Postgres a
    dump is decompressed on one core; for a full Wikidata load, recompress it to `.gz` first
    (`lbzip2 -dc … | pigz -1`).
 
-10. **Check the result.** `status` shows every partition's head and whether each projection is
-    current; `rebuild` replays every projection from the log.
+10. **Check the result.** `status` shows every partition's head, how many of its records are
+    signed, and whether each projection is current; `rebuild` replays every projection from the log.
 
     ```sh
     triplespace status

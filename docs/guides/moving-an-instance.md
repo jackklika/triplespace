@@ -123,9 +123,11 @@ should be able to write. Readers can be served a maintenance page by your proxy 
 triplespace checkpoint --database "$OLD" --key-file /path/to/triplespace.key
 ```
 
-This signs the current head of every partition that has grown since its last checkpoint. The
-restore checks each checkpoint against the records it loads, and the new installation will go on
-from these signed heads.
+A running server signs the log's heads by itself, about a minute after they are written. This
+signs what was written just before you stopped it. The restore checks each checkpoint against the
+records it loads, and the new installation will go on from these signed heads. If the command
+reports a partition it could not sign, stop here: that partition's log no longer holds what was
+signed before.
 
 ## 5. Write the backup
 
@@ -244,6 +246,10 @@ triplespace status --database "$NEW"
 Every partition's head should match the old installation's, and every projection be current.
 Then start the server as you did on the old installation, with the same configuration, and
 with `TRIPLESPACE_KEY_FILE` naming the instance key you copied.
+
+From this moment the new installation signs the log. Do not start the old server again: both
+would sign, each its own version of the same log. For the same reason, if you restore a backup
+only to try it, run that server with `--workers 0`, which signs nothing (nor does it run jobs).
 
 Log in as an ordinary account and as the owner, open a page and an entity, and make a test edit.
 Restart any `triplespace follow` you ran.

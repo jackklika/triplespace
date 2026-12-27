@@ -13,7 +13,8 @@ use scatter_log::header::Header;
 use scatter_log::store::{LogStore, Slot};
 use scatter_log::tree::{Segments, root_of};
 use scatter_log_postgres::sequences::{self, Sequence};
-use scatter_log_postgres::{PgCheckpoints, PgLog, log, merkle, migrate};
+use scatter_log_postgres::signer::{self, Cadence, SignError, Signed};
+use scatter_log_postgres::{PgCheckpoints, PgLog, checkpoints, log, merkle, migrate};
 use tokio_postgres::{Client, Config, NoTls};
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -443,6 +444,11 @@ async fn checkpoints_in_rows() {
         cps.list(9).await.unwrap()[4].checkpoint.root,
         list[4].checkpoint.root
     );
+    // One checkpoint is read alone: a partition may hold hundreds of thousands (0006 A34).
+    let of_size = async |n| checkpoints::of_size(cps.client(), 9, n).await.unwrap();
+    assert_eq!(of_size(3).await.as_ref(), Some(&list[2]));
+    assert_eq!(of_size(6).await, None);
+    assert_eq!(of_size(u64::MAX).await, None);
     let covering = scatter_log_postgres::checkpoints::covering(cps.client(), 9, 2)
         .await
         .unwrap()
@@ -1749,4 +1755,211 @@ async fn parts_past_the_mask_are_erased_one_at_a_time() {
         .filter(|n| r.body().part(*n).unwrap().is_erased())
         .collect();
     assert_eq!(erased, [3, 16, 17, 18]);
+}
+
+/// Appends `n` drafts to `partition`.
+async fn grow(client: &Client, partition: u64, n: u64) {
+    for i in 0..n {
+        log::append(
+            client,
+            partition,
+            draft(i),
+            &scatter_log_postgres::check::Unchecked,
+        )
+        .await
+        .unwrap();
+    }
+}
+
+/// A `logged` partition 61 and a `hashed` one 62, in segments of `2^k`.
+async fn signable(k: u8) -> Client {
+    let client = fresh().await;
+    for (id, integrity) in [
+        (61, scatter_log::registry::Integrity::Logged),
+        (62, scatter_log::registry::Integrity::Hashed),
+    ] {
+        let mut info = scatter_log_postgres::partition::PartitionInfo::unnamed(id);
+        info.integrity = integrity;
+        log::create_partition(&client, id, Segments::new(k).unwrap(), &info)
+            .await
+            .unwrap();
+    }
+    client
+}
+
+// 01 §4.2; 0006 A34, A74: a `logged` partition is due when it has grown and has no
+// checkpoint, or N more records, or T has passed, or a job that wrote it ended; a `hashed`
+// one when a sealed segment has no manifest.
+#[tokio::test]
+async fn a_partition_is_due_by_the_cadence_and_signed_once() {
+    if skipped() {
+        return;
+    }
+    let key = ed25519_dalek::SigningKey::from_bytes(&[3; 32]);
+    let client = signable(1).await;
+    let usual = Cadence::default();
+    let eager = |records, secs| Cadence {
+        records,
+        interval: std::time::Duration::from_secs(secs),
+    };
+    let sign = async |p: u64| signer::sign(&client, p, "h/log/x", &key).await.unwrap();
+    let due = async |c: &Cadence, asked: &[u64]| signer::due(&client, c, asked).await.unwrap();
+
+    assert!(due(&eager(1, 0), &[61, 62]).await.is_empty(), "both empty");
+    grow(&client, 61, 1).await;
+    grow(&client, 62, 1).await;
+    // 62's segment 0 has one record of two.
+    assert_eq!(due(&usual, &[62]).await, [61], "never signed");
+    assert_eq!(sign(61).await.checkpoints, 1);
+    assert_eq!(sign(62).await, Signed::default());
+    assert!(due(&eager(1, 0), &[61]).await.is_empty(), "nothing grew");
+    assert_eq!(sign(61).await, Signed::default(), "signed once");
+
+    grow(&client, 61, 2).await;
+    assert!(due(&usual, &[]).await.is_empty(), "within N and T");
+    assert!(due(&eager(3, 60), &[]).await.is_empty(), "two records, N 3");
+    assert_eq!(due(&eager(2, 60), &[]).await, [61], "N records");
+    assert_eq!(due(&eager(4096, 0), &[]).await, [61], "T has passed");
+    assert_eq!(due(&usual, &[61]).await, [61], "a job ended");
+    assert_eq!(sign(61).await.checkpoints, 1);
+
+    // A sealed segment is due whatever the cadence, and one missed is found.
+    grow(&client, 62, 6).await;
+    let store = PgLog::new(client);
+    let client = store.client();
+    let last = segment_manifest(&store, 62, 2, "h/log/x", &key)
+        .await
+        .unwrap();
+    checkpoints::put_manifest(client, 62, 2, &last)
+        .await
+        .unwrap();
+    assert_eq!(signer::due(client, &usual, &[]).await.unwrap(), [62]);
+    let signed = signer::sign(client, 62, "h/log/x", &key).await.unwrap();
+    assert_eq!((signed.checkpoints, signed.manifests), (0, 2));
+    assert!(signer::due(client, &usual, &[]).await.unwrap().is_empty());
+    for n in 0..3 {
+        assert_eq!(
+            checkpoints::manifest(client, 62, n).await.unwrap().unwrap(),
+            segment_manifest(&store, 62, n, "h/log/x", &key)
+                .await
+                .unwrap(),
+            "the segment's own tree, from its leaves"
+        );
+    }
+    assert_eq!(signer::covered(client, 61).await.unwrap(), 3);
+    assert_eq!(signer::covered(client, 62).await.unwrap(), 6, "of seven");
+    assert_eq!(
+        checkpoints::latest(client, 61).await.unwrap().unwrap(),
+        checkpoint(&store, 61, "h/log/x", &key).await.unwrap()
+    );
+}
+
+// 01 §4.2; 0006 A74: many unsigned segments are signed a bounded number at a time, and of
+// two signers at once one signs and the other finds it signed.
+#[tokio::test]
+async fn signers_take_turns_and_bounded_bites() {
+    if skipped() {
+        return;
+    }
+    let key = ed25519_dalek::SigningKey::from_bytes(&[3; 32]);
+    let mut client = signable(0).await;
+    let tx = client.transaction().await.unwrap();
+    for i in 0..300 {
+        log::append(&tx, 62, draft(i), &scatter_log_postgres::check::Unchecked)
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+    grow(&client, 61, 1).await;
+    let mut taken = Vec::new();
+    while signer::due(&client, &Cadence::default(), &[])
+        .await
+        .unwrap()
+        .contains(&62)
+    {
+        taken.push(
+            signer::sign(&client, 62, "h/log/m", &key)
+                .await
+                .unwrap()
+                .manifests,
+        );
+    }
+    assert_eq!(
+        taken,
+        [signer::MANIFESTS_AT_ONCE, 300 - signer::MANIFESTS_AT_ONCE]
+    );
+
+    let mut other = reconnect_same(&client).await;
+    let first = client.transaction().await.unwrap();
+    // Its commit waits for the disk, whatever the session is set to: a crash must not take
+    // back records that were signed (0006 A74).
+    first
+        .batch_execute("SET synchronous_commit = off")
+        .await
+        .unwrap();
+    let signed = signer::sign(&first, 61, "h/log/l", &key).await.unwrap();
+    assert_eq!(signed.checkpoints, 1);
+    let commits: String = first
+        .query_one("SHOW synchronous_commit", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(commits, "on");
+    let second = tokio::spawn(async move {
+        let tx = other.transaction().await.unwrap();
+        let signed = signer::sign(&tx, 61, "h/log/l", &key).await.unwrap();
+        tx.commit().await.unwrap();
+        signed
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(!second.is_finished(), "it waits for the first");
+    first.commit().await.unwrap();
+    assert_eq!(second.await.unwrap(), Signed::default());
+}
+
+// 01 §4.2; 0006 A74: a head is signed only where it extends the latest checkpoint.
+#[tokio::test]
+async fn a_log_that_does_not_extend_its_checkpoint_is_not_signed() {
+    if skipped() {
+        return;
+    }
+    let key = ed25519_dalek::SigningKey::from_bytes(&[3; 32]);
+    let mut client = signable(4).await;
+    grow(&client, 61, 3).await;
+    signer::sign(&client, 61, "h/log/l", &key).await.unwrap();
+    grow(&client, 61, 2).await;
+    let node = |level: i16, index: i64| {
+        format!(
+            "UPDATE log.merkle_node SET hash = sha256(hash)
+             WHERE partition = 61 AND level = {level} AND index = {index}"
+        )
+    };
+    for (table, sql, head) in [
+        // Under what was signed, over both, and what was signed cut off.
+        ("merkle_node", node(1, 0), 5),
+        ("merkle_node", node(2, 0), 5),
+        (
+            "partition",
+            "UPDATE log.partition SET next_offset = 2 WHERE partition = 61".into(),
+            2,
+        ),
+        // The same size as signed, another tree.
+        (
+            "partition",
+            format!(
+                "UPDATE log.partition SET next_offset = 3 WHERE partition = 61;
+                 ALTER TABLE log.merkle_node DISABLE TRIGGER append_only_update; {}",
+                node(0, 2)
+            ),
+            3,
+        ),
+    ] {
+        let tx = client.transaction().await.unwrap();
+        rewritten(&tx, table, &sql).await;
+        let refused = signer::sign(&tx, 61, "h/log/l", &key).await.unwrap_err();
+        assert_eq!(refused, SignError::Fork { signed: 3, head }, "{sql}");
+        tx.rollback().await.unwrap();
+    }
+    let signed = signer::sign(&client, 61, "h/log/l", &key).await.unwrap();
+    assert_eq!(signed.checkpoints, 1, "the log as it is");
 }

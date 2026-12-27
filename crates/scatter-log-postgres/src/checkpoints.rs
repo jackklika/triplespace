@@ -1,8 +1,6 @@
 //! `CheckpointStore` over `log.checkpoint` and `log.segment_manifest` (0013 §2): rows
 //! beside the partition, the C2SP note stored verbatim.
 
-use std::time::SystemTime;
-
 use scatter_integrity::checkpoint::SignedCheckpoint;
 use scatter_integrity::checkpoints::{CheckpointStore, CheckpointStoreError};
 use scatter_log::hash::hex;
@@ -51,7 +49,8 @@ fn key_id_of(checkpoint: &SignedCheckpoint) -> String {
 /// Stores a checkpoint, keeping the first of each size: the same root again is a no-op,
 /// and another root is refused (0006 A55). Only a `logged` partition has
 /// checkpoints (0006 A24): a `hashed` one has segment manifests, and a checkpoint for it,
-/// or for a partition that does not exist, is refused.
+/// or for a partition that does not exist, is refused. When it was written is the
+/// database's time, which the signer's cadence is measured in ([`crate::signer::due`]).
 pub async fn put<C: PgClient>(
     client: &C,
     partition: u64,
@@ -60,7 +59,7 @@ pub async fn put<C: PgClient>(
     let n = client
         .execute(
             "INSERT INTO log.checkpoint (partition, tree_size, root, key_id, signed_note, written_at)
-             SELECT $1, $2, $3, $4, $5, $6
+             SELECT $1, $2, $3, $4, $5, clock_timestamp()
              WHERE (SELECT integrity FROM log.partition WHERE partition = $1) = 'logged'
              ON CONFLICT (partition, tree_size) DO NOTHING",
             &[
@@ -69,7 +68,6 @@ pub async fn put<C: PgClient>(
                 &checkpoint.checkpoint.root.as_slice(),
                 &key_id_of(checkpoint),
                 &checkpoint.to_text(),
-                &SystemTime::now(),
             ],
         )
         .await
@@ -111,6 +109,69 @@ pub async fn list<C: PgClient>(
         .collect()
 }
 
+/// The checkpoint `sql` finds, if any.
+async fn one<C: PgClient>(
+    client: &C,
+    sql: &str,
+    params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+) -> Result<Option<SignedCheckpoint>, CheckpointStoreError> {
+    client
+        .query_opt(sql, params)
+        .await
+        .map_err(|e| storage(&e))?
+        .map(|r| Ok(SignedCheckpoint::parse(r.get::<_, String>(0).as_bytes())?))
+        .transpose()
+}
+
+/// A partition's latest checkpoint: the one of the largest size.
+pub async fn latest<C: PgClient>(
+    client: &C,
+    partition: u64,
+) -> Result<Option<SignedCheckpoint>, CheckpointStoreError> {
+    one(
+        client,
+        "SELECT signed_note FROM log.checkpoint WHERE partition = $1
+         ORDER BY tree_size DESC LIMIT 1",
+        &[&partition_to_db(partition)],
+    )
+    .await
+}
+
+/// A partition's checkpoint of exactly `size` records, if one was signed.
+pub async fn of_size<C: PgClient>(
+    client: &C,
+    partition: u64,
+    size: u64,
+) -> Result<Option<SignedCheckpoint>, CheckpointStoreError> {
+    // A size past what an offset can be is one no checkpoint has.
+    let Ok(size) = to_db(size) else {
+        return Ok(None);
+    };
+    one(
+        client,
+        "SELECT signed_note FROM log.checkpoint WHERE partition = $1 AND tree_size = $2",
+        &[&partition_to_db(partition), &size],
+    )
+    .await
+}
+
+/// The manifest of segment `n`, if it was signed.
+pub async fn manifest<C: PgClient>(
+    client: &C,
+    partition: u64,
+    n: u64,
+) -> Result<Option<SignedCheckpoint>, CheckpointStoreError> {
+    let Ok(n) = to_db(n) else {
+        return Ok(None);
+    };
+    one(
+        client,
+        "SELECT signed_note FROM log.segment_manifest WHERE partition = $1 AND segment = $2",
+        &[&partition_to_db(partition), &n],
+    )
+    .await
+}
+
 /// The checkpoint a record is first covered by: the smallest size past its offset
 /// (0012 §5, `GET /record/{partition}/{offset}/checkpoint`).
 pub async fn covering<C: PgClient>(
@@ -118,16 +179,13 @@ pub async fn covering<C: PgClient>(
     partition: u64,
     offset: u64,
 ) -> Result<Option<SignedCheckpoint>, CheckpointStoreError> {
-    let row = client
-        .query_opt(
-            "SELECT signed_note FROM log.checkpoint WHERE partition = $1 AND tree_size > $2
-             ORDER BY tree_size LIMIT 1",
-            &[&partition_to_db(partition), &db(offset)?],
-        )
-        .await
-        .map_err(|e| storage(&e))?;
-    row.map(|r| Ok(SignedCheckpoint::parse(r.get::<_, String>(0).as_bytes())?))
-        .transpose()
+    one(
+        client,
+        "SELECT signed_note FROM log.checkpoint WHERE partition = $1 AND tree_size > $2
+         ORDER BY tree_size LIMIT 1",
+        &[&partition_to_db(partition), &db(offset)?],
+    )
+    .await
 }
 
 /// Stores a segment manifest. A segment has one, signed once (0006 A24): a second for a
@@ -141,14 +199,13 @@ pub async fn put_manifest<C: PgClient>(
     let wrote = client
         .execute(
             "INSERT INTO log.segment_manifest (partition, segment, root, signed_note, sealed_at)
-             VALUES ($1, $2, $3, $4, $5)
+             VALUES ($1, $2, $3, $4, clock_timestamp())
              ON CONFLICT (partition, segment) DO NOTHING",
             &[
                 &partition_to_db(partition),
                 &db(n)?,
                 &manifest.checkpoint.root.as_slice(),
                 &manifest.to_text(),
-                &SystemTime::now(),
             ],
         )
         .await
@@ -232,6 +289,13 @@ impl CheckpointStore for PgCheckpoints<Client> {
         list(&self.client, partition).await
     }
 
+    async fn latest(
+        &self,
+        partition: u64,
+    ) -> Result<Option<SignedCheckpoint>, CheckpointStoreError> {
+        latest(&self.client, partition).await
+    }
+
     async fn put_manifest(
         &mut self,
         partition: u64,
@@ -260,6 +324,13 @@ impl CheckpointStore for PgCheckpoints<&Transaction<'_>> {
 
     async fn list(&self, partition: u64) -> Result<Vec<SignedCheckpoint>, CheckpointStoreError> {
         list(self.client, partition).await
+    }
+
+    async fn latest(
+        &self,
+        partition: u64,
+    ) -> Result<Option<SignedCheckpoint>, CheckpointStoreError> {
+        latest(self.client, partition).await
     }
 
     async fn put_manifest(

@@ -11,7 +11,8 @@
 //!   inclusion proofs read O(log n) rows, and so a compacted offset's leaf survives the
 //!   deletion of its row (0006 A14).
 //! - [`PgCheckpoints`] implements `CheckpointStore` over `log.checkpoint` and
-//!   `log.segment_manifest`.
+//!   `log.segment_manifest`, and [`signer`] signs what a partition has not signed yet: the
+//!   heads and manifests [`signer::due`] lists (01 §4.2; 0006 A74).
 //! - [`sequences`] are the per-tenant revision, log, page and entity-ID sequences of
 //!   0013 §6, with the floors an adoption sets (0035 §4).
 //! - [`registry`] reads `log.partition`, the partitions and what each is, and gives the
@@ -36,6 +37,7 @@ pub mod partition;
 pub mod reads;
 pub mod registry;
 pub mod sequences;
+pub mod signer;
 
 pub use checkpoints::PgCheckpoints;
 pub use client::PgClient;

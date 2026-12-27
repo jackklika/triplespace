@@ -60,8 +60,8 @@ struct Args {
     #[arg(long, default_value_t = 16)]
     pool: usize,
     /// Worker tasks over the work queue (03 §6.1): fan-out past the synchronous budget
-    /// and the tier-3 consumers (reports). `0` runs none, for a process that only serves
-    /// while another runs the workers.
+    /// and the tier-3 consumers (reports). `0` runs none, nor the worker that signs the
+    /// log's heads (01 §4.2), for a process that only serves while another runs the workers.
     #[arg(long, env = "TRIPLESPACE_WORKERS", default_value_t = 2)]
     workers: usize,
     /// Job runner tasks over `ops.job_queue` (0104 §4; 16 §2.2): each runs one queued job
@@ -344,30 +344,12 @@ const DELIVERY_IDLE: std::time::Duration = std::time::Duration::from_mins(1);
 
 /// Holds a connection on `LISTEN ts_delivery` and notifies the worker of each message.
 async fn listen(database: &str, wake: &tokio::sync::Notify) -> Result<()> {
-    let config: tokio_postgres::Config = database.parse().context("database URL")?;
-    let (client, mut connection) = config.connect(tokio_postgres::NoTls).await?;
-    let channel = triplespace_notify::mail::CHANNEL;
-    // The LISTEN must be driven while the connection is polled, so the two are joined.
-    let statement = format!("LISTEN {channel}");
-    let listen = client.batch_execute(&statement);
-    let drive = async {
-        loop {
-            match std::future::poll_fn(|cx| connection.poll_message(cx)).await {
-                None => return Ok::<(), anyhow::Error>(()),
-                Some(Ok(tokio_postgres::AsyncMessage::Notification(_))) => wake.notify_one(),
-                Some(Ok(_)) => {}
-                Some(Err(e)) => return Err(e.into()),
-            }
-        }
-    };
-    tokio::pin!(drive);
-    tokio::select! {
-        r = &mut drive => r,
-        r = listen => {
-            r?;
-            drive.await
-        }
+    let (_listening, mut heard) =
+        triplespace_cli::common::listen(database, triplespace_notify::mail::CHANNEL).await?;
+    while heard.recv().await.is_some() {
+        wake.notify_one();
     }
+    Ok(())
 }
 
 /// How long an idle worker waits before looking again.
@@ -632,6 +614,15 @@ async fn run() -> Result<()> {
         tokio::spawn(deliver(app.clone(), notify.clone(), transport));
     }
     background(&app, args.workers).await;
+    // The signing worker (01 §4.2; 0006 A74): the log's heads and sealed segments, signed
+    // with the instance key as it grows. A process that runs no workers signs nothing.
+    if args.workers > 0 {
+        tokio::spawn(triplespace_cli::signer::run_forever(
+            args.database.clone(),
+            key,
+            app.config().farm.clone(),
+        ));
+    }
     // The purge queue's consumer (03 §9.6; 0056 A30): the cache in front of the instance
     // is told what a restriction, an erasure or a purge made stale.
     if let Some(url) = &args.purge_url {

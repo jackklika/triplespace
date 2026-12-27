@@ -258,6 +258,18 @@ pub trait IngestStore: Backend {
         partition: u64,
     ) -> impl Future<Output = Result<WrittenHead, IngestError>> + Send;
 
+    /// Says that a job has ended, and which partitions it wrote, once the unit of work
+    /// commits: whatever signs the log's heads signs these then, not when its cadence comes
+    /// to them (01 §4.2; 0006 A36). The default does nothing, for a store nothing signs.
+    fn job_ended(
+        &self,
+        cx: &mut Self::Cx,
+        partitions: &[u64],
+    ) -> impl Future<Output = Result<(), IngestError>> + Send {
+        let _ = (cx, partitions);
+        async { Ok(()) }
+    }
+
     /// How many records a partition holds: its next offset. Zero is the empty partition a
     /// bootstrap load requires (0013 §9).
     fn partition_size(

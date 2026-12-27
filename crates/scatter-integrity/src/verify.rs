@@ -25,10 +25,9 @@ use scatter_log::store::{LogStore, Slot};
 use scatter_log::tree::{Frontier, root_of};
 
 use crate::attest::{AttestError, Attestation};
-use crate::checkpoint::{SignedCheckpoint, segment_origin};
+use crate::checkpoint::segment_origin;
 use crate::checkpoints::{CheckpointStore, CheckpointStoreError};
 use crate::keys::{ChainError, KeyChain};
-use crate::proof::{consistency_proof, verify_consistency};
 
 /// The payload type of erasure records.
 pub const PAYLOAD_ERASE: &str = "scatter:v0/erase";
@@ -421,7 +420,11 @@ async fn check_checkpoints<C: CheckpointStore>(
         }
     };
     let verifiers = what.chain.verifiers(what.origin);
-    let mut previous: Option<&SignedCheckpoint> = None;
+    // The tree is folded once, past every checkpoint in turn: a partition that is written
+    // for years holds hundreds of thousands (0006 A34), too many to fold it afresh for each.
+    let mut tree = Frontier::new();
+    // The size of the checkpoint before, and whether its root is this log's.
+    let mut previous: Option<(u64, bool)> = None;
     for cp in &list {
         report.checkpoints += 1;
         let size = cp.checkpoint.size;
@@ -439,29 +442,31 @@ async fn check_checkpoints<C: CheckpointStore>(
             report.problems.push(Problem::CheckpointSize { size });
             continue;
         }
-        if root_of(&leaves[..n]) != cp.checkpoint.root {
+        // The store lists them by ascending size.
+        if tree.size() > size {
+            tree = Frontier::new();
+        }
+        let folded = usize::try_from(tree.size()).unwrap_or(n);
+        for leaf in &leaves[folded..n] {
+            tree.push_leaf(*leaf);
+        }
+        let ours = tree.root() == cp.checkpoint.root;
+        if !ours {
             report.problems.push(Problem::CheckpointRoot { size });
         }
-        if let Some(prev) = previous {
-            let from = prev.checkpoint.size;
-            if from > 0 && from < size {
-                let proof = consistency_proof(leaves, from, size);
-                if verify_consistency(
-                    from,
-                    size,
-                    &prev.checkpoint.root,
-                    &cp.checkpoint.root,
-                    &proof,
-                )
-                .is_err()
-                {
-                    report
-                        .problems
-                        .push(Problem::Consistency { from, to: size });
-                }
-            }
+        // Two checkpoints that are both this log's are consistent, since the first tree's
+        // leaves are the second's first ones; where either is not, no proof from these
+        // leaves joins them.
+        if let Some((from, was_ours)) = previous
+            && from > 0
+            && from < size
+            && !(was_ours && ours)
+        {
+            report
+                .problems
+                .push(Problem::Consistency { from, to: size });
         }
-        previous = Some(cp);
+        previous = Some((size, ours));
     }
 }
 
@@ -952,6 +957,32 @@ mod tests {
                 not_founded(&report),
                 ["it is not under a founding attestation"]
             );
+        });
+    }
+
+    // 01 §4.2: a partition's checkpoints are many, and each is checked at its own size.
+    #[test]
+    fn a_checkpoint_of_every_size_verifies() {
+        pollster::block_on(async {
+            let mut f = fixture().await;
+            f.cps = without(&f.cps, Some(9), None).await;
+            let head = f.store.head(7).await.unwrap().size;
+            let leaves = crate::checkpoints::leaves(&f.store, 7, 0..head)
+                .await
+                .unwrap();
+            for size in 1..=leaves.len() {
+                let signed = Checkpoint {
+                    origin: "h/log/local".into(),
+                    size: size as u64,
+                    root: root_of(&leaves[..size]),
+                }
+                .sign(&f.key)
+                .unwrap();
+                f.cps.put(7, &signed).await.unwrap();
+            }
+            let report = verify(&f.store, &f.cps, &what(&f.chain, Level::Structure)).await;
+            assert_eq!(report.checkpoints, leaves.len());
+            assert!(report.is_clean(), "{:?}", report.problems);
         });
     }
 

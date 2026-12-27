@@ -317,7 +317,8 @@ impl Job {
 
     /// Appends the finish record with the counts, the hash mismatches, the rejects, the
     /// head of each partition the job wrote (`heads`, unsigned: a job never signs; 0006
-    /// A24, A36), and whatever else the job has to say (`sweep`, `floors`).
+    /// A24, A36), and whatever else the job has to say (`sweep`, `floors`). The signer is
+    /// told, so that it signs those heads now (01 §4.2).
     pub async fn finish<S: IngestStore>(
         &self,
         store: &S,
@@ -354,8 +355,22 @@ impl Job {
         let draft = self
             .event(store, cx, "finish", serde_json::Value::Object(params), now)
             .await?;
+        self.end(store, pipeline, cx, draft).await
+    }
+
+    /// Appends the record that ends the job, and has the signer told what it wrote.
+    async fn end<S: IngestStore>(
+        &self,
+        store: &S,
+        pipeline: &Pipeline<S>,
+        cx: &mut S::Cx,
+        draft: Draft,
+    ) -> Result<u64, IngestError> {
         let (record, _) =
             append_projected(store, pipeline, cx, self.log_partition, draft, Budget::NONE).await?;
+        let mut wrote: Vec<u64> = self.written.keys().copied().collect();
+        wrote.push(self.log_partition);
+        store.job_ended(cx, &wrote).await?;
         Ok(record.header().offset)
     }
 
@@ -371,9 +386,7 @@ impl Job {
         let draft = self
             .event(store, cx, "fail", serde_json::json!({"error": error}), now)
             .await?;
-        let (record, _) =
-            append_projected(store, pipeline, cx, self.log_partition, draft, Budget::NONE).await?;
-        Ok(record.header().offset)
+        self.end(store, pipeline, cx, draft).await
     }
 
     /// Marks interrupted every earlier job of the same tenant, source and graph that is
