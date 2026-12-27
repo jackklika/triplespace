@@ -327,10 +327,13 @@ fn an_import_mints_ids_keeps_timestamps_and_attributes_authors() {
         assert_eq!(ev[0].1["mode"], "import");
         assert_eq!(ev[0].1["graph"], "pages");
         assert_eq!(ev[0].1["args"]["history"], "full");
-        assert_eq!(ev[1].0, "finish");
-        assert_eq!(ev[1].1["import"]["created"], 2);
-        assert_eq!(ev[1].1["counts"]["rejected"], 1);
+        // The rejected lines are in a record of their own, before the finish (0126 A32).
+        assert_eq!(ev[1].0, "rejected-lines");
         assert_eq!(ev[1].1["rejects"].as_array().unwrap().len(), 1);
+        assert_eq!(ev[2].0, "finish");
+        assert_eq!(ev[2].1["import"]["created"], 2);
+        assert_eq!(ev[2].1["counts"]["rejected"], 1);
+        assert!(ev[2].1.get("rejects").is_none());
     });
 }
 

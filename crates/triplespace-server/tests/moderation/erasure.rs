@@ -25,7 +25,7 @@ async fn drain(database: &str) {
 /// The tenant's rows in every view an erasure of local revisions reaches, one string per
 /// row, so a rebuild can be compared with what the erasure wrote (01 §5.3).
 async fn views(database: &str) -> Vec<Vec<String>> {
-    const QUERIES: [&str; 17] = [
+    const QUERIES: [&str; 19] = [
         "SELECT concat_ws('|', p.name, \"offset\", kind, target_kind, target_id, actor_key, comment,
                 visibility, log_type, log_action)
          FROM view.activity a JOIN log.partition p USING (partition)
@@ -60,6 +60,10 @@ async fn views(database: &str) -> Vec<Vec<String>> {
          FROM view.talk_page WHERE tenant = $1 ORDER BY 1",
         "SELECT concat_ws('|', talk_page_id, thread_id, latest_offset, latest_revid)
          FROM view.talk_page_thread WHERE tenant = $1 ORDER BY 1",
+        "SELECT concat_ws('|', job_id, status, coalesce(counts::text, '-'), finished, finish_offset)
+         FROM view.job WHERE tenant = $1 ORDER BY 1",
+        "SELECT concat_ws('|', job_id, line, match_key, reason)
+         FROM view.job_reject WHERE tenant = $1 ORDER BY 1",
     ];
     let db = direct(database).await;
     let mut out = Vec::new();
@@ -211,9 +215,13 @@ async fn an_erasure_leaves_the_revision_and_takes_its_parts() {
     let r = erase(&mut alice, (first.0, 999_999), ask.clone()).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
     assert_eq!(r.body["code"], "ts-no-record", "{}", r.body);
-    let config: i64 = db
+    // 0126 §2 (A29, A31): the route reaches the tenant's `local`, `pages`, `actors`, `log` and
+    // `config`; any other partition, another tenant's included, is refused.
+    let other: i64 = db
         .query_one(
-            "SELECT partition FROM log.partition WHERE tenant = $1 AND name = 'config'",
+            "SELECT partition FROM log.partition
+             WHERE NOT (tenant = $1 AND name IN ('local', 'pages', 'actors', 'log', 'config'))
+             ORDER BY partition LIMIT 1",
             &[&TENANT],
         )
         .await
@@ -221,7 +229,7 @@ async fn an_erasure_leaves_the_revision_and_takes_its_parts() {
         .get(0);
     let r = erase(
         &mut alice,
-        (u64::from_ne_bytes(config.to_ne_bytes()), 0),
+        (u64::from_ne_bytes(other.to_ne_bytes()), 0),
         ask.clone(),
     )
     .await;
@@ -1953,6 +1961,177 @@ async fn mirror_records(database: &str, key: &str) -> Vec<(i64, bool)> {
         .collect()
 }
 
+/// The tenant's partition of a name.
+async fn partition_named(db: &tokio_postgres::Client, name: &str) -> u64 {
+    let p: i64 = db
+        .query_one(
+            "SELECT partition FROM log.partition WHERE tenant = $1 AND name = $2",
+            &[&TENANT, &name],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    u64::from_ne_bytes(p.to_ne_bytes())
+}
+
+/// One entry of the tenant's `site` kind: the offset of the record it is drawn from, and
+/// its settings. With no code, the entry written last and its code.
+async fn site_entry(
+    db: &tokio_postgres::Client,
+    code: Option<&str>,
+) -> Option<(String, i64, Value)> {
+    db.query_opt(
+        "SELECT code, \"offset\", config FROM view.registry
+         WHERE tenant = $1 AND kind = 'site' AND ($2::text IS NULL OR code = $2)
+         ORDER BY \"offset\" DESC LIMIT 1",
+        &[&TENANT, &code],
+    )
+    .await
+    .unwrap()
+    .map(|r| (r.get(0), r.get(1), r.get(2)))
+}
+
+/// The tenant's one block event: its record, its comment and visibility, and how many
+/// blocks stand.
+async fn block_row(db: &tokio_postgres::Client) -> (i64, i64, Option<String>, i16, i64) {
+    let r = db
+        .query_one(
+            "SELECT a.partition, a.\"offset\", a.comment, a.visibility,
+                    (SELECT count(*) FROM view.block b WHERE b.tenant = a.tenant)
+             FROM view.activity a WHERE a.tenant = $1 AND a.log_type = 'block'",
+            &[&TENANT],
+        )
+        .await
+        .unwrap();
+    (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4))
+}
+
+/// 0126 §2 (A29, A31); 03 §9.10: what the erase route takes of the records that are not
+/// revisions. An account's record is refused whole (`ts-erase-actor`). A block stands: its
+/// content and its attestation are refused (`ts-erase-act`), its comment is erased, and
+/// the account is still blocked, live and after a rebuild. A setting's record loses its
+/// content, and the entry falls back to the record before it, live and after a rebuild;
+/// its attestation alone is refused.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn an_act_keeps_all_but_its_comment_and_a_setting_falls_back() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice) = instance("eraseacts").await;
+    grant(&app, "Alice", "suppress").await;
+    grant(&app, "Alice", "sysop").await;
+    let _bob = account(&alice.router, "Bob", "bob-password-1234").await;
+    let at = alice.csrf().await;
+    let db = direct(&database).await;
+    let body = |parts: Value| json!({"reason": "privacy", "authority": "ticket:9", "parts": parts, "token": at});
+
+    // An account's record.
+    let actors = partition_named(&db, "actors").await;
+    let actor: i64 = db
+        .query_one(
+            "SELECT \"offset\" FROM view.actor WHERE tenant = $1 AND name = 'Bob'",
+            &[&TENANT],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let actor = u64::try_from(actor).unwrap();
+    for parts in [json!(["comment"]), json!(["content"])] {
+        let r = erase(&mut alice, (actors, actor), body(parts)).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+        assert_eq!(r.body["code"], "ts-erase-actor", "{}", r.body);
+    }
+
+    // A block, with a reason.
+    let r = alice
+        .api_post(&format!(
+            "action=block&user=Bob&reason=A%20private%20reason&token={}",
+            enc(&at)
+        ))
+        .await;
+    assert!(r.get("error").is_none(), "{r}");
+    let (p, o, comment, _, blocks) = block_row(&db).await;
+    assert_eq!(comment.as_deref(), Some("A private reason"));
+    assert_eq!(blocks, 1);
+    let record = (
+        u64::from_ne_bytes(p.to_ne_bytes()),
+        u64::try_from(o).unwrap(),
+    );
+    assert_eq!(
+        record.0, actors,
+        "a block is a record of the actors partition"
+    );
+    for parts in [
+        json!(["content"]),
+        json!(["attestation"]),
+        json!(["comment", "content"]),
+    ] {
+        let r = erase(&mut alice, record, body(parts)).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+        assert_eq!(r.body["code"], "ts-erase-act", "{}", r.body);
+    }
+    // With no part named, the comment is what goes.
+    let r = erase(
+        &mut alice,
+        record,
+        json!({"reason": "privacy", "authority": "ticket:9", "token": at}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["erased"]["parts"], json!(["comment"]), "{}", r.body);
+    let (_, _, comment, visibility, blocks) = block_row(&db).await;
+    assert_eq!(comment, None, "the block's reason is gone from the log");
+    assert_eq!(
+        visibility & 32,
+        32,
+        "and its row says its comment was erased"
+    );
+    assert_eq!(blocks, 1, "the account is still blocked");
+
+    // A setting, set and then changed.
+    let config = partition_named(&db, "config").await;
+    let mut offsets = Vec::new();
+    for value in [true, false] {
+        let base = alice.rest("GET", "/settings", None).await.body["base"].clone();
+        let r = alice
+            .rest(
+                "PATCH",
+                "/settings",
+                Some(json!({"set": {"signing.require_for_bot": value}, "base": base, "token": at})),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        offsets.push(site_entry(&db, None).await.expect("the site entry"));
+    }
+    let (first, second) = (offsets[0].clone(), offsets[1].clone());
+    assert_eq!(first.0, second.0, "both records are of one entry");
+    assert_ne!(first.2, second.2, "the second record changed the settings");
+    let code = first.0.clone();
+    let newest = (config, u64::try_from(second.1).unwrap());
+    let r = erase(&mut alice, newest, body(json!(["attestation"]))).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+    assert_eq!(r.body["code"], "ts-erase-act", "{}", r.body);
+    let r = erase(&mut alice, newest, body(json!(["content"]))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        site_entry(&db, Some(&code)).await,
+        Some(first.clone()),
+        "the entry is the newest record that still has its content"
+    );
+
+    // A rebuild derives the same: the block without its comment, the entry as it fell back.
+    let farm = triplespace_cli::common::farm_at(&database).await.unwrap();
+    triplespace_cli::status::rebuild_database(&database, &farm)
+        .await
+        .expect("the rebuild");
+    let db = direct(&database).await;
+    let (_, _, comment, visibility, blocks) = block_row(&db).await;
+    assert_eq!((comment, visibility & 32, blocks), (None, 32, 1));
+    assert_eq!(site_entry(&db, Some(&code)).await, Some(first));
+}
+
 // 01 §5.4 (0006 A66): an operator's takedown of a mirrored entity erases every record
 // under its key in the mirror partition and holds the key. The shared rows go, a tenant's
 // overlay keeps only what the tenant itself said, no sync writes the key while it is
@@ -2859,4 +3038,193 @@ fn the_registries_name_handlers_that_exist() {
             ("triplespace-rdf", "updates"),
         ]
     );
+}
+
+/// A job's row: its status, whether it has counts, and how many rejected lines it shows.
+async fn job_row(db: &tokio_postgres::Client, job: i64) -> (String, bool, i64) {
+    let r = db
+        .query_one(
+            "SELECT j.status, j.counts IS NOT NULL,
+                    (SELECT count(*) FROM view.job_reject r
+                     WHERE r.tenant = j.tenant AND r.job_id = j.job_id)
+             FROM view.job j WHERE j.tenant = $1 AND j.job_id = $2",
+            &[&TENANT, &job],
+        )
+        .await
+        .unwrap();
+    (r.get(0), r.get(1), r.get(2))
+}
+
+/// The record of a job's event of an action.
+async fn job_event(db: &tokio_postgres::Client, job: i64, action: &str) -> (u64, u64) {
+    let r = db
+        .query_one(
+            "SELECT partition, \"offset\" FROM view.activity
+             WHERE tenant = $1 AND log_type = 'job' AND log_action = $2 AND target_id = $3",
+            &[&TENANT, &action, &job.to_string()],
+        )
+        .await
+        .unwrap();
+    let (p, o): (i64, i64) = (r.get(0), r.get(1));
+    (
+        u64::from_ne_bytes(p.to_ne_bytes()),
+        u64::try_from(o).unwrap(),
+    )
+}
+
+/// Appends a job event to the tenant's `log` partition, as a job writes one.
+async fn job_event_as_it_was(app: &App, actor: &str, job: u64, action: &str, params: Value) {
+    use scatter_ingest::store::{IngestStore as _, Sequence};
+    use scatter_projection::Backend as _;
+    let store = app.store();
+    let mut cx = store.begin().await.unwrap();
+    let log = store
+        .partition(&mut cx, TENANT, "log")
+        .await
+        .unwrap()
+        .unwrap();
+    let now = triplespace_api_action::edit::now_micros();
+    let mut d = triplespace_cli::common::draft(
+        "scatter:v0/logevent",
+        &job.to_string(),
+        &json!({
+            "type": "job", "action": action, "time": now,
+            "target": {"kind": "job", "id": job},
+            "params": params,
+        }),
+        actor,
+        None,
+        now,
+    )
+    .unwrap();
+    d.logid = Some(
+        store
+            .next_id(&mut cx, TENANT, &Sequence::Log)
+            .await
+            .unwrap(),
+    );
+    scatter_ingest::write::append_projected(
+        store,
+        app.pipeline(),
+        &mut cx,
+        log,
+        d,
+        scatter_projection::Budget::NONE,
+    )
+    .await
+    .unwrap();
+    store.commit(cx).await.unwrap();
+}
+
+/// 0126 §2 (A29, A32, A33); 03 §9.10; 16 §2.2: a job writes its rejected lines in a
+/// `job/rejected-lines` record before its finish. An erasure takes that record's content,
+/// and the lines leave the job's page while its status and counts stand; the finish's
+/// content and the lines' attestation are refused (`ts-erase-act`). A finish written
+/// before that record existed holds the lines, and erasing its content leaves the job
+/// closed as `erased`, with no counts and no lines. A rebuild derives both.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn a_jobs_rejected_lines_are_erased_and_its_finish_stands() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice) = instance("erasejobs").await;
+    grant(&app, "Alice", "suppress").await;
+    let _bob = account(&alice.router, "Bob", "bob-password-1234").await;
+    let at = alice.csrf().await;
+    let db = direct(&database).await;
+    let body = |parts: Value| json!({"reason": "privacy", "authority": "ticket:9", "parts": parts, "token": at});
+
+    // A job as one is recorded now: its rejected lines in a record of their own, before
+    // its finish (the writer is `scatter-ingest`'s, whose tests hold it to this).
+    let actor: String = db
+        .query_one(
+            "SELECT actor_key FROM view.actor WHERE tenant = $1 AND name = 'Bob'",
+            &[&TENANT],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let reject = json!([{"line": 317, "match": {"orcid": "0000-0002-1825-0097"}, "reason": "no such property"}]);
+    let new = 9_000_000_u64;
+    let job = i64::try_from(new).unwrap();
+    let begun = json!({"source": "file", "graph": "local", "mode": "import"});
+    job_event_as_it_was(&app, &actor, new, "start", begun.clone()).await;
+    job_event_as_it_was(
+        &app,
+        &actor,
+        new,
+        "rejected-lines",
+        json!({"rejects": reject}),
+    )
+    .await;
+    job_event_as_it_was(
+        &app,
+        &actor,
+        new,
+        "finish",
+        json!({"counts": {"created": 1, "rejected": 1}}),
+    )
+    .await;
+    assert_eq!(job_row(&db, job).await, ("finished".into(), true, 1));
+
+    // The finish stands; the lines' record loses its content and nothing else.
+    let finish = job_event(&db, job, "finish").await;
+    let lines = job_event(&db, job, "rejected-lines").await;
+    assert!(
+        lines.1 < finish.1,
+        "the lines are written before the finish"
+    );
+    let r = erase(&mut alice, finish, body(json!(["content"]))).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+    assert_eq!(r.body["code"], "ts-erase-act", "{}", r.body);
+    let r = erase(&mut alice, lines, body(json!(["attestation"]))).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+    assert_eq!(r.body["code"], "ts-erase-act", "{}", r.body);
+    let r = erase(&mut alice, lines, body(json!(["content"]))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(job_row(&db, job).await, ("finished".into(), true, 0));
+
+    // A job as one was recorded before: its finish holds the lines with its counts.
+    let old = 9_000_001_u64;
+    let old_id = i64::try_from(old).unwrap();
+    job_event_as_it_was(&app, &actor, old, "start", begun).await;
+    job_event_as_it_was(
+        &app,
+        &actor,
+        old,
+        "finish",
+        json!({
+            "counts": {"created": 1, "rejected": 1},
+            "rejects": reject,
+        }),
+    )
+    .await;
+    assert_eq!(job_row(&db, old_id).await, ("finished".into(), true, 1));
+    let finish = job_event(&db, old_id, "finish").await;
+    let start = job_event(&db, old_id, "start").await;
+    let r = erase(&mut alice, start, body(json!(["content"]))).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+    assert_eq!(r.body["code"], "ts-erase-act", "{}", r.body);
+    let r = erase(&mut alice, finish, body(json!(["content"]))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(job_row(&db, old_id).await, ("erased".into(), false, 0));
+    let gone: i64 = db
+        .query_one(
+            "SELECT count(*) FROM view.activity WHERE tenant = $1 AND params::text LIKE '%0000-0002-1825-0097%'",
+            &[&TENANT],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(gone, 0, "the feed's copy of the lines goes with the record");
+
+    // The job's page answers for both, and a rebuild derives the same rows.
+    let r = alice.rest("GET", &format!("/jobs/{old}"), None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["status"], "erased", "{}", r.body);
+    rebuilds_alike(&database).await;
+    assert_eq!(job_row(&db, job).await, ("finished".into(), true, 0));
+    assert_eq!(job_row(&db, old_id).await, ("erased".into(), false, 0));
 }

@@ -691,13 +691,17 @@ fn a_streamed_batch_mints_matches_and_records_rejects() {
             events(&store, TENANT_LOG),
             vec![
                 ("start".to_string(), "1".to_string()),
+                ("rejected-lines".to_string(), "1".to_string()),
                 ("finish".to_string(), "1".to_string())
             ]
         );
-        let finish = params_of(&store.records(TENANT_LOG)[1]);
+        // The rejected lines are in a record of their own, before the finish (0126 A32).
+        let lines = params_of(&store.records(TENANT_LOG)[1]);
+        assert_eq!(lines["rejects"][0]["line"], 7);
+        let finish = params_of(&store.records(TENANT_LOG)[2]);
         assert_eq!(finish["counts"]["created"], 2);
         assert_eq!(finish["counts"]["rejected"], 1);
-        assert_eq!(finish["rejects"][0]["line"], 7);
+        assert!(finish.get("rejects").is_none());
         let start = params_of(&store.records(TENANT_LOG)[0]);
         assert_eq!(start["source"], "citation-batch");
         assert_eq!(start["graph"], "local");
@@ -2104,8 +2108,12 @@ fn a_sync_in_blocks_writes_what_one_item_at_a_time_writes() {
         );
         assert_eq!(jobs_block, jobs_one, "the same job records");
         // The first pass's finish names the head of the partition it wrote (0006 A36).
+        let first_finish = jobs_one
+            .iter()
+            .find(|j| j.get("heads").is_some())
+            .expect("the first pass's finish");
         assert_eq!(
-            jobs_one[1]["heads"],
+            first_finish["heads"],
             serde_json::json!([{"graph": "mirror/internetdomains", "size": 4}])
         );
     });

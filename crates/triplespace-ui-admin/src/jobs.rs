@@ -38,6 +38,7 @@ const STATUSES: &[(&str, &str)] = &[
     ("reverted", "ts-job-status-reverted"),
     ("rejected", "ts-job-status-rejected"),
     ("closed", "ts-job-status-closed"),
+    ("erased", "ts-job-status-erased"),
 ];
 
 /// The count fields of a finished job, in the order shown.

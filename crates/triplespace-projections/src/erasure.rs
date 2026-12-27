@@ -456,6 +456,33 @@ pub struct Rederived {
     pub partners: Vec<(String, Vec<String>)>,
 }
 
+/// What the erasure of a record's content does beyond its activity row, for the records
+/// that are not revisions, in the erasure's unit of work (0126 §2).
+async fn erased_content(cx: &mut PgCx, tenant: &str, record: &Record) -> Result<(), String> {
+    // An erased link is an unlink (0007 §7): its row goes here, in the erasure's unit
+    // of work, whoever asked for the erasure (0126 §2).
+    if record.header().payload_type == crate::actors::payload::LINK
+        && record.body().content().is_erased()
+    {
+        crate::actors::unlink(cx, tenant, record).await?;
+    }
+    // A config record that lost its content: its entry falls back to the newest
+    // record of its key that survives (0126 A29).
+    if record.header().payload_type == scatter_log::registry::PAYLOAD_CONFIG
+        && record.body().content().is_erased()
+    {
+        crate::registry::erased(cx, record).await?;
+    }
+    // A job's event that lost its content: its rejected lines go, and a job it closed
+    // stays closed with no counts (0126 A32).
+    if record.header().payload_type == crate::common::PAYLOAD_LOGEVENT
+        && record.body().content().is_erased()
+    {
+        crate::jobs::erased(cx, tenant, record).await?;
+    }
+    Ok(())
+}
+
 /// Brings the views to what a rebuild would derive from the targets at `offsets` of
 /// `partition`, which an `erase` record at `erase_offset` has just erased in the log
 /// (module docs). For each target: its activity row again from the erased record; with
@@ -499,13 +526,7 @@ pub async fn rederive(
             continue;
         };
         crate::activity::apply_record(cx, record).await?;
-        // An erased link is an unlink (0007 §7): its row goes here, in the erasure's unit
-        // of work, whoever asked for the erasure (0126 §2).
-        if record.header().payload_type == crate::actors::payload::LINK
-            && record.body().content().is_erased()
-        {
-            crate::actors::unlink(cx, tenant, record).await?;
-        }
+        erased_content(cx, tenant, record).await?;
         if record.header().payload_type == crate::threads::PAYLOAD {
             crate::threads::unauthor(cx, tenant, record).await?;
             if let Some(thread) = record.header().page_id

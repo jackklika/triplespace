@@ -197,7 +197,8 @@ fn index_keyed_owner(state: &mut State, graph: &str, id: &EntityId, op: &Operati
 }
 
 /// Keeps the indexes in step with an appended record.
-/// Which jobs are running (a `job/start` opens one, any other job event closes it), and
+/// Which jobs are running (a `job/start` opens one, any other job event but its rejected
+/// lines closes it), and
 /// the sources of adoption jobs.
 fn index_job(state: &mut State, partition: &Partition, content: &Value) {
     if content.get("type").is_some_and(|t| t.text_eq("job"))
@@ -224,7 +225,7 @@ fn index_job(state: &mut State, partition: &Partition, content: &Value) {
             state
                 .running
                 .insert(key, (field("source"), field("graph"), follow));
-        } else {
+        } else if action != crate::job::REJECTED_LINES {
             state.running.remove(&key);
         }
     }

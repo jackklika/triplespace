@@ -128,6 +128,26 @@ pub enum EraseError {
         "a thread's content goes only with its text, comment and attestation, so that the thread is gone; name all four, or name no parts and its shell stays"
     )]
     ThreadContent,
+    /// An actor record, whose name and raw value leave by vanishing alone (0010 A6).
+    #[error(
+        "the record at offset {0} is an account's; an account's name leaves by vanishing, not by erasure"
+    )]
+    Actor(u64),
+    /// More than the comment of a record that stands whole: a block, a membership, an ACL,
+    /// a group, a signing key or another act, which a rebuild must still read.
+    #[error(
+        "the record at offset {0} is an act, which stands whole so that a rebuild reads who it blocked, grouped or restricted; only its comment is erased"
+    )]
+    Act(u64),
+    /// The content of a config record the instance set on the tenant, a template or a lock.
+    #[error(
+        "the config record at offset {0} was set by the instance on this wiki; its content is not erased here"
+    )]
+    InstanceAct(u64),
+    /// A config record's attestation without its content: the entry would keep its value
+    /// and lose who set it and by what authority.
+    #[error("the attestation of the config record at offset {0} goes only with its content")]
+    Authority(u64),
     /// A part this payload does not have.
     #[error("this record has no part named {0}")]
     Part(String),
@@ -245,7 +265,8 @@ pub async fn check(
     let info = partition_info(cx, partition)
         .await
         .map_err(|_| EraseError::Partition)?;
-    if info.tenant != tenant || !reached(&info.name) {
+    let acts = matches!(info.name.as_str(), "actors" | "log" | "config");
+    if info.tenant != tenant || !(reached(&info.name) || acts) {
         return Err(EraseError::Partition);
     }
     if !reasons(cx, tenant).await?.contains(&erase.reason) {
@@ -253,6 +274,9 @@ pub async fn check(
     }
     if matches!(erase.targets, Targets::Key(_)) {
         return Err(EraseError::KeyTarget);
+    }
+    if acts {
+        return check_acts(cx, partition, erase).await;
     }
     let pages = info.name == "pages";
     let offsets = erase.offsets();
@@ -318,6 +342,87 @@ pub async fn check(
                 .map_err(store_error)?
         {
             return Err(EraseError::CurrentRevision(offset));
+        }
+    }
+    Ok(erase)
+}
+
+/// Whether a record is a config record an erasure may take the content of: any but a
+/// group's, which is an act.
+fn setting(record: &Record) -> bool {
+    let h = record.header();
+    h.payload_type == scatter_log::registry::PAYLOAD_CONFIG
+        && !h.key.as_deref().is_some_and(|k| k.starts_with("group:"))
+}
+
+/// [`check`] for the tenant's `actors`, `log` and `config` partitions, whose records are
+/// accounts, acts and settings (03 §9.10; 0126 A29). An actor record is refused: an account's name leaves by
+/// vanishing. A config record other than a group's may lose its content, and its entry
+/// then falls back to the newest record that survives; one the instance set on the tenant
+/// keeps its content, and its attestation goes only with its content. Every other record
+/// stands whole, a block, a membership, an ACL, a group, a signing key, a job's event,
+/// and may lose its comment alone; where no part is named and a target is such a record,
+/// the comment is what goes. A job's event that carries rejected lines may lose its content
+/// as well (0126 A32): the event of the lines alone, or an older finish that held them,
+/// whose job then stays closed with no counts.
+async fn check_acts(cx: &PgCx, partition: u64, erase: &Erase) -> Result<Erase, EraseError> {
+    let offsets = erase.offsets();
+    if offsets.is_empty() {
+        return Err(EraseError::Empty);
+    }
+    let mut records = Vec::with_capacity(offsets.len());
+    for &offset in &offsets {
+        let slot = match scatter_log_postgres::log::read(cx, partition, offset).await {
+            Ok(s) => s,
+            Err(StoreError::NoOffset { .. } | StoreError::Compacted { .. }) => {
+                return Err(EraseError::NoRecord(offset));
+            }
+            Err(e) => return Err(store_error(e)),
+        };
+        let Some(record) = slot.record() else {
+            return Err(EraseError::NoRecord(offset));
+        };
+        if record.header().payload_type == triplespace_projections::actors::payload::ACTOR {
+            return Err(EraseError::Actor(offset));
+        }
+        records.push((offset, record.clone()));
+    }
+    let mut erase = erase.clone();
+    if erase.parts.is_none() && !records.iter().all(|(_, r)| setting(r)) {
+        erase.parts = Some(vec!["comment".to_string()]);
+    }
+    let parts = indices(&erase)?;
+    if parts.is_empty() {
+        return Err(EraseError::Empty);
+    }
+    for (offset, record) in &records {
+        let offset = *offset;
+        let held = record.body().parts().len();
+        if let Some(&p) = parts.iter().find(|&&p| p >= held) {
+            let name = erase
+                .part_names()
+                .into_iter()
+                .find(|n| part_index(n) == Some(p))
+                .unwrap_or_default();
+            return Err(EraseError::Part(name));
+        }
+        if !setting(record) {
+            // A job's event that carries rejected lines may lose its content too, and
+            // nothing else stands on its attestation's absence (0126 A29, A32).
+            let lines = triplespace_projections::jobs::carries_rejects(record);
+            if parts
+                .iter()
+                .any(|p| *p != COMMENT && !(lines && *p == CONTENT))
+            {
+                return Err(EraseError::Act(offset));
+            }
+            continue;
+        }
+        if parts.contains(&CONTENT) && triplespace_projections::registry::instance_act(record) {
+            return Err(EraseError::InstanceAct(offset));
+        }
+        if parts.contains(&ATTESTATION) && !parts.contains(&CONTENT) {
+            return Err(EraseError::Authority(offset));
         }
     }
     Ok(erase)

@@ -26,6 +26,12 @@ strike what stops being true. Implementation status is not kept here (24 §15: `
   changes to the headers `triplespace-cache-control` writes (2026-12-22 and 2026-12-24) left four
   of `triplespace-ui`'s site tests and a unit test of `triplespace-api-action` asserting the
   old values until 2026-12-25, because the runs named the crates edited and the server.
+- A nextest run filtered to tests that each open several pools can exhaust Postgres's
+  connections: `erasure::` of `triplespace-server`'s `moderation` (21 tests, each rebuilding)
+  failed two or three tests a run on 2026-12-27, different ones each time, with `sorry, too
+  many clients already` (or `connect`, `Error occurred while creating a new object: db error`)
+  against a local `max_connections` of 100. The same tests pass with `-j 4`, and in a full
+  run, where they are spread among others. A failure of that shape is the limit, not the code.
 - Those waits overlap in part, so starting the test binaries side by side shortens a run about
   threefold (measured 2026-12-25): 83 binaries took 30 minutes six at a time, against some 85
   one after another. Ten at a time was no faster (78 in 31 minutes, each waiting three minutes

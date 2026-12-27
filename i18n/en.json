@@ -2433,6 +2433,7 @@
 	"ts-job-status-reverted": "Reverted",
 	"ts-job-status-rejected": "Rejected",
 	"ts-job-status-closed": "Closed",
+	"ts-job-status-erased": "Closed (record erased)",
 	"ts-job-position": "$1 in the queue",
 	"ts-job-progress": "$1 ($2 pages)",
 	"ts-job-stage-census": "Counting the file's pages and templates",

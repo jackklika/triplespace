@@ -387,7 +387,7 @@ owner = "triplespace-projections::registry"
 holds = ["content"]
 erase = { rederive = "registry" }
 hide = "read-time"
-why = "The current configuration, an entry per kind and code, with who set it. No entry point erases such a record yet (03 §9.10); replaying an erased config record deletes its entry (`registry`). It names no target a `read` ACL hides; it is read by its kind, by the code that applies it and by the settings routes."
+why = "The current configuration, an entry per kind and code, with who set it. The erase route takes the content of a config record other than a group's or one the instance set (03 §9.10; 0126 A29): the entry falls back to the newest record of its key that survives (`registry::erased`), and replaying an erased config record changes nothing. It names no target a `read` ACL hides; it is read by its kind, by the code that applies it and by the settings routes."
 
 [[table]]
 name = "keyed_surrogate"
@@ -419,7 +419,7 @@ owner = "triplespace-projections::jobs"
 holds = ["content"]
 erase = { rederive = "jobs" }
 hide = "read-time"
-why = "A job's row, from its events in the log: who ran it and for whom, its source, mode, parameters, status and counts. No entry point erases such a record yet (03 §9.10); replaying an erased job event writes nothing. A job's accounts reach an answer through the viewer, and its parameters without a hidden account's key (09 §9.9)."
+why = "A job's row, from its events in the log: who ran it and for whom, its source, mode, parameters, status and counts. The erase route takes the content of a job's event that carries rejected lines and of no other (03 §9.10; 0126 A32): replaying an erased job event closes its job as `erased`, with no counts, where the job is still running. A job's accounts reach an answer through the viewer, and its parameters without a hidden account's key (09 §9.9)."
 
 [[table]]
 name = "job_reject"
@@ -427,4 +427,4 @@ owner = "triplespace-projections::jobs"
 holds = ["content"]
 erase = { rederive = "jobs" }
 hide = "read-time"
-why = "The first rejected lines of a job, for its page: each line's match key and the reason. No entry point erases such a record yet (03 §9.10). Read with its job, by a viewer who may see the job."
+why = "The first rejected lines of a job, for its page: each line's match key and the reason, from the job's `job/rejected-lines` event or an older finish. An erasure of that event's content deletes the job's rows (`jobs::erased`; 03 §9.10; 0126 A32). Read with its job, by a viewer who may see the job."

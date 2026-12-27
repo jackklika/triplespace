@@ -26,7 +26,11 @@ pub const PAYLOAD_LOGEVENT: &str = "scatter:v0/logevent";
 /// it takes (A38).
 pub const LOAD_LOCK_WAIT: std::time::Duration = std::time::Duration::from_mins(1);
 
-/// How many rejects a finish record carries for the job page (0010 §9).
+/// The action of the event that carries a job's first rejected lines, apart from its
+/// finish, so that an erasure can take the lines and leave the finish (0126 A32).
+pub const REJECTED_LINES: &str = "rejected-lines";
+
+/// How many rejects a job records for its page (0010 §9).
 pub const REJECTS_KEPT: usize = 100;
 
 /// A rejected line.
@@ -315,10 +319,11 @@ impl Job {
         self.written.insert(partition, graph.to_string());
     }
 
-    /// Appends the finish record with the counts, the hash mismatches, the rejects, the
-    /// head of each partition the job wrote (`heads`, unsigned: a job never signs; 0006
-    /// A24, A36), and whatever else the job has to say (`sweep`, `floors`). The signer is
-    /// told, so that it signs those heads now (01 §4.2).
+    /// Appends the finish record with the counts, the hash mismatches, the head of each
+    /// partition the job wrote (`heads`, unsigned: a job never signs; 0006 A24, A36), and
+    /// whatever else the job has to say (`sweep`, `floors`). The rejects go before it in a
+    /// `job/rejected-lines` record of their own (0126 A32). The signer is told, so that it
+    /// signs those heads now (01 §4.2).
     pub async fn finish<S: IngestStore>(
         &self,
         store: &S,
@@ -340,10 +345,17 @@ impl Job {
             );
         }
         if !self.rejects.is_empty() {
-            params.insert(
-                "rejects".into(),
-                serde_json::to_value(&self.rejects).map_err(|e| e.to_string())?,
-            );
+            let rejects = serde_json::to_value(&self.rejects).map_err(|e| e.to_string())?;
+            let draft = self
+                .event(
+                    store,
+                    cx,
+                    REJECTED_LINES,
+                    serde_json::json!({"rejects": rejects}),
+                    now,
+                )
+                .await?;
+            append_projected(store, pipeline, cx, self.log_partition, draft, Budget::NONE).await?;
         }
         let mut heads = Vec::new();
         for (p, graph) in &self.written {

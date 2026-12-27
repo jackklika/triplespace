@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-18
-- **Updated:** 2026-12-26 (A30)
+- **Updated:** 2026-12-26 (A33)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0013](0013-postgres-storage.md), [0023](0023-moderation.md), [0039](0039-files-and-media.md), [0119](0119-the-shared-cache-in-valkey.md)
 
@@ -299,3 +299,27 @@ Replaced text: 03 §9.9, what the as-built text said of `ops` being left to the 
 - **Change:** extends §1
 - **Summary:** Two corrections to the export epoch of A25. An export job reads the epoch again once its finish record is committed, and deletes its file if an erasure moved it while the job ran: the file was refused already, but the blob worker's sweep runs when the epoch moves, which was before the file was written, so its bytes stayed until `export.keep_days`. And an erasure in a partition whose registry entry says `export = "private"` (the logins, the accounts) moves no export epoch: no export reads such a partition, and a login's erasure, which is the instance's, took every tenant's kept files for a record none of them held. A review of the branch found both. The first has no test: it needs an erasure to commit while a job runs. Chapter text: 03 §9.9.
 
+### A31. The erase route takes an act's comment and a setting's content
+
+- **Date:** 2026-12-26
+- **Source:** Direct: Claude, while building 0126 A29, 2026-12-26; unconfirmed
+- **Change:** extends §2
+- **Summary:** Q5 as James settled it (A29) is built for accounts, acts and settings; jobs are A32. The erase route reaches the tenant's `actors`, `log` and `config` partitions: an actor record is refused (`ts-erase-actor`), a config record other than a group's may lose its content, and every other record may lose its comment alone (`ts-erase-act`). The registry's replay of an erased config record changes nothing, where it deleted the entry, and the erasure's handler makes the newest record of the key that has its content the entry. Six calls were made. With no parts named and a target that is not a setting, the comment is what goes, as a page record loses all but its content. "Any record's comment" is taken to mean every record of those three partitions but an account's, an `erase` record's and a link's included. A group's record is told from another config record by its key. A config record the instance set on the tenant, a template or a lock, keeps its content: a tenant's holder of `ts-erase` would otherwise lift the lock by erasing its record. A config record's attestation goes only with its content, since the entry would keep its value and read as the tenant's own. And a record whose content is `null`, which retires an entry, is erasable like any other, so that erasing it brings the retired entry back; nothing refuses that. A hold, a keyed mapping and a keyed surrogate are in partitions the route does not reach, so nothing was added for them. Found while building: the rejected lines of a job are in the event that closes it, with its status and counts, so erasing that event's content takes the finish and the counts too, and a rebuild could not derive them, where A29 has the lines erasable and the finish standing; A32 decides it. Vanishing has no route yet, so there is no live path to hold to the replay. Chapter text: 01 §5.1; 03 §9.9, §9.10.
+
+Replaced text: 01 §5.1, what it said of other partitions and of `ts-erase-partition`; 03 §9.9, §9.10, the as-built text on a config record's replay and on Q5 being open or not built.
+
+### A32. A job's rejected lines get a record of their own, and an erased older finish leaves its job closed
+
+- **Date:** 2026-12-26
+- **Source:** Direct: James, design discussion of 2026-12-26
+- **Change:** amends §2
+- **Summary:** Both ways out of A31's finding are taken. From now on a job writes its rejected lines in a record of their own, before its finish, and an erasure takes that record's content and leaves the finish, the status and the counts, which is what A29 decided. A finish written before that holds the lines with its status and counts, and nothing else would ever take its lines, so it is erasable too: its job then stays closed, with no counts and its status shown as erased. A suppressor who erases such a record loses whether the job finished or failed and how much it wrote; the records the job wrote still name it. Put to James as two options with an import of 1,000 lines, 12 rejected, one of whose match keys held a person's identifier; he chose both. Chapter text: 03 §9.10; 16 §2.2; 01 §5.1.
+
+Replaced text: 03 §9.10, that the job part of A29 was not built; 16 §2.2, which had no record for the lines.
+
+### A33. The lines' record is `job/rejected-lines`, the status is `erased`, and a rebuild reads an erased job event by its key
+
+- **Date:** 2026-12-26
+- **Source:** Direct: Claude, while building 0126 A32, 2026-12-26; unconfirmed
+- **Change:** extends §2
+- **Summary:** Five calls made while building A32. The record is a log event `job/rejected-lines` under the job's key, with `rejects` as its one parameter, in `log-events.toml`; it does not close the job. A job closed by an erased record has the status `erased`, a new value beside `closed`, which is a batch's, so that a reader can tell the two apart; the job page shows it as "Closed (record erased)". The route takes the content of a job's event only where it carries rejected lines, the lines' own record or a finish with a non-empty `rejects`, and never its attestation: a start, a failure, an interruption or a revert still stands whole. An erased event keeps only its header, so a rebuild knows it by its key, the job ID: it closes that job as `erased` where the job is still running, at the record's own time, and a finish that follows then closes it as it would have, which is the lines' record's case. The handler in the erasure's unit of work (`jobs::erased`) deletes the job's rows of `view.job_reject` and sets the same status where the erased record is the one the job's row names as its finish. Not changed, and found on the way: the feed copies a job event's parameters whole (`view.activity.params`), so `list=logevents` shows everyone the rejected lines, and a start's parameters and a failure's error, that the job page gives only to the job's actor and to holders of `ts-viewrejects` (0118 A5); an erasure does clear the row. Chapter text: 03 §9.9, §9.10; 16 §2.2.

@@ -2433,6 +2433,7 @@
 	"ts-job-status-reverted": "A job's status: reverted.",
 	"ts-job-status-rejected": "A job's status: a batch rejected by a moderator (ADR 0104 §2).",
 	"ts-job-status-closed": "A job's status: a batch its submitter closed (ADR 0104 §1).",
+	"ts-job-status-erased": "A job's status: its closing record was erased, so how it ended and its counts are not known (ADR 0126 A32).",
 	"ts-job-position": "A queued job's place in the queue. $1 is the place, 1-based.",
 	"ts-job-progress": "A running job's progress. $1 is the stage (ts-job-stage-*), $2 the number of pages the job holds.",
 	"ts-job-stage-census": "A running import's stage: the census (ADR 0042 §5).",
