@@ -5,6 +5,7 @@
 
 use anyhow::{Context, Result};
 use clap::Args;
+use scatter_log::header::CONFIG_PARTITION;
 use scatter_log_postgres::PgLog;
 
 use crate::common::{connect, farm_of, store};
@@ -113,6 +114,15 @@ pub async fn migrate(args: Database) -> Result<()> {
     if !made.is_empty() {
         println!("created surrogate counters for {}", made.join(", "));
     }
+    if scatter_log_postgres::registry::describe(&client, CONFIG_PARTITION)
+        .await?
+        .is_some()
+    {
+        let standing = crate::signer::Standing::of(&client).await?;
+        if standing != crate::signer::Standing::Here {
+            println!("note: {standing}");
+        }
+    }
     if crate::logins::pending(&client).await? {
         println!(
             "note: credentials are still keyed by tenant accounts, or the instance has no logins \
@@ -180,6 +190,10 @@ pub async fn status(args: Target) -> Result<()> {
             }
         );
     }
+    println!(
+        "signing: {}",
+        crate::signer::Standing::of(log_store.client()).await?
+    );
     Ok(())
 }
 

@@ -39,7 +39,7 @@ use triplespace_api_ingest::instance_act::{hold_key, key_chain};
 use triplespace_projections::Farm;
 use triplespace_rdf::bundle::partition_rows;
 
-use crate::common::{connect, farm_of, now, signing_key};
+use crate::common::{connect, farm_of, new_signing_key, now};
 use crate::tenant::{authority_of, current_key, instance_founding, project};
 
 /// `key` subcommands.
@@ -182,7 +182,7 @@ pub async fn rotate(args: &Rotate) -> Result<Rotated> {
             );
         }
     }
-    let new = signing_key(&args.new_key_file).context("the new key")?;
+    let new = new_signing_key(&args.new_key_file).context("the new key")?;
     let entry = KeyEntry::ed25519(new.verifying_key().to_bytes());
     if entry.key_id == scatter_log::registry::key_id(&public) {
         bail!("the new key is the current one");

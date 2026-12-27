@@ -42,7 +42,7 @@ use scatter_log::tree::Segments;
 use scatter_log_postgres::{PartitionInfo, log, sequences};
 use scatter_projection::Backend as _;
 use tokio_postgres::Client;
-use triplespace_api_ingest::instance_act::{check_key, hold_key};
+use triplespace_api_ingest::instance_act::{check_key, hold_key, key_chain};
 use triplespace_projections::Farm;
 use triplespace_projections::actors::payload;
 use triplespace_projections::tenants::{self, TenantEntry};
@@ -850,14 +850,24 @@ pub async fn create_with(args: Create, password: Option<&str>) -> Result<()> {
 /// The signing key at `path`, which must already exist (`tenant create` never makes one)
 /// and be the instance's current key.
 pub async fn current_key(client: &Client, path: &std::path::Path) -> Result<SigningKey> {
-    if !path.exists() {
-        bail!("no key file at {}", path.display());
-    }
     let key = signing_key(path)?;
     check_key(client, &key)
         .await
         .with_context(|| format!("{} is not the instance's current key", path.display()))?;
     Ok(key)
+}
+
+/// Whether `key` is the instance's current key: what a server asks as it starts.
+///
+/// # Errors
+///
+/// The database's, or a key chain that does not verify and so names no current key.
+pub async fn is_current(client: &Client, key: &SigningKey) -> Result<bool> {
+    let chain = key_chain(client, CONFIG_PARTITION).await?;
+    let current = chain
+        .current()
+        .and_then(scatter_integrity::keys::ChainKey::public_key);
+    Ok(current == Some(key.verifying_key().to_bytes()))
 }
 
 async fn run_list(args: List) -> Result<()> {

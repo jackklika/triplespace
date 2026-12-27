@@ -1,8 +1,9 @@
 //! The signing worker (01 §4.2; 0006 A74): the log's heads are signed as it grows, by the
 //! cadence the instance sets and at once when a job ends, on the public API's role; a
-//! process that outlived a rotation of the key signs nothing; and a log that no longer
-//! extends what was signed is reported and left. Needs `TRIPLESPACE_TEST_DATABASE_URL`;
-//! vacuous without it.
+//! process that outlived a rotation of the key signs nothing, and neither does a copy of
+//! the database (0006 A75); a log that no longer extends what was signed is reported and
+//! left; and a server starts only with the instance's key. Needs
+//! `TRIPLESPACE_TEST_DATABASE_URL`; vacuous without it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -11,7 +12,7 @@ use std::time::Duration;
 use scatter_ingest::write::Attestation;
 use tokio_postgres::{Client, Config, NoTls};
 use triplespace_cli::log_bundle::{self, Checkpoint, Export, Scope, Signed, Verify, VerifyLevel};
-use triplespace_cli::signer::{Signer, run_forever};
+use triplespace_cli::signer::{RECORD, Signer, Standing, record, run_forever};
 use triplespace_cli::{common, instance, key, settings};
 
 const TENANT: &str = "wiki";
@@ -95,6 +96,63 @@ impl Instance {
             dir,
             key_file,
         }
+    }
+
+    /// A copy of this instance's database, made by Postgres, with the same key.
+    async fn copied(&self, name: &str) -> Self {
+        let copy = fresh_database(name).await;
+        let of = |url: &str| url.rsplit_once('/').unwrap().1.to_string();
+        let (from, to) = (of(&self.database), of(&copy));
+        let (admin, connection) = admin_config().unwrap().connect(NoTls).await.unwrap();
+        tokio::spawn(connection);
+        for sql in [
+            format!("DROP DATABASE {to}"),
+            format!(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{from}'"
+            ),
+            format!("CREATE DATABASE {to} TEMPLATE {from}"),
+        ] {
+            admin.batch_execute(&sql).await.expect(&sql);
+        }
+        let dir = self.dir.with_extension(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let key_file = dir.join("triplespace.key");
+        std::fs::copy(&self.key_file, &key_file).unwrap();
+        Self {
+            database: copy,
+            dir,
+            key_file,
+        }
+    }
+
+    async fn checkpoint(&self, take_over: bool) -> anyhow::Result<Signed> {
+        log_bundle::checkpoint(&Checkpoint {
+            database: self.database.clone(),
+            key_file: self.key_file.clone(),
+            tenant: None,
+            take_over,
+        })
+        .await
+    }
+
+    async fn standing(&self) -> Standing {
+        Standing::of(&self.client().await).await.unwrap()
+    }
+
+    /// How many checkpoints the instance holds, and how many [`RECORD`]s.
+    async fn counts(&self) -> (i64, i64) {
+        let row = self
+            .client()
+            .await
+            .query_one(
+                "SELECT (SELECT count(*) FROM log.checkpoint),
+                        (SELECT count(*) FROM log.record WHERE partition = 0 AND key = $1)",
+                &[&RECORD],
+            )
+            .await
+            .unwrap();
+        (row.get(0), row.get(1))
     }
 
     async fn client(&self) -> Client {
@@ -383,15 +441,238 @@ async fn a_rewritten_log_is_left_and_the_rest_signed() {
     assert_eq!(i.unsigned().await, ["wiki/config"]);
     let again = worker.pass(&mut client, &none).await.unwrap();
     assert_eq!(again, (Signed::default(), vec![]), "not at every look");
-    let refused = log_bundle::checkpoint(&Checkpoint {
-        database: i.database.clone(),
-        key_file: i.key_file.clone(),
-        tenant: None,
-    })
-    .await
-    .unwrap_err();
+    let refused = i.checkpoint(false).await.unwrap_err();
     assert!(
         format!("{refused:#}").contains("`config` of `wiki`"),
         "{refused:#}"
     );
+}
+
+// 01 §4.2; 0006 A75: a copy of the database has the key and every checkpoint, and would
+// sign a second history under the same origins. It signs nothing, by the worker or by hand,
+// until an operator says that the instance has moved there.
+#[tokio::test]
+async fn a_copy_signs_nothing_until_the_instance_moves_there() {
+    if skipped() {
+        return;
+    }
+    let i = Instance::new("original").await;
+    i.checkpoint(false).await.unwrap();
+    let copy = i.copied("copy").await;
+    assert_eq!(i.standing().await, Standing::Here);
+    assert_eq!(copy.standing().await, Standing::Elsewhere);
+
+    // Both go on, each its own way.
+    i.set(None, "integrity.checkpoint_interval", "PT0S").await;
+    copy.set(None, "integrity.checkpoint_interval", "PT0S")
+        .await;
+    let held = copy.counts().await;
+    let farm = common::farm_of(&copy.client().await).await.unwrap();
+    let running = tokio::spawn(run_forever(
+        copy.database.clone(),
+        common::signing_key(&copy.key_file).unwrap(),
+        farm,
+    ));
+    batch(&copy, "One").await;
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    running.abort();
+    let refused = copy.checkpoint(false).await.unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("--take-over"),
+        "{refused:#}"
+    );
+    assert_eq!(copy.counts().await, held, "nothing was signed or written");
+    assert!(i.checkpoint(false).await.unwrap().checkpoints > 0);
+
+    // The operator's word, given once.
+    assert!(copy.checkpoint(true).await.unwrap().checkpoints > 0);
+    assert_eq!(copy.standing().await, Standing::Here);
+    assert!(copy.unsigned().await.is_empty());
+    copy.checkpoint(true).await.unwrap();
+    assert_eq!(copy.counts().await.1, held.1 + 1, "one record names it");
+    assert_eq!(copy.problems().await, Vec::<String>::new());
+    let named: i64 = copy
+        .client()
+        .await
+        .query_one(
+            "SELECT count(*) FROM view.registry WHERE tenant = '' AND kind = $1",
+            &[&RECORD],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(named, 1, "and it is projected");
+}
+
+// 0006 A75: a server recovered from a backup or failed over is on another timeline, and an
+// instance made before the record existed names no database. Neither signs until told to.
+#[tokio::test]
+async fn a_recovered_database_and_an_unnamed_one_are_taken_over() {
+    if skipped() {
+        return;
+    }
+    let i = Instance::new("timeline").await;
+    let client = i.client().await;
+    let farm = common::farm_of(&client).await.unwrap();
+    let mut before = scatter_log_postgres::signer::place(&client)
+        .await
+        .unwrap()
+        .expect("not a standby");
+    let again = scatter_log_postgres::signer::place(&i.client().await)
+        .await
+        .unwrap();
+    assert_eq!(Some(&before), again.as_ref(), "whichever connection asks");
+    before.timeline += 1;
+    let key = common::signing_key(&i.key_file).unwrap();
+    let founding = triplespace_cli::tenant::instance_founding(&client)
+        .await
+        .unwrap();
+    let draft = common::draft_attested(
+        scatter_log::registry::PAYLOAD_CONFIG,
+        RECORD,
+        &record(&before),
+        None,
+        common::now(),
+        triplespace_cli::tenant::provision(&key, &farm, &founding),
+    )
+    .unwrap();
+    scatter_log_postgres::log::append(&client, 0, draft, &*common::rules())
+        .await
+        .unwrap();
+    assert_eq!(i.standing().await, Standing::Elsewhere);
+    i.checkpoint(false).await.unwrap_err();
+    i.checkpoint(true).await.unwrap();
+    assert_eq!(i.standing().await, Standing::Here);
+
+    let old = Instance::new("unnamed").await;
+    old.client()
+        .await
+        .batch_execute(
+            "ALTER TABLE log.record DISABLE TRIGGER USER;
+             UPDATE log.record SET key = 'before' WHERE partition = 0 AND key = 'signer';
+             ALTER TABLE log.record ENABLE TRIGGER USER",
+        )
+        .await
+        .unwrap();
+    assert_eq!(old.standing().await, Standing::Unnamed);
+    let mut worker = old.signer(&old.key_file).await;
+    let refused = worker
+        .pass(&mut old.client().await, &BTreeSet::new())
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("--take-over"),
+        "{refused:#}"
+    );
+    old.checkpoint(true).await.unwrap();
+    assert_eq!(old.standing().await, Standing::Here);
+}
+
+/// Runs `triplespace-server` in `mode` with the key at `key_file` until it ends or has
+/// said `until`, and returns whether it ended by itself and what it said.
+fn serve(i: &Instance, mode: &str, key_file: &Path, until: &str) -> (bool, String) {
+    use std::io::BufRead;
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_triplespace-server"))
+        .args(["--database", &i.database, "--mode", mode])
+        .args(["--listen", "127.0.0.1:0"])
+        .arg("--key-file")
+        .arg(key_file)
+        .current_dir(&i.dir)
+        .env_remove("TRIPLESPACE_ENV_FILE")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("the server runs");
+    let mut said = String::new();
+    let mut ended = true;
+    for line in std::io::BufReader::new(child.stderr.take().unwrap()).lines() {
+        said.push_str(&line.unwrap());
+        said.push('\n');
+        if said.contains(until) {
+            ended = false;
+            break;
+        }
+    }
+    let _ = child.kill();
+    let status = child.wait().unwrap();
+    assert!(!ended || !status.success(), "{said}");
+    (ended, said)
+}
+
+/// What a server says once it is listening.
+const UP: &str = "triplespace-server 0";
+
+// 01 §4.3; 0006 A75: a server is started with the instance's key or, in production, not at
+// all; and one given a path with no key says so rather than making one.
+#[tokio::test]
+async fn a_server_starts_only_with_the_instances_key() {
+    if skipped() {
+        return;
+    }
+    let i = Instance::new("serve").await;
+    let missing = i.dir.join("missing.key");
+    for mode in ["production", "development"] {
+        let (ended, said) = serve(&i, mode, &missing, UP);
+        assert!(ended && said.contains("no key file at"), "{said}");
+        assert!(!missing.exists(), "and none is made");
+    }
+    let other = i.dir.join("other.key");
+    common::new_signing_key(&other).unwrap();
+    let (ended, said) = serve(&i, "production", &other, UP);
+    assert!(
+        ended && said.contains("is not the instance's current key"),
+        "{said}"
+    );
+    let (ended, said) = serve(&i, "development", &other, UP);
+    assert!(!ended && said.contains("Nothing is signed"), "{said}");
+    let (ended, said) = serve(&i, "production", &i.key_file, UP);
+    assert!(!ended && !said.contains("key: warning"), "{said}");
+
+    // A chain that two rotations fork names no current key: the wiki is still served.
+    for name in ["one.key", "two.key"] {
+        let path = i.dir.join(name);
+        common::new_signing_key(&path).unwrap();
+        name_key(&i, &path).await;
+    }
+    let (ended, said) = serve(&i, "production", &i.key_file, "signer: ");
+    assert!(!ended && !said.contains("nothing is signed"), "{said}");
+}
+
+/// Appends to the instance `config` a `key:` record that names the key at `path`, signed by
+/// the founding key, whatever the chain says.
+async fn name_key(i: &Instance, path: &Path) {
+    use scatter_integrity::attest::instance_attestation;
+    use scatter_log::cbor::Value;
+    let client = i.client().await;
+    let founder = common::signing_key(&i.key_file).unwrap();
+    let new = common::signing_key(path).unwrap();
+    let farm = common::farm_of(&client).await.unwrap();
+    let founding = triplespace_cli::tenant::instance_founding(&client)
+        .await
+        .unwrap();
+    let entry = scatter_log::registry::KeyEntry::ed25519(new.verifying_key().to_bytes());
+    let (content, comment) = (entry.to_value(), Value::text("rotation"));
+    let attestation = instance_attestation(
+        &founder,
+        &farm.operator().to_string(),
+        &founding,
+        None,
+        true,
+        &content,
+        &comment,
+    )
+    .unwrap();
+    let draft = scatter_log::store::Draft {
+        appended_at: common::now(),
+        payload_type: scatter_log::registry::PAYLOAD_CONFIG.into(),
+        key: Some(entry.key()),
+        revid: None,
+        logid: None,
+        page_id: None,
+        body: scatter_log::body::Body::core(&content, &comment, &attestation).unwrap(),
+    };
+    scatter_log_postgres::log::append(&client, 0, draft, &*common::rules())
+        .await
+        .unwrap();
 }

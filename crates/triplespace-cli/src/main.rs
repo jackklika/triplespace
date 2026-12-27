@@ -284,3 +284,33 @@ async fn run() -> Result<()> {
         Command::Rebuild(args) => status::rebuild(args).await,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory as _;
+
+    use super::*;
+
+    /// Every command's `--key-file` is the instance key's and reads the one variable that
+    /// names it (0006 A75), so that an instance is not created with one key and served with
+    /// another; but for `credential`'s, which are issuers' keys.
+    #[test]
+    fn every_command_takes_the_instance_key_from_one_variable() {
+        fn visit(command: &clap::Command, path: &str, found: &mut usize) {
+            for arg in command.get_arguments().filter(|a| a.get_id() == "key_file") {
+                let env = arg.get_env().and_then(|e| e.to_str());
+                if path.starts_with("triplespace credential") {
+                    continue;
+                }
+                assert_eq!(env, Some("TRIPLESPACE_KEY_FILE"), "{path}");
+                *found += 1;
+            }
+            for sub in command.get_subcommands() {
+                visit(sub, &format!("{path} {}", sub.get_name()), found);
+            }
+        }
+        let mut found = 0;
+        visit(&Cli::command(), "triplespace", &mut found);
+        assert!(found > 10, "{found}");
+    }
+}

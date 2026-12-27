@@ -1779,6 +1779,7 @@ async fn a_bot_logs_in_reads_and_edits() {
         database: database.clone(),
         key_file: key_file.clone(),
         tenant: None,
+        take_over: false,
     };
     let signed = log_bundle::checkpoint(&signing).await.unwrap();
     assert!(signed.checkpoints > 0, "{signed:?}");

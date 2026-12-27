@@ -8,8 +8,8 @@
 //!   only when that head extends the latest checkpoint**, proved from the stored nodes: a
 //!   log that no longer holds what its last checkpoint covers is reported, not signed again.
 //!
-//! Who holds the key, whether it is still the instance's, and what a partition's origin
-//! line is are the caller's.
+//! Who holds the key, whether it is still the instance's, whether this database is the one
+//! that is signed for ([`place`]), and what a partition's origin line is are the caller's.
 
 use std::time::Duration;
 
@@ -49,6 +49,55 @@ impl Default for Cadence {
             interval: Duration::from_mins(1),
         }
     }
+}
+
+/// Which database this is, told apart from its copies (01 §4.2; 0006 A75): a dump restored
+/// elsewhere, a database made from this one as a template, a base backup brought up beside
+/// it. A copy of the server's files taken while it was stopped, or of its disk, has the
+/// same place, and nothing in the database tells the two apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// The server's system identifier, which `initdb` makes at random and a base backup
+    /// keeps; in decimal.
+    pub system: String,
+    /// The database's OID on that server.
+    pub database: u32,
+    /// The server's timeline, which changes when a backup is recovered or a standby is
+    /// promoted.
+    pub timeline: u32,
+}
+
+/// The [`Place`] of the database `client` is connected to; none on a standby, which has no
+/// timeline of its own and where nothing is written, a signature included.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn place<C: PgClient>(client: &C) -> Result<Option<Place>, StoreError> {
+    let row = client
+        .query_one(
+            "SELECT (SELECT system_identifier::text FROM pg_control_system()),
+                    (SELECT oid FROM pg_database WHERE datname = current_database()),
+                    CASE WHEN NOT pg_is_in_recovery()
+                         THEN pg_walfile_name(pg_current_wal_lsn()) END",
+            &[],
+        )
+        .await
+        .map_err(|e| storage_error(&e))?;
+    let segment: Option<&str> = row.get(2);
+    let Some(segment) = segment else {
+        return Ok(None);
+    };
+    // A segment file's name begins with its timeline, in eight hexadecimal digits.
+    let timeline = segment
+        .get(..8)
+        .and_then(|t| u32::from_str_radix(t, 16).ok())
+        .ok_or_else(|| StoreError::Corrupt(format!("the name of a WAL segment, `{segment}`")))?;
+    Ok(Some(Place {
+        system: row.get(0),
+        database: row.get(1),
+        timeline,
+    }))
 }
 
 /// What was signed.

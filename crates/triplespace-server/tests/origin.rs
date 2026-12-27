@@ -182,6 +182,7 @@ async fn origin_is_fixed_at_creation_not_at_first_checkpoint() {
         database: database.clone(),
         key_file: key_file.clone(),
         tenant: None,
+        take_over: false,
     };
     let done = checkpoint(&args).await.unwrap();
     assert!(done.checkpoints > 0, "{done:?}");

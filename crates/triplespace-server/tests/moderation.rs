@@ -1260,6 +1260,7 @@ async fn protect_delete_undelete_and_hide() {
             .join(format!("tsmoderation-{}-main", std::process::id()))
             .join("triplespace.key"),
         tenant: None,
+        take_over: false,
     })
     .await
     .unwrap();

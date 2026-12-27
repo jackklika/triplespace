@@ -62,7 +62,7 @@ Five kinds are defined by `scatter-log`: two because the log cannot start withou
 
 ### 2.2 The catalogue of Triplespace's kinds
 
-*Sources: [0015](../decisions/0015-record-format-and-partition-registry.md) §3; [0029](../decisions/0029-resolver-namespaces.md) §8; [0069](../decisions/0069-synchronized-talk-pages.md) §11; [0082](../decisions/0082-source-form-and-the-shared-view.md) §5, §5.2; [0085](../decisions/0085-settings-and-preferences.md) §1, §7; [0086](../decisions/0086-theming.md) §1; [0110](../decisions/0110-remote-pages-and-revisions.md) A3.*
+*Sources: [0006](../decisions/0006-log-integrity-and-erasure.md) §6, A75; [0015](../decisions/0015-record-format-and-partition-registry.md) §3; [0029](../decisions/0029-resolver-namespaces.md) §8; [0069](../decisions/0069-synchronized-talk-pages.md) §11; [0082](../decisions/0082-source-form-and-the-shared-view.md) §5, §5.2; [0085](../decisions/0085-settings-and-preferences.md) §1, §7; [0086](../decisions/0086-theming.md) §1; [0110](../decisions/0110-remote-pages-and-revisions.md) A3.*
 
 The remaining kinds are Triplespace's, and each product declares its own. The scope column is [0015](../decisions/0015-record-format-and-partition-registry.md) §3's: where its table says nothing, the scope is the one its scope paragraph implies (§1.3).
 
@@ -92,6 +92,7 @@ The remaining kinds are Triplespace's, and each product declares its own. The sc
 | `resolver` | The resolver name | Tenant | A resolver namespace: binding, grammar, normalizer with case rule, external IRI. Adding a resolver is a `config` record with `ts-config`; binding its role is the ordinary `role` record | [0029](../decisions/0029-resolver-namespaces.md) §1, §8 |
 | `federation-policy` | `deny` (instance), `mode` or `list` (tenant) | Both | Fediverse domain allow and deny lists | [0022](../decisions/0022-federation.md) §8 |
 | `consumer` | The consumer slug | Instance | A registered OAuth consumer, its owner, redirect URIs, requested grants and status | [0025](../decisions/0025-oauth-server.md) §2 |
+| `signer` | `signer` | Instance | The database the log is signed in: the Postgres system identifier, the database's OID and the server's timeline; one current record ([01](01-log-and-records.md) §4.2) | [0006](../decisions/0006-log-integrity-and-erasure.md) §6, A75 |
 | `forwarder` | The forwarder key ID | Instance | A forwarder key's label and dates, never its secret or hash; a null record revokes it | [0057](../decisions/0057-web-tier.md) §10 |
 | `consumer-policy` | `list` | Tenant | Which approved consumers may be authorized, and which are auto-approved | [0025](../decisions/0025-oauth-server.md) §2 |
 | `tag` | The tag name | Tenant | A user-defined change tag, its description, whether it is active, and the group that may apply it | [0030](../decisions/0030-edit-filters.md) §5 |

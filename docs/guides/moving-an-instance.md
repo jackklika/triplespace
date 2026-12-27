@@ -243,13 +243,23 @@ and point the server's `TRIPLESPACE_DATABASE_URL`, `TRIPLESPACE_ACCOUNTS_DATABAS
 triplespace status --database "$NEW"
 ```
 
-Every partition's head should match the old installation's, and every projection be current.
-Then start the server as you did on the old installation, with the same configuration, and
-with `TRIPLESPACE_KEY_FILE` naming the instance key you copied.
+Every partition's head should match the old installation's, and every projection be current. The
+last line says that nothing is signed here: the log is signed in one database only, and that is
+still the old one. With the old server stopped for good, move signing to the new one:
 
-From this moment the new installation signs the log. Do not start the old server again: both
-would sign, each its own version of the same log. For the same reason, if you restore a backup
-only to try it, run that server with `--workers 0`, which signs nothing (nor does it run jobs).
+```sh
+triplespace checkpoint --database "$NEW" --key-file /path/to/triplespace.key --take-over
+```
+
+Then start the server as you did on the old installation, with the same configuration, and
+with `TRIPLESPACE_KEY_FILE` naming the instance key you copied. It refuses to start with any other
+key.
+
+Do not start the old server again: its database still counts itself as the one to sign in, and
+the two would sign two histories of one log. If you restored the backup only to try it, leave out
+`--take-over`, and the copy signs nothing. A copy made of the Postgres server's own files or disk,
+rather than with this guide, cannot be told from the original: run a server on one with
+`--workers 0`, which signs nothing (nor does it run jobs).
 
 Log in as an ordinary account and as the owner, open a page and an entity, and make a test edit.
 Restart any `triplespace follow` you ran.

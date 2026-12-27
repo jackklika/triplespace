@@ -558,6 +558,24 @@ async fn run() -> Result<()> {
         );
     }
     let farm = triplespace_cli::common::farm_of(&client).await?;
+    // Sessions and sealed secrets derive from the key, and the log is signed with it: a
+    // server with another's would serve logins that hold nowhere else and sign nothing
+    // (01 §4.3; 0006 A75). Development, where a copy may be tried without the instance's
+    // key, starts all the same. A chain that does not verify names no current key, so the
+    // server serves, and the signing worker says what is wrong with it.
+    let mut signs = args.workers > 0;
+    if let Ok(false) = triplespace_cli::tenant::is_current(&client, &key).await {
+        let why = format!(
+            "{} is not the instance's current key: --key-file or TRIPLESPACE_KEY_FILE must name \
+             the file that holds it (01 §4.3)",
+            args.key_file.display()
+        );
+        if mode == Mode::Production {
+            bail!(why);
+        }
+        eprintln!("key: warning: {why}. Nothing is signed, and logins hold on this server only");
+        signs = false;
+    }
     let auth_base = auth_base(&client, &farm, args.auth_base.as_deref()).await?;
     let l1 = l1(&args, mode)?;
     if l1.configured() {
@@ -616,7 +634,7 @@ async fn run() -> Result<()> {
     background(&app, args.workers).await;
     // The signing worker (01 §4.2; 0006 A74): the log's heads and sealed segments, signed
     // with the instance key as it grows. A process that runs no workers signs nothing.
-    if args.workers > 0 {
+    if signs {
         tokio::spawn(triplespace_cli::signer::run_forever(
             args.database.clone(),
             key,

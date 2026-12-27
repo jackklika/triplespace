@@ -31,6 +31,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0006 A71](0006-log-integrity-and-erasure.md#a71-an-erasure-by-subject-waits-for-the-edits-in-progress-and-a-page-erased-whole-takes-no-more-records) | 2026-12-27 | An erasure by subject waits for the edits in progress, and a page erased whole takes no more records |
 | [0006 A73](0006-log-integrity-and-erasure.md#a73-key-repair-gives-a-tenants-key-chain-the-rotations-it-missed) | 2026-12-27 | `key repair` gives a tenant's key chain the rotations it missed |
 | [0006 A74](0006-log-integrity-and-erasure.md#a74-the-server-signs-checkpoints-and-segment-manifests-by-itself) | 2026-12-27 | The server signs checkpoints and segment manifests by itself |
+| [0006 A75](0006-log-integrity-and-erasure.md#a75-the-log-names-the-one-database-it-is-signed-in-and-only-two-commands-make-a-key) | 2026-12-27 | The log names the one database it is signed in, and only two commands make a key |
 | [0008 A55](0008-namespaces-and-document-pages.md#a55-the-site-is-told-the-wikis-names-for-registered-namespaces) | 2026-12-06 | The site is told the wiki's names for registered namespaces |
 | [0009 A17](0009-keyed-entity-types-and-domain.md#a17-only-same-as-with-a-keyword-or-notation-is-refused) | 2026-11-20 | Only `same-as` with a keyword or notation is refused |
 | [0010 A49](0010-site-ui.md#a49-the-compare-form-and-the-diff-views-the-calls-made-building-them) | 2026-11-04 | The compare form and the diff views: the calls made building them |
