@@ -601,6 +601,10 @@ impl IngestStore for PgIngest {
         })
     }
 
+    async fn job_ended(&self, cx: &mut PgCx, partitions: &[u64]) -> Result<(), IngestError> {
+        Ok(scatter_log_postgres::signer::ask(&*cx, partitions).await?)
+    }
+
     async fn partition_size(&self, cx: &mut PgCx, partition: u64) -> Result<u64, IngestError> {
         Ok(log::head(&*cx, partition).await?.size)
     }

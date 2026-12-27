@@ -20,7 +20,7 @@ use scatter_log_postgres::{log, sequences};
 use std::path::PathBuf;
 use triplespace_projections::Farm;
 
-use crate::common::{connect, draft_attested, now, signing_key};
+use crate::common::{connect, draft_attested, new_signing_key, now, signing_key};
 use crate::tenant::{
     self, Attester, Spec, authority_of, check_base, check_name, found, graph_config,
     open_partition, provision,
@@ -33,7 +33,7 @@ pub struct Create {
     #[arg(long, env = "TRIPLESPACE_DATABASE_URL")]
     pub database: String,
     /// Where the instance signing key lives (created if missing).
-    #[arg(long, default_value = "triplespace.key")]
+    #[arg(long, env = "TRIPLESPACE_KEY_FILE", default_value = "triplespace.key")]
     pub key_file: PathBuf,
     /// The farm slug, the instance's own name: required, never changed, and different
     /// from every tenant slug (0046 §6).
@@ -148,7 +148,11 @@ pub async fn create_with(args: Create, password: Option<&str>) -> Result<()> {
     if exists.is_some() {
         bail!("this database already holds an instance (partition 0 exists)");
     }
-    let key = signing_key(&args.key_file)?;
+    let key = if args.key_file.exists() {
+        signing_key(&args.key_file)?
+    } else {
+        new_signing_key(&args.key_file)?
+    };
 
     // One transaction: an instance is created whole or not at all.
     let (farm, spec, created) = tenant::transaction(
@@ -252,6 +256,18 @@ async fn write(
             "farm",
             &serde_json::json!({"kind": "farm", "slug": farm.slug, "code": farm.code, "base": farm.base}),
         )?, &*crate::common::rules()
+    )
+    .await?;
+
+    // The database the log is signed in: this one, and no copy of it (01 §4.2; 0006 A75).
+    let here = scatter_log_postgres::signer::place(client)
+        .await?
+        .context("an instance is not created on a standby")?;
+    log::append(
+        client,
+        CONFIG_PARTITION,
+        instance_record(crate::signer::RECORD, &crate::signer::record(&here))?,
+        &*crate::common::rules(),
     )
     .await?;
 

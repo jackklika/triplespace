@@ -69,14 +69,15 @@ Node 22 or later, and PostgreSQL (CI uses 18). A small instance needs Postgres a
 
    - **Postgres URL**, offering the one from `.env`. It checks that the database answers and
      holds no instance yet (if it already holds one, it offers to add a wiki instead).
-   - **Instance key file**, offering `triplespace.key`. It is created with mode 0600 and signs
-     the instance's log: keep it safe and back it up. To replace it later, run
-     `triplespace key rotate --new-key-file new.key`, point `TRIPLESPACE_KEY_FILE` at the new
-     file, and restart the server and `triplespace provision` if it runs: a process still
-     holding the old key is refused with `ts-instance-key-rotated`. If the rotation is refused
-     because a wiki's key chain is behind, which a wiki created by an earlier release can be,
-     run `triplespace key repair` (with `--dry-run` first to see what it would add), then
-     rotate again.
+   - **Instance key file**, offering what `TRIPLESPACE_KEY_FILE` says, or `triplespace.key`. It
+     is created with mode 0600 and signs the instance's log: keep it safe and back it up. A
+     server started without the right one says so and stops, rather than making another. To
+     replace it later, run `triplespace key rotate --new-key-file new.key`, point
+     `TRIPLESPACE_KEY_FILE` at the new file, and restart the server and `triplespace provision`
+     if it runs: a process still holding the old key is refused with `ts-instance-key-rotated`.
+     If the rotation is refused because a wiki's key chain is behind, which a wiki created by an
+     earlier release can be, run `triplespace key repair` (with `--dry-run` first to see what it
+     would add), then rotate again.
    - **Farm slug**: the instance's own permanent name.
    - **Providers to mirror**: every provider you may ever mirror, such as Wikidata. Choose
      generously: providers cannot be added after creation.
@@ -112,6 +113,12 @@ Node 22 or later, and PostgreSQL (CI uses 18). A small instance needs Postgres a
    ```
 
    Then open <http://127.0.0.1:8080/> and log in as the owner.
+
+   The server also signs the log with the instance key, about a minute after something is
+   written. It signs only in the database `instance create` made. A copy of that database, made
+   to try something out, signs nothing, and `triplespace status` says so; leave it that way. An
+   instance created by an earlier release signs nothing either until you run `triplespace
+   checkpoint --take-over` on it once.
 
    **In production**, set `TRIPLESPACE_MODE=production` and remove `TRIPLESPACE_DEV_TENANT`: the
    server then answers only for its wikis' hosts and expects a TLS-terminating proxy in front of
@@ -218,8 +225,8 @@ Node 22 or later, and PostgreSQL (CI uses 18). A small instance needs Postgres a
    dump is decompressed on one core; for a full Wikidata load, recompress it to `.gz` first
    (`lbzip2 -dc … | pigz -1`).
 
-10. **Check the result.** `status` shows every partition's head and whether each projection is
-    current; `rebuild` replays every projection from the log.
+10. **Check the result.** `status` shows every partition's head, how many of its records are
+    signed, and whether each projection is current; `rebuild` replays every projection from the log.
 
     ```sh
     triplespace status

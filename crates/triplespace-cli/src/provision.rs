@@ -44,7 +44,7 @@ use triplespace_projections::Farm;
 use triplespace_projections::common::PAYLOAD_LOGEVENT;
 use triplespace_projections::tenants;
 
-use crate::common::{connect, draft_attested, farm_of, now, store};
+use crate::common::{connect, draft_attested, farm_of, listen, now, store};
 use crate::tenant::{
     Attester, Created, Spec, check_base, check_free, create, current_key, host_of, project,
     provision, transaction,
@@ -491,47 +491,17 @@ pub async fn run(args: Provision) -> Result<()> {
         }
         return Ok(());
     }
-    let wake = std::sync::Arc::new(tokio::sync::Notify::new());
-    let listener = {
-        let wake = wake.clone();
-        let database = args.database.clone();
-        tokio::spawn(async move { listen(&database, &wake).await })
-    };
+    // A notification says that a request was filed; what it says is read from the database.
+    let (_listening, mut heard) = listen(&args.database, CHANNEL).await?;
     eprintln!("provisioner: listening on {CHANNEL}");
     loop {
         for (slug, outcome) in provisioner.pass().await? {
             print_outcome(&slug, &outcome);
         }
-        if listener.is_finished() {
+        if let Ok(None) = tokio::time::timeout(IDLE, heard.recv()).await {
             bail!("the LISTEN connection closed");
         }
-        let _ = tokio::time::timeout(IDLE, wake.notified()).await;
-    }
-}
-
-/// Holds a connection on `LISTEN ts_tenant_request` and wakes the provisioner on each
-/// notification, as the server's delivery worker listens on `ts_delivery`.
-async fn listen(database: &str, wake: &tokio::sync::Notify) -> Result<()> {
-    let config: tokio_postgres::Config = database.parse().context("database URL")?;
-    let (client, mut connection) = config.connect(tokio_postgres::NoTls).await?;
-    let statement = format!("LISTEN {CHANNEL}");
-    let listen = client.batch_execute(&statement);
-    let drive = async {
-        loop {
-            match std::future::poll_fn(|cx| connection.poll_message(cx)).await {
-                None => return Ok::<(), anyhow::Error>(()),
-                Some(Ok(tokio_postgres::AsyncMessage::Notification(_))) => wake.notify_one(),
-                Some(Ok(_)) => {}
-                Some(Err(e)) => return Err(e.into()),
-            }
-        }
-    };
-    tokio::pin!(drive);
-    tokio::select! {
-        r = &mut drive => r,
-        r = listen => {
-            r?;
-            drive.await
-        }
+        // Those filed meanwhile are one pass's.
+        while heard.try_recv().is_ok() {}
     }
 }

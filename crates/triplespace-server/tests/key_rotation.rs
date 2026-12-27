@@ -194,7 +194,12 @@ async fn rotate_in(database: &str, old: &Path, new: &Path, partitions: &[u64], t
     use scatter_log::registry::{KeyEntry, PAYLOAD_CONFIG};
     let db = common::connect(database).await.unwrap();
     let old = common::signing_key(old).unwrap();
-    let new = common::signing_key(new).unwrap();
+    let new = if new.exists() {
+        common::signing_key(new)
+    } else {
+        common::new_signing_key(new)
+    }
+    .unwrap();
     let operator = common::farm_of(&db).await.unwrap().operator().to_string();
     let entry = KeyEntry::ed25519(new.verifying_key().to_bytes());
     let mut authority = tenant::instance_founding(&db).await.unwrap();
@@ -404,6 +409,7 @@ async fn the_instance_key_rotates() {
         database: database.clone(),
         key_file: key_file.to_path_buf(),
         tenant: None,
+        take_over: false,
     };
     let rotate = |key_file: &Path, new_key_file: &Path| rotation(&database, key_file, new_key_file);
 
@@ -723,6 +729,7 @@ async fn a_tenants_chain_is_repaired() {
         database: database.clone(),
         key_file: k3.clone(),
         tenant: None,
+        take_over: false,
     })
     .await
     .unwrap();

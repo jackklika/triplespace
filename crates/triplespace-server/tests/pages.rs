@@ -2008,6 +2008,7 @@ async fn a_records_export_of_librarybase_pages_verifies() {
         database: database.clone(),
         key_file: key_file.clone(),
         tenant: None,
+        take_over: false,
     })
     .await
     .unwrap();

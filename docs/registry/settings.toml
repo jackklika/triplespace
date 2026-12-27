@@ -858,6 +858,28 @@ meaning = "Services that give evidence of when the tenant's checkpoints existed,
 source = "[0123](../decisions/0123-anchors-and-beacons.md) §1, §8"
 
 [[setting]]
+key = "integrity.checkpoint_interval"
+scope = "instance"
+bound = "instance"
+group = "instance"
+type = "duration"
+default = "PT1M"
+default_text = "60 seconds"
+meaning = "How long after a checkpoint of a `logged` partition the next one is signed, where the partition has grown ([01](01-log-and-records.md) §4.2); every checkpoint is kept, so a shorter interval keeps more of them. Zero signs a grown partition whenever the signer looks, about every second"
+source = "[0006](../decisions/0006-log-integrity-and-erasure.md) §6, A34"
+
+[[setting]]
+key = "integrity.checkpoint_records"
+scope = "instance"
+bound = "instance"
+group = "instance"
+type = "integer"
+default = 4096
+default_text = "4,096"
+meaning = "How many records a `logged` partition may take before its next checkpoint is signed, where that comes before `integrity.checkpoint_interval` ([01](01-log-and-records.md) §4.2)"
+source = "[0006](../decisions/0006-log-integrity-and-erasure.md) §6, A34"
+
+[[setting]]
 key = "integrity.instance_anchors"
 scope = "instance"
 bound = "instance"

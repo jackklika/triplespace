@@ -172,24 +172,19 @@ pub async fn handle(
             if !logged {
                 return not_found("a hashed partition has segment manifests, not checkpoints");
             }
-            let all = match checkpoints::list(&**client, partition).await {
-                Ok(a) => a,
-                Err(e) => return internal(&e),
-            };
             let found = match asked {
-                Ask::Checkpoint(_, size) => all.iter().find(|c| c.checkpoint.size == size),
-                _ => all.last(),
+                Ask::Checkpoint(_, size) => checkpoints::of_size(&**client, partition, size).await,
+                _ => checkpoints::latest(&**client, partition).await,
             };
             match found {
-                Some(c) => respond_text(&headers, c.to_text(), class),
-                None => not_found("no such checkpoint"),
+                Ok(Some(c)) => respond_text(&headers, c.to_text(), class),
+                Ok(None) => not_found("no such checkpoint"),
+                Err(e) => internal(&e),
             }
         }
-        Ask::Segment(_, n) => match checkpoints::manifests(&**client, partition).await {
-            Ok(all) => match all.iter().find(|(s, _)| *s == n) {
-                Some((_, m)) => respond_text(&headers, m.to_text(), class),
-                None => not_found("no manifest for that segment"),
-            },
+        Ask::Segment(_, n) => match checkpoints::manifest(&**client, partition, n).await {
+            Ok(Some(m)) => respond_text(&headers, m.to_text(), class),
+            Ok(None) => not_found("no manifest for that segment"),
             Err(e) => internal(&e),
         },
         Ask::Consistency(_) => {

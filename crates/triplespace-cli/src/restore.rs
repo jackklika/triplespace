@@ -913,6 +913,10 @@ pub async fn run(args: Restore) -> Result<()> {
             "note: the backup carries the bytes of {n} file references, which were NOT              restored: no --blob-dir was given. Run the restore's file step with              `triplespace restore-blobs --bundle … --blob-dir …`"
         ),
     }
+    println!(
+        "note: this database signs nothing until `triplespace checkpoint --take-over` is run on \
+         it: run that if the instance has moved here, and not if this is a copy (01 §4.2)"
+    );
     if args.without_private {
         println!(
             "note: restored without `private`: accounts cannot log in until their \

@@ -8,6 +8,7 @@ use scatter_log::body::Body;
 use scatter_log::cbor::Value;
 use scatter_log::store::Draft;
 use scatter_projection::Pipeline;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio_postgres::{Client, Config, NoTls};
 use triplespace_api_ingest::PgIngest;
 use triplespace_db::pool::{tls, wants_tls};
@@ -175,6 +176,55 @@ where
     });
 }
 
+/// A connection that listens on `channel`: its client, for statements of the caller's own,
+/// and the payload of each notification from the moment this returns. The receiver ends
+/// when the connection does.
+///
+/// # Errors
+///
+/// As [`connect`], or the database's.
+pub async fn listen(database: &str, channel: &str) -> Result<(Client, UnboundedReceiver<String>)> {
+    let config: Config = database.parse().context("database URL")?;
+    let (heard, payloads) = unbounded_channel();
+    let client = if wants_tls(&config) {
+        let (client, connection) = config
+            .connect(tls().context("TLS")?)
+            .await
+            .context("connect")?;
+        tokio::spawn(hear(connection, heard));
+        client
+    } else {
+        let (client, connection) = config.connect(NoTls).await.context("connect")?;
+        tokio::spawn(hear(connection, heard));
+        client
+    };
+    client.batch_execute(&format!("LISTEN {channel}")).await?;
+    Ok((client, payloads))
+}
+
+/// Runs a connection's I/O, passing on what is notified, until it ends.
+async fn hear<S, T>(
+    mut connection: tokio_postgres::Connection<S, T>,
+    heard: tokio::sync::mpsc::UnboundedSender<String>,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    while let Some(message) = std::future::poll_fn(|cx| connection.poll_message(cx)).await {
+        match message {
+            Ok(tokio_postgres::AsyncMessage::Notification(n)) => {
+                // Nobody listening any more is no reason to stop: the client may be in use.
+                let _ = heard.send(n.payload().to_string());
+            }
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!("connection: {e}");
+                return;
+            }
+        }
+    }
+}
+
 /// The store and its pipeline.
 pub fn store(database: &str, farm: &Farm) -> Result<(PgIngest, Pipeline<PgIngest>)> {
     store_sized(database, farm, 8)
@@ -245,25 +295,48 @@ pub fn draft(
     })
 }
 
-/// Reads or creates the instance signing key: 32 seed bytes in hex.
+/// The signing key at `path`, which must exist: a command given a path that is wrong is
+/// told so, and never goes on with a key made on the spot (01 §4.3; 0006 A75).
+///
+/// # Errors
+///
+/// No file there, or one that is not a key's.
 pub fn signing_key(path: &std::path::Path) -> Result<ed25519_dalek::SigningKey> {
-    if path.exists() {
-        let hex = std::fs::read_to_string(path).context("read key file")?;
-        let bytes = decode_hex(hex.trim()).context("key file is 64 hex digits")?;
-        return Ok(ed25519_dalek::SigningKey::from_bytes(&bytes));
-    }
+    let hex = std::fs::read_to_string(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => anyhow::anyhow!(
+            "no key file at {}: --key-file or TRIPLESPACE_KEY_FILE names the file that \
+             `triplespace instance create` wrote the instance key to",
+            path.display()
+        ),
+        _ => anyhow::Error::new(e).context(format!("read the key file {}", path.display())),
+    })?;
+    let bytes = decode_hex(hex.trim())
+        .with_context(|| format!("the key file {} is not 64 hex digits", path.display()))?;
+    Ok(ed25519_dalek::SigningKey::from_bytes(&bytes))
+}
+
+/// Makes a signing key and writes it to `path`, readable by its owner alone: what
+/// `instance create` and `key rotate` do, and no other command.
+///
+/// # Errors
+///
+/// A file that exists already, or that cannot be written.
+pub fn new_signing_key(path: &std::path::Path) -> Result<ed25519_dalek::SigningKey> {
+    use std::io::Write as _;
     let mut seed = [0u8; 32];
     getrandom::fill(&mut seed).context("random key")?;
-    let key = ed25519_dalek::SigningKey::from_bytes(&seed);
-    let hex = scatter_log::hash::hex(&seed);
-    std::fs::write(path, format!("{hex}\n")).context("write key file")?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-            .context("key file mode")?;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    Ok(key)
+    options
+        .open(path)
+        .and_then(|mut f| writeln!(f, "{}", scatter_log::hash::hex(&seed)))
+        .with_context(|| format!("write the key file {}", path.display()))?;
+    Ok(ed25519_dalek::SigningKey::from_bytes(&seed))
 }
 
 fn decode_hex(s: &str) -> Option<[u8; 32]> {
@@ -312,5 +385,35 @@ impl WikiArgs {
             special: self.special_alias.clone(),
             contributions: self.contributions_alias.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 01 §4.3; 0006 A75: a key is made only where one is asked for, and never over another.
+    #[test]
+    fn a_key_file_is_read_or_made_never_both() {
+        let dir = std::env::temp_dir().join(format!("tskey-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.key");
+        let missing = signing_key(&path).unwrap_err();
+        assert!(format!("{missing:#}").contains("no key file at"));
+        assert!(!path.exists());
+        let made = new_signing_key(&path).unwrap();
+        assert_eq!(signing_key(&path).unwrap().to_bytes(), made.to_bytes());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let held = std::fs::metadata(&path).unwrap().permissions();
+            assert_eq!(held.mode() & 0o777, 0o600);
+        }
+        new_signing_key(&path).unwrap_err();
+        assert_eq!(signing_key(&path).unwrap().to_bytes(), made.to_bytes());
+        std::fs::write(&path, "not a key\n").unwrap();
+        assert!(format!("{:#}", signing_key(&path).unwrap_err()).contains("64 hex digits"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

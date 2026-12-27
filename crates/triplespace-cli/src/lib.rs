@@ -39,6 +39,7 @@ pub mod role;
 pub mod sealed;
 pub mod settings;
 pub mod setup;
+pub mod signer;
 pub mod source;
 pub mod sparql_sync;
 pub mod status;

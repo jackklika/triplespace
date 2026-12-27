@@ -1,10 +1,11 @@
 //! `triplespace status`, `triplespace migrate` and `triplespace rebuild`: the partitions,
-//! their heads and every projection's lag, with the migrations the database has not
-//! applied; the migrations applied; and a replay of the projections from offset 0 in
-//! dependency order (0013 §7, A28).
+//! their heads, how far each is signed (01 §4.2) and every projection's lag, with the
+//! migrations the database has not applied; the migrations applied; and a replay of the
+//! projections from offset 0 in dependency order (0013 §7, A28).
 
 use anyhow::{Context, Result};
 use clap::Args;
+use scatter_log::header::CONFIG_PARTITION;
 use scatter_log_postgres::PgLog;
 
 use crate::common::{connect, farm_of, store};
@@ -113,6 +114,15 @@ pub async fn migrate(args: Database) -> Result<()> {
     if !made.is_empty() {
         println!("created surrogate counters for {}", made.join(", "));
     }
+    if scatter_log_postgres::registry::describe(&client, CONFIG_PARTITION)
+        .await?
+        .is_some()
+    {
+        let standing = crate::signer::Standing::of(&client).await?;
+        if standing != crate::signer::Standing::Here {
+            println!("note: {standing}");
+        }
+    }
     if crate::logins::pending(&client).await? {
         println!(
             "note: credentials are still keyed by tenant accounts, or the instance has no logins \
@@ -132,8 +142,9 @@ pub async fn migrate(args: Database) -> Result<()> {
     Ok(())
 }
 
-/// Prints every partition with its head and each projection's lag, and the migrations the
-/// database has not applied.
+/// Prints every partition with its head, how many of its records a checkpoint or a segment
+/// manifest covers (01 §4.2), and each projection's lag, and the migrations the database has
+/// not applied.
 pub async fn status(args: Target) -> Result<()> {
     let client = connect(&args.database).await?;
     let pending = triplespace_db::migrator()
@@ -155,8 +166,8 @@ pub async fn status(args: Target) -> Result<()> {
     let parts = partitions(&client).await?;
     let log_store = PgLog::new(client);
     println!(
-        "{:<18} {:<14} {:<24} {:>10}  lags",
-        "partition", "tenant", "graph", "head"
+        "{:<18} {:<14} {:<24} {:>10} {:>10}  lags",
+        "partition", "tenant", "graph", "head", "signed"
     );
     for p in &parts {
         let lags = pipeline.lags(&store, &log_store, p.id).await?;
@@ -166,11 +177,12 @@ pub async fn status(args: Target) -> Result<()> {
             .map(|l| format!("{} -{}", l.projection, l.behind()))
             .collect();
         println!(
-            "{:#018x} {:<14} {:<24} {:>10}  {}",
+            "{:#018x} {:<14} {:<24} {:>10} {:>10}  {}",
             p.id,
             p.tenant.as_deref().unwrap_or("(instance)"),
             p.name,
             p.size,
+            scatter_log_postgres::signer::covered(log_store.client(), p.id).await?,
             if behind.is_empty() {
                 "current".to_string()
             } else {
@@ -178,6 +190,10 @@ pub async fn status(args: Target) -> Result<()> {
             }
         );
     }
+    println!(
+        "signing: {}",
+        crate::signer::Standing::of(log_store.client()).await?
+    );
     Ok(())
 }
 

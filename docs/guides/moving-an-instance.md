@@ -123,9 +123,11 @@ should be able to write. Readers can be served a maintenance page by your proxy 
 triplespace checkpoint --database "$OLD" --key-file /path/to/triplespace.key
 ```
 
-This signs the current head of every partition that has grown since its last checkpoint. The
-restore checks each checkpoint against the records it loads, and the new installation will go on
-from these signed heads.
+A running server signs the log's heads by itself, about a minute after they are written. This
+signs what was written just before you stopped it. The restore checks each checkpoint against the
+records it loads, and the new installation will go on from these signed heads. If the command
+reports a partition it could not sign, stop here: that partition's log no longer holds what was
+signed before.
 
 ## 5. Write the backup
 
@@ -241,9 +243,23 @@ and point the server's `TRIPLESPACE_DATABASE_URL`, `TRIPLESPACE_ACCOUNTS_DATABAS
 triplespace status --database "$NEW"
 ```
 
-Every partition's head should match the old installation's, and every projection be current.
+Every partition's head should match the old installation's, and every projection be current. The
+last line says that nothing is signed here: the log is signed in one database only, and that is
+still the old one. With the old server stopped for good, move signing to the new one:
+
+```sh
+triplespace checkpoint --database "$NEW" --key-file /path/to/triplespace.key --take-over
+```
+
 Then start the server as you did on the old installation, with the same configuration, and
-with `TRIPLESPACE_KEY_FILE` naming the instance key you copied.
+with `TRIPLESPACE_KEY_FILE` naming the instance key you copied. It refuses to start with any other
+key.
+
+Do not start the old server again: its database still counts itself as the one to sign in, and
+the two would sign two histories of one log. If you restored the backup only to try it, leave out
+`--take-over`, and the copy signs nothing. A copy made of the Postgres server's own files or disk,
+rather than with this guide, cannot be told from the original: run a server on one with
+`--workers 0`, which signs nothing (nor does it run jobs).
 
 Log in as an ordinary account and as the owner, open a page and an entity, and make a test edit.
 Restart any `triplespace follow` you ran.

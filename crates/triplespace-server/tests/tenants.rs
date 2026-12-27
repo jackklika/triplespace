@@ -318,7 +318,7 @@ async fn two_tenants_on_one_instance() {
     let mut wrong_key = tenant_create(&database, &key_file, "beta", BETA);
     let other = dir.join("other.key");
     let _ = std::fs::remove_file(&other);
-    triplespace_cli::common::signing_key(&other).unwrap();
+    triplespace_cli::common::new_signing_key(&other).unwrap();
     wrong_key.key_file = other;
     let err = tenant::run(tenant::TenantCommand::Create(wrong_key))
         .await

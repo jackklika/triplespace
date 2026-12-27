@@ -347,6 +347,20 @@ async fn a_backup_restores_into_an_empty_database() {
             "{sql}"
         );
     }
+    // The log is still signed in the first database, and not in this one (0006 A75).
+    let standing = async |database: &str| {
+        let client = triplespace_cli::common::connect(database).await.unwrap();
+        triplespace_cli::signer::Standing::of(&client)
+            .await
+            .unwrap()
+    };
+    assert_eq!(
+        (standing(&original).await, standing(&restored).await),
+        (
+            triplespace_cli::signer::Standing::Here,
+            triplespace_cli::signer::Standing::Elsewhere
+        )
+    );
     // Every tenant's visibility epoch has moved past any the old instance used (0103 A4),
     // a tenant the backup holds no row for included: this instance never bumped its own.
     let before = rows(
@@ -364,6 +378,21 @@ async fn a_backup_restores_into_an_empty_database() {
     assert_eq!(after[0][0].as_deref(), Some(TENANT));
     let epoch: i64 = after[0][1].as_deref().unwrap().parse().unwrap();
     assert!(epoch > 1_000_000_000_000_000, "{epoch}");
+
+    // The instance has moved here: it is signed here from now on.
+    let mut signing = log_bundle::Checkpoint {
+        database: restored.clone(),
+        key_file: dir.join("triplespace.key"),
+        tenant: None,
+        take_over: false,
+    };
+    log_bundle::checkpoint(&signing).await.unwrap_err();
+    signing.take_over = true;
+    assert!(log_bundle::checkpoint(&signing).await.unwrap().checkpoints > 0);
+    assert_eq!(
+        standing(&restored).await,
+        triplespace_cli::signer::Standing::Here
+    );
 
     // A fresh backup of the restored instance verifies (SCA-357): the log, its checkpoints
     // and its manifests came back whole.

@@ -2,11 +2,11 @@
 //! every partition's head, `triplespace export` writes a bundle, and `triplespace verify`
 //! checks one.
 //!
-//! - **`checkpoint`** signs the current head of every `logged` partition that has grown
-//!   since its latest checkpoint, and the manifest of every full segment of a `hashed`
-//!   partition that has none, with the instance key, each partition under the advisory
-//!   lock the signing worker is to take (01 §4.2). Until the worker signs on a cadence
-//!   (0006 A55), an operator runs it by hand or by cron, and before an export (0006 A28).
+//! - **`checkpoint`** signs, at once and as the server's signing worker does
+//!   ([`crate::signer`]; 01 §4.2), the current head of every `logged` partition that has
+//!   grown since its latest checkpoint, and the manifest of every full segment of a
+//!   `hashed` partition that has none: for the last records written before an export, when
+//!   no server runs to sign them (0006 A28, A74).
 //! - **`export --scope backup`** writes every partition, or one tenant's, verbatim from one
 //!   `REPEATABLE READ` snapshot, with their checkpoints and manifests and the `key:`
 //!   records of the instance's chain, or of the tenant's own: the operator's own copy
@@ -37,16 +37,17 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 use scatter_actors::{GrantRegistry, Principal, evaluate};
 use scatter_integrity::bundle::{Bundle, BundlePartition, export_scoped};
-use scatter_integrity::checkpoints::{CheckpointStore, checkpoint as sign_head, segment_manifest};
-use scatter_integrity::keys::KeyChain;
 use scatter_integrity::verify::Level;
-use scatter_log::store::LogStore;
+use scatter_log::header::CONFIG_PARTITION;
 use scatter_log_postgres::checkpoints::PgCheckpoints;
 use scatter_log_postgres::log::PgLog;
+pub use scatter_log_postgres::signer::Signed;
 use tokio_postgres::IsolationLevel;
 use triplespace_rdf::bundle::{Reader, host_of, key_records, origin_of, partition_rows};
 
-use crate::common::{connect, farm_of, now, signing_key};
+use crate::common::{connect, farm_of, now};
+use crate::signer::{Signer, take_over};
+use crate::tenant::{current_key, project};
 
 /// `triplespace checkpoint`'s arguments.
 #[derive(Debug, clap::Args)]
@@ -60,88 +61,51 @@ pub struct Checkpoint {
     /// Sign only this tenant's partitions; every partition by default.
     #[arg(long)]
     pub tenant: Option<String>,
-}
-
-/// What a checkpoint run signed.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct Signed {
-    /// Checkpoints signed.
-    pub checkpoints: usize,
-    /// Segment manifests signed.
-    pub manifests: usize,
+    /// First make this the database the log is signed in, where the instance has moved
+    /// here from another: only once nothing runs on the other, since two databases that
+    /// both sign would sign two histories of one log.
+    #[arg(long)]
+    pub take_over: bool,
 }
 
 /// Signs every partition's new head and every unsigned full segment.
 ///
 /// # Errors
 ///
-/// A missing key file, a key that is not the instance's current key, or a database failure.
+/// A missing key file, a key that is not the instance's current key, a database that is not
+/// the one the log is signed in ([`crate::signer::Standing`]), a database failure, or, once
+/// the others are signed, a partition whose log does not extend its latest checkpoint.
 pub async fn checkpoint(args: &Checkpoint) -> Result<Signed> {
-    if !args.key_file.exists() {
-        bail!("no key file at {}", args.key_file.display());
-    }
-    let key = signing_key(&args.key_file)?;
     let mut client = connect(&args.database).await?;
     let farm = farm_of(&client).await?;
-    let keys = key_records(&client, None)
+    let key = current_key(&client, &args.key_file).await?;
+    if args.take_over && take_over(&mut client, &key, &farm).await? {
+        project(
+            &args.database,
+            &farm,
+            connect(&args.database).await?,
+            &[CONFIG_PARTITION],
+        )
         .await
-        .map_err(anyhow::Error::msg)?;
-    let chain = KeyChain::from_records(&keys).context("the instance key chain")?;
-    let current = chain
-        .current()
-        .and_then(scatter_integrity::keys::ChainKey::public_key);
-    if current != Some(key.verifying_key().to_bytes()) {
-        bail!(
-            "{} is not the instance's current key",
-            args.key_file.display()
-        );
+        .context("the log is signed here now; projecting the record that says so failed (`triplespace rebuild` does it again)")?;
     }
-    let farm_host = host_of(&farm.base);
-    let mut signed = Signed::default();
-    for row in partition_rows(&client, args.tenant.as_deref())
+    let partitions: Vec<u64> = partition_rows(&client, args.tenant.as_deref())
         .await
         .map_err(anyhow::Error::msg)?
-    {
-        let tx = client.transaction().await?;
-        // The signing worker's lock (01 §4.2), so that two signers never race.
-        tx.execute(
-            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-            &[&format!("checkpoint:{}", row.partition)],
-        )
+        .iter()
+        .map(|row| row.partition)
+        .collect();
+    let (signed, problems) = Signer::new(key, &farm)
+        .sign_all(&mut client, &partitions)
         .await?;
-        let store = PgLog::new(&tx);
-        let mut checkpoints = PgCheckpoints::new(&tx);
-        let head = store.head(row.partition).await?;
-        if head.size == 0 {
-            continue;
-        }
-        let origin = origin_of(&tx, &row, &farm_host)
-            .await
-            .map_err(anyhow::Error::msg)?;
-        if row.integrity == "hashed" {
-            let have: std::collections::BTreeSet<u64> = checkpoints
-                .manifests(row.partition)
-                .await?
-                .into_iter()
-                .map(|(n, _)| n)
-                .collect();
-            let full = head.size / head.segments.len();
-            for n in (0..full).filter(|n| !have.contains(n)) {
-                let manifest = segment_manifest(&store, row.partition, n, &origin, &key).await?;
-                checkpoints
-                    .put_manifest(row.partition, n, &manifest)
-                    .await?;
-                signed.manifests += 1;
-            }
-        } else {
-            let latest = checkpoints.latest(row.partition).await?;
-            if latest.is_none_or(|c| c.checkpoint.size < head.size) {
-                let cp = sign_head(&store, row.partition, &origin, &key).await?;
-                checkpoints.put(row.partition, &cp).await?;
-                signed.checkpoints += 1;
-            }
-        }
-        tx.commit().await?;
+    if !problems.is_empty() {
+        let problems: Vec<String> = problems.into_iter().map(|(_, why)| why).collect();
+        bail!(
+            "signed {} checkpoints and {} segment manifests, and could not sign {}",
+            signed.checkpoints,
+            signed.manifests,
+            problems.join("; ")
+        );
     }
     Ok(signed)
 }

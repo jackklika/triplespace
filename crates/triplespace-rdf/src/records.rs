@@ -203,10 +203,9 @@ pub async fn build<C: Partitions + GenericClient>(
         };
         offsets.sort_unstable();
         offsets.dedup();
-        let checkpoint = checkpoints::list(client, row.partition)
+        let checkpoint = checkpoints::latest(client, row.partition)
             .await
-            .map_err(db)?
-            .pop();
+            .map_err(db)?;
         let size = checkpoint.as_ref().map_or(0, |c| c.checkpoint.size);
         let (covered, pending): (Vec<u64>, Vec<u64>) = offsets.into_iter().partition(|&o| o < size);
         // The recorded origin (01 §4.2; 0006 A29), which the checkpoint, if any, carries.

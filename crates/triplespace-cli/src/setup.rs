@@ -383,9 +383,8 @@ pub fn instance_command(a: &InstanceAnswers, key_file: &Path) -> String {
     if let Some(b) = &a.farm_base {
         flags.extend(["--farm-base".into(), b.clone()]);
     }
-    if key_file != Path::new(DEFAULT_KEY_FILE) {
-        flags.extend(["--key-file".into(), key_file.display().to_string()]);
-    }
+    // Always, since without it the command takes what TRIPLESPACE_KEY_FILE says where it runs.
+    flags.extend(["--key-file".into(), key_file.display().to_string()]);
     for pr in &a.providers {
         flags.extend(["--provider".into(), pr.clone()]);
     }
@@ -403,9 +402,7 @@ pub fn tenant_command(
 ) -> String {
     let mut flags = Vec::new();
     tenant_flags(t, &mut flags);
-    if key_file != Path::new(DEFAULT_KEY_FILE) {
-        flags.extend(["--key-file".into(), key_file.display().to_string()]);
-    }
+    flags.extend(["--key-file".into(), key_file.display().to_string()]);
     flags.extend(["--auth-base".into(), auth_base.to_string()]);
     if let Some(o) = operator {
         flags.extend(["--operator".into(), o.to_string()]);
@@ -484,7 +481,7 @@ pub struct InstanceSetup {
     #[arg(long, env = "TRIPLESPACE_DATABASE_URL")]
     pub database: Option<String>,
     /// Where the instance signing key will live, offered as the answer.
-    #[arg(long, default_value = DEFAULT_KEY_FILE)]
+    #[arg(long, env = "TRIPLESPACE_KEY_FILE", default_value = DEFAULT_KEY_FILE)]
     pub key_file: PathBuf,
 }
 
@@ -1077,7 +1074,7 @@ mod tests {
         let cmd = instance_command(&a, Path::new(DEFAULT_KEY_FILE));
         assert_eq!(
             cmd,
-            "triplespace instance create \\\n    --farm-slug myfarm \\\n    --provider wikidata \\\n    \
+            "triplespace instance create \\\n    --farm-slug myfarm \\\n    --key-file triplespace.key \\\n    --provider wikidata \\\n    \
              --provider internetdomains \\\n    --tenant example \\\n    --base https://example.wiki \\\n    \
              --owner-name Owner"
         );
