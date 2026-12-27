@@ -1753,6 +1753,147 @@ async fn a_mixed_unit_leaves_what_one_item_at_a_time_leaves() {
     }
 }
 
+/// 0013 §3 (A125): compaction keeps an entity whole from the moment a tenant's `retain`
+/// commits: before the record is composed, under a keyed entity's surrogate, and where the
+/// `retain` commits while the compaction waits for the partition.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn an_entity_is_kept_whole_from_the_commit_of_its_retain() {
+    if skipped() {
+        return;
+    }
+    let (client, backend) = fresh().await;
+    let client = seed_with(client, History::Latest).await;
+    let store = PgIngest::new(backend.clone());
+    let p = pipeline();
+    let registry = Registry::default_registry();
+    let log_store = PgLog::new(client);
+    p.catch_up(&store, &log_store, CONFIG_PARTITION, 10)
+        .await
+        .unwrap();
+    let client = log_store.into_inner();
+    let sync = async |pass: u64, ids: &[&str]| {
+        let items = (0u64..)
+            .zip(ids)
+            .map(|(n, id)| {
+                let kind = if id.starts_with("domain:") {
+                    "domain"
+                } else {
+                    "item"
+                };
+                let label = format!("{id}, pass {pass}");
+                SyncItem::State {
+                    entity: Box::new(entity(json!({"type": kind, "id": id,
+                        "labels": {"en": {"language": "en", "value": label}}}))),
+                    upstream: Upstream::revision(pass * 10 + n, None),
+                    upstream_id: (kind == "domain").then(|| "Q20".into()),
+                    upstream_aliases: Vec::new(),
+                }
+            })
+            .collect::<Vec<_>>();
+        run_sync(
+            &store,
+            &p,
+            JobHeader::mirror("internetdomains", &format!("pass {pass}"), Mode::Upsert),
+            Attestation::by("instance:scatter"),
+            items,
+            100,
+            registry,
+            NOW + pass,
+            1,
+        )
+        .await
+        .unwrap();
+    };
+    let retain = async |store: &PgIngest, id: &str| {
+        let request = Request::new(TENANT, Attestation::by("librarybase:7"), NOW + 100);
+        let op: Operation =
+            serde_json::from_value(json!({"op": "retain", "id": id, "policy": "retain"})).unwrap();
+        let mut cx = store.begin().await.unwrap();
+        write_operation(store, &p, &mut cx, &request, &op, registry)
+            .await
+            .unwrap();
+        store.commit(cx).await.unwrap();
+    };
+    let compact = async || {
+        let (_, size) = scatter_ingest::compact::mirror_of(&store, "internetdomains")
+            .await
+            .unwrap()
+            .expect("the mirror exists");
+        scatter_ingest::compact::compact(&store, MIRROR, 0, size, 10_000, |_, _| {})
+            .await
+            .unwrap()
+    };
+    let kept = "SELECT key || '|' || count(*)::text FROM log.record
+                 WHERE partition = 12306 AND payload_type = 'scatter:v0/changeset' GROUP BY key";
+    let all = ["XDQ1", "domain:a.example", "XDQ2"];
+    sync(1, &all).await;
+    sync(2, &all).await;
+
+    // The server composes a record once it has committed (03 §6.2). Here nothing does, as
+    // when a composition fails or has not run yet.
+    let uncomposed = PgIngest::new(backend);
+    uncomposed.compose_after_commit(Pipeline::new());
+    retain(&uncomposed, "XDQ1").await;
+    retain(&uncomposed, "domain:a.example").await;
+    assert_eq!(
+        count(
+            &client,
+            "SELECT count(*) FROM view.entity WHERE retention = 'retain'"
+        )
+        .await,
+        0,
+        "neither is composed"
+    );
+    assert_eq!(compact().await, 1);
+    assert_eq!(
+        rows(&client, kept).await,
+        ["XDQ1|2", "XDQ2|1", "domain#1|2"]
+    );
+    // Composed, they are kept as before.
+    p.compose(&store, LOCAL, scatter_projection::Budget::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        rows(
+            &client,
+            "SELECT id FROM view.entity WHERE retention = 'retain'"
+        )
+        .await,
+        ["XDQ1", "domain:a.example"]
+    );
+    client
+        .batch_execute("DELETE FROM view.graph_state")
+        .await
+        .unwrap();
+    assert_eq!(compact().await, 0, "the entity's row says so by itself");
+
+    // A `retain` that commits while the compaction waits for the partition is seen.
+    sync(3, &["XDQ2"]).await;
+    let holder = store.begin().await.unwrap();
+    log::lock_partition(&holder, MIRROR).await.unwrap();
+    let waiting = async {
+        while count(
+            &client,
+            "SELECT count(*) FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        )
+        .await
+            == 0
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        retain(&store, "XDQ2").await;
+        store.rollback(holder).await.unwrap();
+    };
+    let ((), removed) = tokio::join!(waiting, compact());
+    assert_eq!(removed, 0);
+    assert_eq!(
+        rows(&client, kept).await,
+        ["XDQ1|2", "XDQ2|2", "domain#1|2"]
+    );
+}
+
 /// A sync over a mirror that compaction has thinned (0013 A96) takes its units in blocks
 /// and single items (A76, A92) and leaves what it leaves one item to a unit (`batch` 1):
 /// the same records, counts and rows in every `view` table. A block reads the record at

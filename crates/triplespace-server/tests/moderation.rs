@@ -1309,9 +1309,9 @@ async fn protect_delete_undelete_and_hide() {
     // An erased part still verifies as erased (0006 §7, §9.4; 01 §8.3): the libel
     // revision's comment is erased in the log, as an erasure leaves it, with its leaf;
     // the export proves the record as before, counts the part erased rather than
-    // withheld, and the record route shows it `erased`. (Nothing in the product writes
-    // an `erase` record for page content yet, so the part is erased in the store
-    // directly, which is what an erasure does to the record.)
+    // withheld, and the record route shows it `erased`. The part is erased in the store
+    // directly, which is what an erasure does to the record; `moderation/erasure.rs` tests
+    // the erasures themselves.
     {
         let (mut db, conn) = database
             .parse::<Config>()

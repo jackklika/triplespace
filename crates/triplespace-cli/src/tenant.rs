@@ -555,7 +555,7 @@ pub async fn transaction<T>(
     client.batch_execute("BEGIN").await?;
     match work.await {
         Ok(v) => {
-            client.batch_execute("COMMIT").await?;
+            scatter_log_postgres::client::commit(client).await?;
             Ok(v)
         }
         Err(e) => {

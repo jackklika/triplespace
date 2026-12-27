@@ -403,6 +403,52 @@ async fn step_one_catches_up() {
     assert!(lags.iter().all(|l| l.behind() == 0), "{lags:?}");
 }
 
+/// A unit of work whose caller passed over a statement's failure is not reported as
+/// committed, on a connection of its own or a request's; the pool hands out no connection
+/// left inside it.
+#[tokio::test]
+async fn a_unit_of_work_with_a_failed_statement_is_not_reported_committed() {
+    use scatter_log_postgres::PgClient as _;
+    use triplespace_db::lease;
+    if skipped() {
+        return;
+    }
+    let (_, client, backend) = fresh().await;
+    client
+        .batch_execute("CREATE TABLE ops.written (n int)")
+        .await
+        .unwrap();
+    let insert = "INSERT INTO ops.written VALUES (1)";
+    let cx = backend.begin().await.unwrap();
+    cx.batch_execute(insert).await.unwrap();
+    assert!(cx.batch_execute("SELECT 1 / 0").await.is_err());
+    let refused = backend.commit(cx).await.unwrap_err();
+    assert!(refused.to_string().contains("25P02"), "{refused}");
+    let leased = lease::scoped(async {
+        let conn = lease::get(backend.pool()).await.unwrap();
+        assert!(conn.begin().await.unwrap());
+        conn.batch_execute(insert).await.unwrap();
+        assert!(conn.batch_execute("SELECT 1 / 0").await.is_err());
+        let refused = conn.finish(true).await;
+        // The connection is free for the request's next unit of work.
+        assert!(conn.begin().await.unwrap());
+        conn.batch_execute(insert).await.unwrap();
+        conn.finish(true).await.unwrap();
+        refused
+    })
+    .await;
+    assert_eq!(
+        leased.unwrap_err().code(),
+        Some(&tokio_postgres::error::SqlState::IN_FAILED_SQL_TRANSACTION)
+    );
+    let written: i64 = client
+        .query_one("SELECT count(*) FROM ops.written", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(written, 1, "only the unit of work that committed");
+}
+
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn inline_in_the_appending_transaction_then_rebuild() {

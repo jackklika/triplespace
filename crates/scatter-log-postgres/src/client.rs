@@ -79,6 +79,25 @@ pub trait PgClient: Sync {
     }
 }
 
+/// Commits the transaction open on `client`, or fails; either way it is over.
+///
+/// Postgres answers the `COMMIT` of a transaction a statement failed in by rolling it back,
+/// which is no error to it and which the driver does not report: a caller that passed over
+/// the failed statement would take what it wrote for saved. The statement sent ahead of the
+/// `COMMIT`, in the same message, fails in such a transaction (`25P02`), and the error is
+/// returned.
+///
+/// # Errors
+///
+/// A statement of the transaction had failed, or the database's.
+pub async fn commit<C: PgClient>(client: &C) -> Result<(), Error> {
+    let ended = client.batch_execute("SELECT 1; COMMIT").await;
+    if ended.is_err() {
+        let _ = client.batch_execute("ROLLBACK").await;
+    }
+    ended
+}
+
 impl PgClient for tokio_postgres::Client {
     fn raw(&self) -> &tokio_postgres::Client {
         self

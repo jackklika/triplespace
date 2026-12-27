@@ -113,16 +113,18 @@ impl Conn {
         Ok(true)
     }
 
-    /// Ends the transaction [`Self::begin`] opened: `COMMIT` if `commit`, else `ROLLBACK`.
+    /// Ends the transaction [`Self::begin`] opened: committed if `commit`, else rolled back.
     ///
     /// # Errors
     ///
-    /// The database's. Postgres ends a transaction whose `COMMIT` fails, so the unit of
-    /// work is over either way.
+    /// The database's, or a commit asked for after a statement of the transaction had failed
+    /// ([`scatter_log_postgres::client::commit`]). The unit of work is over either way.
     pub async fn finish(&self, commit: bool) -> Result<(), tokio_postgres::Error> {
-        let ended = self
-            .batch_execute(if commit { "COMMIT" } else { "ROLLBACK" })
-            .await;
+        let ended = if commit {
+            scatter_log_postgres::client::commit(self).await
+        } else {
+            self.batch_execute("ROLLBACK").await
+        };
         self.end_unit();
         ended
     }

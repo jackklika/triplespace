@@ -560,6 +560,143 @@ async fn sequences_and_floors() {
     );
 }
 
+/// 0035 §4: raising a sequence never lowers it, whoever is drawing from it meanwhile, so no
+/// number is handed out twice: neither by a floor it is already past, as when an adoption is
+/// run again, nor by one a little ahead of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_floor_set_while_ids_are_drawn_repeats_none() {
+    const EACH: i64 = 1_000;
+    if skipped() {
+        return;
+    }
+    let client = fresh().await;
+    let page = Sequence::Page;
+    sequences::create(&client, "librarybase", &[])
+        .await
+        .unwrap();
+    // Nothing consumed, nothing to raise: the first number is still 1.
+    sequences::floor(&client, "librarybase", &page, 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        sequences::next(&client, "librarybase", &page)
+            .await
+            .unwrap(),
+        1
+    );
+    let mut config = admin_config().unwrap();
+    let name: String = client
+        .query_one("SELECT current_database()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    config.dbname(&name);
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut drawers = Vec::new();
+    for _ in 0..3 {
+        let client = connect(&config).await;
+        drawers.push(tokio::spawn(async move {
+            let mut out: Vec<i64> = Vec::new();
+            for _ in 0..60 {
+                let rows = client
+                    .query(
+                        "SELECT nextval('log.\"librarybase.page_id\"') FROM generate_series(1, $1::bigint)",
+                        &[&EACH],
+                    )
+                    .await
+                    .unwrap();
+                out.extend(rows.iter().map(|r| r.get::<_, i64>(0)));
+            }
+            out
+        }));
+    }
+    let mut floors = Vec::new();
+    for ahead in [0, 3] {
+        let (client, stop) = (connect(&config).await, stop.clone());
+        floors.push(tokio::spawn(async move {
+            let mut n = 0;
+            while !stop.load(Ordering::Relaxed) {
+                let at: i64 = client
+                    .query_one("SELECT last_value FROM log.\"librarybase.page_id\"", &[])
+                    .await
+                    .unwrap()
+                    .get(0);
+                let consumed = u64::try_from(at).unwrap() + ahead;
+                let consumed = if ahead == 0 { 1 } else { consumed };
+                sequences::floor(&client, "librarybase", &Sequence::Page, consumed)
+                    .await
+                    .unwrap();
+                n += 1;
+            }
+            n
+        }));
+    }
+    let mut drawn = Vec::new();
+    for d in drawers {
+        drawn.extend(d.await.unwrap());
+    }
+    stop.store(true, Ordering::Relaxed);
+    for f in floors {
+        assert!(f.await.unwrap() > 10, "the floors were set meanwhile");
+    }
+    let total = drawn.len();
+    drawn.sort_unstable();
+    drawn.dedup();
+    assert_eq!(drawn.len(), total, "every number was handed out once");
+    // A floor far ahead is reached at once.
+    sequences::floor(&client, "librarybase", &page, 9_000_000)
+        .await
+        .unwrap();
+    assert_eq!(
+        sequences::next(&client, "librarybase", &page)
+            .await
+            .unwrap(),
+        9_000_001
+    );
+}
+
+/// Postgres answers the `COMMIT` of a transaction a statement failed in with a rollback and
+/// no error. A caller that passed over the failure is told at the commit, and the
+/// connection is free for the next transaction.
+#[tokio::test]
+async fn a_commit_after_a_failed_statement_is_an_error() {
+    if skipped() {
+        return;
+    }
+    let client = fresh().await;
+    let rows = async || -> i64 {
+        client
+            .query_one("SELECT count(*) FROM written", &[])
+            .await
+            .unwrap()
+            .get(0)
+    };
+    client
+        .batch_execute("CREATE TABLE written (n int)")
+        .await
+        .unwrap();
+    client
+        .batch_execute("BEGIN; INSERT INTO written VALUES (1)")
+        .await
+        .unwrap();
+    assert!(client.batch_execute("SELECT 1 / 0").await.is_err());
+    let refused = scatter_log_postgres::client::commit(&client)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.code(),
+        Some(&tokio_postgres::error::SqlState::IN_FAILED_SQL_TRANSACTION)
+    );
+    assert_eq!(rows().await, 0, "nothing was saved");
+    client
+        .batch_execute("BEGIN; INSERT INTO written VALUES (2)")
+        .await
+        .unwrap();
+    scatter_log_postgres::client::commit(&client).await.unwrap();
+    client.batch_execute("ROLLBACK").await.unwrap();
+    assert_eq!(rows().await, 1, "the commit had ended the transaction");
+}
+
 #[tokio::test]
 async fn compaction_by_key() {
     if skipped() {

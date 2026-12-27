@@ -23,7 +23,7 @@
 //! slot's, or a prepared transaction's: a vacuum under one of those leaves the old row
 //! versions, the row is deleted all the same, and autovacuum reclaims them later.
 //!
-//! implements 0013 §3 (A122)
+//! implements 0013 §3 (A125)
 
 use std::time::Duration;
 

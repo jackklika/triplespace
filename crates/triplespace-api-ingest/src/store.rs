@@ -1113,10 +1113,14 @@ impl IngestStore for PgIngest {
         if !latest || from >= to {
             return Ok(0);
         }
+        // Locked before the retained keys are read (0013 §3, A125): every state observed after
+        // a `retain` commits is then appended either before this, and the policy is seen here,
+        // or once this unit of work is over.
+        log::lock_partition(&*cx, partition).await?;
         let keys = reads::keys_between(cx, partition, from, to).await?;
         let retained = triplespace_projections::queries::entities::retained(cx, &keys)
             .await
-            .map_err(db)?;
+            .map_err(IngestError::Store)?;
         let keys: Vec<String> = keys.into_iter().filter(|k| !retained.contains(k)).collect();
         if keys.is_empty() {
             return Ok(0);

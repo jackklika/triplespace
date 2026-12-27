@@ -299,7 +299,9 @@ impl Backend for PgBackend {
                 .await
                 .map_err(pg)?;
         }
-        cx.conn.batch_execute("COMMIT").await.map_err(pg)?;
+        scatter_log_postgres::client::commit(&cx)
+            .await
+            .map_err(pg)?;
         cx.conn.release();
         Ok(())
     }
