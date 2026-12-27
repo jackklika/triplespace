@@ -694,6 +694,7 @@ async fn write_bundle(
         origin: origin.clone(),
         registry: None,
         head: None,
+        signed: None,
     };
     export_scoped(
         &store,

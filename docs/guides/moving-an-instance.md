@@ -300,4 +300,5 @@ again ([08](../architecture/08-tenants-and-instances.md) §6.7).
 | the backup's sealed … does not open | The shares are of another key set or another backup. |
 | … does not say whether it has its sealed sections | The export did not finish. Write the backup again. |
 | … is not the file the backup wrote, or does not match the records | The bundle is damaged or was copied incompletely. Run `triplespace verify` on it, and copy it again. |
-| a refusal naming a migration | The backup was written by a newer release than the restoring binary. Build that release, or a newer one, on the new installation. |
+| part of the bundle is missing or changed | A file of the bundle was lost or cut short. Copy it again. |
+| a refusal naming a migration, or an unsupported format | The backup was written by a newer release than the restoring binary. Build that release, or a newer one, on the new installation. |
