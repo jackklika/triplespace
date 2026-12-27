@@ -5898,6 +5898,22 @@ async fn an_import_writes_only_what_its_importer_may() {
             "{r}"
         );
     }
+    // 0008 A58: the job records them, so its own page says what the answer said.
+    let id = r["job"]["id"].as_u64().expect("the job's ID");
+    let page = bob.rest("GET", &format!("/jobs/{id}"), None).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(page.body["counts"]["rejected"], 3, "{}", page.body);
+    assert_eq!(
+        page.body["rejects"].as_array().map(Vec::len),
+        Some(3),
+        "{}",
+        page.body
+    );
+    assert_eq!(
+        page.body["rejects"][0]["reason"], "`Project:Vault`: you may not edit or create it",
+        "{}",
+        page.body
+    );
     let v = alice.api(&format!("{latest}Vault")).await;
     assert_eq!(content(&v), "Vault text.", "{v}");
     let v = alice.api(&format!("{latest}Locked")).await;

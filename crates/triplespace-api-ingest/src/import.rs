@@ -494,17 +494,16 @@ async fn writable<C: Partitions + tokio_postgres::GenericClient>(
     Ok((pages, refused))
 }
 
-/// The outcome with the pages left out for their importer among its rejects.
-fn with_refused(mut outcome: ImportOutcome, refused: Vec<(usize, String)>) -> ImportOutcome {
-    for (line, reason) in refused {
-        outcome.counts.rejected += 1;
-        outcome.rejects.push(scatter_ingest::Reject {
+/// The pages left out for their importer as the job's rejected lines (0008 A58).
+fn refused_lines(refused: Vec<(usize, String)>) -> Vec<scatter_ingest::Reject> {
+    refused
+        .into_iter()
+        .map(|(line, reason)| scatter_ingest::Reject {
             line,
             match_key: None,
             reason,
-        });
-    }
-    outcome
+        })
+        .collect()
 }
 
 /// [`census`] as `who` may see it (0008 §9.4, A56): a title that exists only for those a
@@ -649,7 +648,7 @@ pub async fn import_pages_then(
     pipeline: &Pipeline<PgIngest>,
     tenant: &str,
     attestation: Attestation,
-    import: Import,
+    mut import: Import,
     authors: &Authors<'_>,
     pages: impl IntoIterator<Item = Page>,
     now: u64,
@@ -683,7 +682,18 @@ pub async fn import_pages_then(
             }
         })
         .collect();
-    let mut outcome = run_import_then(
+    // What could not be read is the job's to record, with what its importer may not write
+    // (0008 A58).
+    import.left_out.extend(
+        unreadable
+            .into_iter()
+            .map(|(line, reason)| scatter_ingest::Reject {
+                line,
+                match_key: None,
+                reason,
+            }),
+    );
+    let outcome = run_import_then(
         store,
         pipeline,
         &PgImportHost,
@@ -695,14 +705,6 @@ pub async fn import_pages_then(
         after,
     )
     .await?;
-    for (line, reason) in unreadable {
-        outcome.counts.rejected += 1;
-        outcome.rejects.push(scatter_ingest::Reject {
-            line,
-            match_key: None,
-            reason,
-        });
-    }
     Ok((outcome, read))
 }
 
@@ -1009,6 +1011,7 @@ pub async fn run_request<C: Partitions + tokio_postgres::GenericClient>(
             history: !c.current_only,
             summary: request.summary.clone(),
             job_id,
+            left_out: refused_lines(refused),
         },
         &authors,
         pages.iter().cloned(),
@@ -1040,7 +1043,6 @@ pub async fn run_request<C: Partitions + tokio_postgres::GenericClient>(
         },
     ))
     .await?;
-    let outcome = with_refused(outcome, refused);
     Ok(ImportReport {
         census: c,
         outcome,

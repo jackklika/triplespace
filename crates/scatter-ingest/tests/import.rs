@@ -145,6 +145,7 @@ fn import() -> Import {
         history: true,
         summary: None,
         job_id: None,
+        left_out: Vec::new(),
     }
 }
 

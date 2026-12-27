@@ -249,6 +249,7 @@ async fn run_boxed(args: Import) -> Result<()> {
         history: !c.current_only,
         summary: None,
         job_id: None,
+        left_out: Vec::new(),
     };
     // Pass 3, the talk pages, comment by comment (0090 §10), is the job's work too: after
     // its pages and before its finish record, so that the job does not finish with them
