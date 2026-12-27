@@ -4,14 +4,18 @@
 //!
 //! ```text
 //! {dir}/
-//!   bundle.cbor          {"format": 1, "created": µs, "partitions": [{"partition", "name", "origin",
-//!                         "registry"?}], "scope": "backup" | "export" | "transfer"}
+//!   bundle.cbor          {"format": 2, "created": µs, "partitions": [{"partition", "name", "origin",
+//!                         "registry"?, "size", "root", "checkpoints", "manifests"}],
+//!                         "scope": "backup" | "export" | "transfer"}
 //!   keys.seg             the `key:` records of the signing config partition, a CBOR sequence
 //!   withheld.cbor        what the bundle left out on purpose, by partition: [[offset, [part, …] | null], …]
 //!   {partition as 16 hex digits}/
 //!     partition.cbor, 00000000.seg, …      the `segments` layout (payloads.md §10)
-//!     checkpoints/{size}.txt, manifests/{n}.txt
+//!     checkpoints.seg, manifests.seg       every checkpoint and segment manifest
 //! ```
+//!
+//! Format 1 kept each checkpoint and manifest in a file of its own and did not count them
+//! ([`crate::checkpoints`]; 0103 A21). It is still read, and no longer written.
 //!
 //! A bundle is itself a `SegmentStore` root, so it can be opened as a log; `export`
 //! builds one from any `LogStore` by restoring every slot, and `Bundle::verify` runs
@@ -43,8 +47,8 @@ use crate::checkpoints::{CheckpointStore, CheckpointStoreError, FileCheckpoints}
 use crate::keys::{ChainError, KeyChain};
 use crate::verify::{KeyLookup, Level, PartNames, Report, Verify, verify};
 
-/// The bundle format version.
-pub const BUNDLE_FORMAT: u64 = 1;
+/// The bundle format version that is written. Every version up to it is read.
+pub const BUNDLE_FORMAT: u64 = 2;
 
 const MANIFEST_FILE: &str = "bundle.cbor";
 const KEYS_FILE: &str = "keys.seg";
@@ -68,6 +72,11 @@ pub struct BundlePartition {
     /// that lost a segment file, or the end of one, is otherwise a shorter partition that
     /// reads whole. `None` in a bundle written before bundles stated it.
     pub head: Option<(u64, Hash)>,
+    /// How many checkpoints and how many segment manifests the bundle holds of it, which
+    /// the export writes and [`Bundle::open`] holds the files to as it does `head`: with
+    /// a file lost or cut short, a partition is otherwise one that was signed less
+    /// (0103 A22). `None` in a bundle of format 1.
+    pub signed: Option<(u64, u64)>,
 }
 
 /// A partition's registry row, as a backup carries it: what a restore needs to register
@@ -126,6 +135,8 @@ impl PartitionRegistry {
 /// What `bundle.cbor` says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BundleManifest {
+    /// The format it was written in: [`BUNDLE_FORMAT`], or one before it.
+    pub format: u64,
     /// When the bundle was written, microseconds since the epoch.
     pub created: u64,
     /// The partitions in it.
@@ -157,7 +168,7 @@ pub type WithheldList = BTreeMap<u64, Option<Vec<usize>>>;
 impl BundleManifest {
     fn to_value(&self) -> Value {
         let mut entries = vec![
-            (Value::text("format"), Value::Int(i128::from(BUNDLE_FORMAT))),
+            (Value::text("format"), Value::Int(i128::from(self.format))),
             (Value::text("created"), Value::Int(i128::from(self.created))),
             (Value::text("scope"), Value::text(&self.scope)),
             (
@@ -181,6 +192,15 @@ impl BundleManifest {
                                 entries.push((Value::text("size"), Value::Int(i128::from(*size))));
                                 entries.push((Value::text("root"), Value::Bytes(root.to_vec())));
                             }
+                            if let Some((checkpoints, manifests)) = p.signed {
+                                entries.extend([
+                                    (
+                                        Value::text("checkpoints"),
+                                        Value::Int(i128::from(checkpoints)),
+                                    ),
+                                    (Value::text("manifests"), Value::Int(i128::from(manifests))),
+                                ]);
+                            }
                             Value::map(entries)
                         })
                         .collect(),
@@ -195,9 +215,11 @@ impl BundleManifest {
 
     fn from_value(v: &Value) -> Result<Self, BundleError> {
         let bad = |what: &'static str| BundleError::Manifest(what);
-        if v.get("format").and_then(Value::as_u64) != Some(BUNDLE_FORMAT) {
-            return Err(bad("unsupported format"));
-        }
+        let format = v
+            .get("format")
+            .and_then(Value::as_u64)
+            .filter(|f| (1..=BUNDLE_FORMAT).contains(f))
+            .ok_or(bad("unsupported format"))?;
         let created = v
             .get("created")
             .and_then(Value::as_u64)
@@ -235,6 +257,13 @@ impl BundleManifest {
                         )),
                         _ => return Err(bad("size and root")),
                     },
+                    signed: if format == 1 {
+                        None
+                    } else {
+                        let count =
+                            |key: &'static str| p.get(key).and_then(Value::as_u64).ok_or(bad(key));
+                        Some((count("checkpoints")?, count("manifests")?))
+                    },
                 })
             })
             .collect::<Result<_, BundleError>>()?;
@@ -249,6 +278,7 @@ impl BundleManifest {
             Some(_) => return Err(bad("sealed")),
         };
         Ok(Self {
+            format,
             created,
             partitions,
             scope,
@@ -310,6 +340,21 @@ pub enum BundleError {
         stated: u64,
         /// The size the files give; the stated one where only the root differs.
         found: u64,
+    },
+    /// A partition's checkpoints or segment manifests are fewer, or more, than
+    /// `bundle.cbor` says the bundle was written with (0103 A22).
+    #[error(
+        "bundle: partition {partition:#018x} has {} checkpoints and {} segment manifests where \
+         the bundle was written with {} and {}: part of the bundle is missing or changed",
+        found.0, found.1, stated.0, stated.1
+    )]
+    Signed {
+        /// The partition.
+        partition: u64,
+        /// The checkpoints and manifests `bundle.cbor` states.
+        stated: (u64, u64),
+        /// Those the files hold.
+        found: (u64, u64),
     },
     /// What was read from the log does not fold to the root the log keeps: a header, a leaf
     /// or a tree node is damaged there (01 §8.2; 0103 A19). The bundle is not finished.
@@ -427,12 +472,10 @@ pub async fn export_scoped<S: LogStore, C: CheckpointStore>(
                 }
             }
         }
-        for cp in checkpoints.list(p.partition).await? {
-            cps.put(p.partition, &cp).await?;
-        }
-        for (n, m) in checkpoints.manifests(p.partition).await? {
-            cps.put_manifest(p.partition, n, &m).await?;
-        }
+        let signed = checkpoints.list(p.partition).await?;
+        let manifests = checkpoints.manifests(p.partition).await?;
+        cps.write_all(p.partition, &signed, &manifests)?;
+        w.signed = Some((signed.len() as u64, manifests.len() as u64));
         let wrote = out.head(p.partition).await?;
         // The files fold the headers read; the log's root comes from the tree it kept as
         // each was appended. The bundle's own checks compare it with itself, so this is
@@ -459,6 +502,7 @@ pub async fn export_scoped<S: LogStore, C: CheckpointStore>(
         )?;
     }
     let manifest = BundleManifest {
+        format: BUNDLE_FORMAT,
         created,
         partitions: written,
         scope: scope.to_string(),
@@ -583,6 +627,17 @@ impl Bundle {
             }
         }
         let checkpoints = FileCheckpoints::new(&dir);
+        for p in &manifest.partitions {
+            let Some(stated) = p.signed else { continue };
+            let found = checkpoints.count(p.partition)?;
+            if found != stated {
+                return Err(BundleError::Signed {
+                    partition: p.partition,
+                    stated,
+                    found,
+                });
+            }
+        }
         let withheld = match fs::read(dir.join(WITHHELD_FILE)) {
             Ok(bytes) => withheld_from_value(
                 &cbor::decode(&bytes).map_err(|_| BundleError::Manifest("withheld list"))?,
@@ -805,6 +860,7 @@ mod tests {
                     origin: config_origin.clone(),
                     registry: None,
                     head: None,
+                    signed: None,
                 },
                 BundlePartition {
                     partition: 7,
@@ -819,6 +875,7 @@ mod tests {
                         hash: "sha-256".into(),
                     }),
                     head: None,
+                    signed: None,
                 },
             ];
             export(&store, &cps, &partitions, &key_records, 123, &dest)
@@ -827,14 +884,8 @@ mod tests {
             assert!(dest.join("bundle.cbor").exists());
             assert!(dest.join("keys.seg").exists());
             assert!(dest.join("0000000000000007/00000002.seg").exists());
-            assert!(
-                dest.join("0000000000000007/checkpoints/00000000000000000005.txt")
-                    .exists()
-            );
-            assert!(
-                dest.join("0000000000000007/manifests/00000000.txt")
-                    .exists()
-            );
+            assert!(dest.join("0000000000000007/checkpoints.seg").exists());
+            assert!(dest.join("0000000000000007/manifests.seg").exists());
             assert!(matches!(
                 export(&store, &cps, &partitions, &key_records, 123, &dest).await,
                 Err(BundleError::NotEmpty(_))
@@ -842,12 +893,15 @@ mod tests {
 
             let bundle = Bundle::open(&dest).unwrap();
             assert_eq!(bundle.manifest().created, 123);
-            // The bundle states each partition's head, whatever the caller gave (0103 A13).
+            assert_eq!(bundle.manifest().format, 2);
+            // The bundle states each partition's head and how often it was signed, whatever
+            // the caller gave (0103 A13, A22).
             let stated: Vec<BundlePartition> = {
                 let mut out = partitions.clone();
                 for p in &mut out {
                     let h = store.head(p.partition).await.unwrap();
                     p.head = Some((h.size, h.root));
+                    p.signed = Some((1, u64::from(p.partition == 7)));
                 }
                 out
             };
@@ -902,6 +956,72 @@ mod tests {
                     "{lost}"
                 );
             }
+
+            // 0103 A22: nor does one that lost its checkpoints or its manifests, which is
+            // otherwise a log that was never signed.
+            for (lost, left) in [("checkpoints.seg", (0, 1)), ("manifests.seg", (1, 0))] {
+                let _ = fs::remove_dir_all(&cut);
+                copy_dir(&dest, &cut);
+                fs::remove_file(cut.join("0000000000000007").join(lost)).unwrap();
+                match Bundle::open(&cut) {
+                    Err(BundleError::Signed {
+                        partition: 7,
+                        stated: (1, 1),
+                        found,
+                    }) => assert_eq!(found, left),
+                    other => panic!("{lost}: {other:?}"),
+                }
+            }
+
+            // 0103 A21: a bundle of format 1, with a file for each and no counts, reads and
+            // verifies as it did; one of a format to come is refused.
+            let _ = fs::remove_dir_all(&cut);
+            copy_dir(&dest, &cut);
+            for (partition, kind, name) in [
+                (
+                    "0000000000000000",
+                    "checkpoints",
+                    "00000000000000000001.txt",
+                ),
+                (
+                    "0000000000000007",
+                    "checkpoints",
+                    "00000000000000000005.txt",
+                ),
+                ("0000000000000007", "manifests", "00000000.txt"),
+            ] {
+                let dir = cut.join(partition);
+                let held = fs::read(dir.join(kind).with_extension("seg")).unwrap();
+                let Value::Array(pair) = cbor::decode(&held).unwrap() else {
+                    panic!("one pair");
+                };
+                fs::remove_file(dir.join(kind).with_extension("seg")).unwrap();
+                fs::create_dir_all(dir.join(kind)).unwrap();
+                fs::write(dir.join(kind).join(name), pair[1].as_text().unwrap()).unwrap();
+            }
+            let mut old = bundle.manifest().clone();
+            old.format = 1;
+            for p in &mut old.partitions {
+                p.signed = None;
+            }
+            let write = |m: &BundleManifest| {
+                let bytes = cbor::encode(&m.to_value()).unwrap();
+                fs::write(cut.join("bundle.cbor"), bytes).unwrap();
+            };
+            write(&old);
+            mark_sealed(&cut, false).unwrap();
+            let opened = Bundle::open(&cut).unwrap();
+            assert_eq!(opened.manifest().format, 1, "what it is, it stays");
+            assert_eq!(
+                opened.verify(Level::Bodies, None, None).await,
+                bundle.verify(Level::Bodies, None, None).await
+            );
+            old.format = 3;
+            write(&old);
+            assert!(matches!(
+                Bundle::open(&cut),
+                Err(BundleError::Manifest("unsupported format"))
+            ));
             let _ = fs::remove_dir_all(&cut);
 
             // An export-scope bundle (0103 §1; 0006 A30): what it withholds is listed and

@@ -239,6 +239,7 @@ pub async fn export(args: &Export) -> Result<Vec<BundlePartition>> {
             name: row.name,
             registry,
             head: None,
+            signed: None,
         });
     }
     if partitions.is_empty() {

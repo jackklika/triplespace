@@ -9,19 +9,26 @@
 //!
 //! ```text
 //! {root}/{partition as 16 hex digits}/
-//!   checkpoints/{size as 20 digits}.txt
-//!   manifests/{segment as 8 digits}.txt
+//!   checkpoints.seg   a CBOR sequence (RFC 8742) of [tree size, signed note], by size
+//!   manifests.seg     a CBOR sequence of [segment, signed note], by segment
 //! ```
+//!
+//! A partition written without pause is signed 525,600 times a year, so its checkpoints are
+//! one file and not one each (0103 A21). Releases before that wrote each to a file of its
+//! own, `checkpoints/{size as 20 digits}.txt` and `manifests/{segment as 8 digits}.txt`,
+//! which are still read.
 //!
 //! [`checkpoint`] and [`segment_manifest`] read a partition's head or a sealed segment
 //! from a `LogStore` and sign it with the instance key.
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, File};
 use std::future::Future;
+use std::io::{BufWriter, Write as _};
 use std::path::{Path, PathBuf};
 
 use ed25519_dalek::SigningKey;
+use scatter_log::cbor::{self, Value};
 use scatter_log::hash::Hash;
 use scatter_log::store::{LogStore, StoreError};
 use scatter_log::tree::root_of;
@@ -186,44 +193,52 @@ pub struct FileCheckpoints {
     root: PathBuf,
 }
 
-const CHECKPOINTS_DIR: &str = "checkpoints";
-const MANIFESTS_DIR: &str = "manifests";
+/// Where a partition keeps one kind of signed note.
+struct Kept {
+    /// The file that holds them all.
+    file: &'static str,
+    /// The directory that held one file for each before (0103 A21).
+    before: &'static str,
+}
 
-impl FileCheckpoints {
-    /// A store under `root`, the same root as the `SegmentStore`.
-    #[must_use]
-    pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
-    }
+const CHECKPOINTS: Kept = Kept {
+    file: "checkpoints.seg",
+    before: "checkpoints",
+};
+const MANIFESTS: Kept = Kept {
+    file: "manifests.seg",
+    before: "manifests",
+};
 
-    fn partition_dir(&self, partition: u64) -> PathBuf {
-        self.root.join(format!("{partition:016x}"))
-    }
-
-    /// Writes `checkpoint` at `path` unless one is there ([`keep_first`]).
-    fn write(
-        path: &Path,
-        checkpoint: &SignedCheckpoint,
-        what: impl FnOnce() -> String,
-    ) -> Result<(), CheckpointStoreError> {
-        let held = if path.exists() {
-            Some(SignedCheckpoint::parse(&fs::read(path)?)?)
-        } else {
-            None
+impl Kept {
+    /// The notes `bytes` holds, each under its tree size or segment.
+    fn decode(&self, bytes: &[u8]) -> Result<Vec<(u64, SignedCheckpoint)>, CheckpointStoreError> {
+        let bad = |at: usize, why: &str| {
+            CheckpointStoreError::Storage(format!("{}: at byte {at}: {why}", self.file))
         };
-        if !keep_first(held.as_ref(), checkpoint, what)? {
-            return Ok(());
+        let mut out: Vec<(u64, SignedCheckpoint)> = Vec::new();
+        let mut pos = 0;
+        while pos < bytes.len() {
+            let (item, len) =
+                cbor::decode_prefix(&bytes[pos..]).map_err(|e| bad(pos, &e.to_string()))?;
+            let Value::Array(pair) = &item else {
+                return Err(bad(pos, "not a pair"));
+            };
+            let [n, Value::Text(note)] = pair.as_slice() else {
+                return Err(bad(pos, "not a number and a signed note"));
+            };
+            let n = n.as_u64().ok_or_else(|| bad(pos, "not a number"))?;
+            if out.last().is_some_and(|(before, _)| *before >= n) {
+                return Err(bad(pos, "out of order"));
+            }
+            out.push((n, SignedCheckpoint::parse(note.as_bytes())?));
+            pos += len;
         }
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("tmp");
-        fs::write(&tmp, checkpoint.to_text())?;
-        fs::rename(&tmp, path)?;
-        Ok(())
+        Ok(out)
     }
 
-    fn read_dir(dir: &Path) -> Result<Vec<(u64, SignedCheckpoint)>, CheckpointStoreError> {
+    /// The notes of a directory that holds one file for each.
+    fn read_before(dir: &Path) -> Result<Vec<(u64, SignedCheckpoint)>, CheckpointStoreError> {
         let mut out = Vec::new();
         if !dir.exists() {
             return Ok(out);
@@ -247,28 +262,128 @@ impl FileCheckpoints {
     }
 }
 
+impl FileCheckpoints {
+    /// A store under `root`, the same root as the `SegmentStore`.
+    #[must_use]
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    fn partition_dir(&self, partition: u64) -> PathBuf {
+        self.root.join(format!("{partition:016x}"))
+    }
+
+    fn read(
+        &self,
+        partition: u64,
+        kept: &Kept,
+    ) -> Result<Vec<(u64, SignedCheckpoint)>, CheckpointStoreError> {
+        let dir = self.partition_dir(partition);
+        match fs::read(dir.join(kept.file)) {
+            Ok(bytes) => kept.decode(&bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Kept::read_before(&dir.join(kept.before))
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Writes `notes`, in ascending order, as the whole of a partition's file; no file where
+    /// there are none.
+    fn write<'a>(
+        &self,
+        partition: u64,
+        kept: &Kept,
+        notes: impl IntoIterator<Item = (u64, &'a SignedCheckpoint)>,
+    ) -> Result<(), CheckpointStoreError> {
+        let mut notes = notes.into_iter().peekable();
+        if notes.peek().is_none() {
+            return Ok(());
+        }
+        let dir = self.partition_dir(partition);
+        fs::create_dir_all(&dir)?;
+        let tmp = dir.join(kept.file).with_extension("tmp");
+        let mut out = BufWriter::new(File::create(&tmp)?);
+        for (n, note) in notes {
+            let pair = Value::Array(vec![
+                Value::Int(i128::from(n)),
+                Value::text(&note.to_text()),
+            ]);
+            out.write_all(&cbor::encode(&pair).expect("a number and a text encode"))?;
+        }
+        out.into_inner()
+            .map_err(std::io::IntoInnerError::into_error)?
+            .sync_all()?;
+        fs::rename(&tmp, dir.join(kept.file))?;
+        Ok(())
+    }
+
+    /// Writes all the checkpoints and manifests of a partition that has none yet, each list
+    /// in ascending order: an export's way, where [`CheckpointStore::put`] writes the whole
+    /// file again for each.
+    ///
+    /// # Errors
+    ///
+    /// The file system's.
+    pub fn write_all(
+        &mut self,
+        partition: u64,
+        checkpoints: &[SignedCheckpoint],
+        manifests: &[(u64, SignedCheckpoint)],
+    ) -> Result<(), CheckpointStoreError> {
+        let by_size = checkpoints.iter().map(|c| (c.checkpoint.size, c));
+        self.write(partition, &CHECKPOINTS, by_size)?;
+        let by_segment = manifests.iter().map(|(n, m)| (*n, m));
+        self.write(partition, &MANIFESTS, by_segment)
+    }
+
+    /// How many checkpoints and how many manifests a partition has.
+    ///
+    /// # Errors
+    ///
+    /// The file system's, or a file that is not a sequence of signed notes.
+    pub fn count(&self, partition: u64) -> Result<(u64, u64), CheckpointStoreError> {
+        Ok((
+            self.read(partition, &CHECKPOINTS)?.len() as u64,
+            self.read(partition, &MANIFESTS)?.len() as u64,
+        ))
+    }
+
+    /// Adds `note` under `n` unless one is there ([`keep_first`]).
+    fn keep(
+        &self,
+        partition: u64,
+        kept: &Kept,
+        n: u64,
+        note: &SignedCheckpoint,
+        what: impl FnOnce() -> String,
+    ) -> Result<(), CheckpointStoreError> {
+        let mut held = self.read(partition, kept)?;
+        match held.binary_search_by_key(&n, |(m, _)| *m) {
+            Ok(i) => keep_first(Some(&held[i].1), note, what).map(|_| ()),
+            Err(i) => {
+                held.insert(i, (n, note.clone()));
+                self.write(partition, kept, held.iter().map(|(m, c)| (*m, c)))
+            }
+        }
+    }
+}
+
 impl CheckpointStore for FileCheckpoints {
     async fn put(
         &mut self,
         partition: u64,
         checkpoint: &SignedCheckpoint,
     ) -> Result<(), CheckpointStoreError> {
-        let path = self
-            .partition_dir(partition)
-            .join(CHECKPOINTS_DIR)
-            .join(format!("{:020}.txt", checkpoint.checkpoint.size));
-        Self::write(&path, checkpoint, || {
-            format!("checkpoint of size {}", checkpoint.checkpoint.size)
+        let size = checkpoint.checkpoint.size;
+        self.keep(partition, &CHECKPOINTS, size, checkpoint, || {
+            format!("checkpoint of size {size}")
         })
     }
 
     async fn list(&self, partition: u64) -> Result<Vec<SignedCheckpoint>, CheckpointStoreError> {
-        Ok(
-            Self::read_dir(&self.partition_dir(partition).join(CHECKPOINTS_DIR))?
-                .into_iter()
-                .map(|(_, c)| c)
-                .collect(),
-        )
+        let held = self.read(partition, &CHECKPOINTS)?;
+        Ok(held.into_iter().map(|(_, c)| c).collect())
     }
 
     async fn put_manifest(
@@ -277,18 +392,16 @@ impl CheckpointStore for FileCheckpoints {
         n: u64,
         manifest: &SignedCheckpoint,
     ) -> Result<(), CheckpointStoreError> {
-        let path = self
-            .partition_dir(partition)
-            .join(MANIFESTS_DIR)
-            .join(format!("{n:08}.txt"));
-        Self::write(&path, manifest, || format!("manifest of segment {n}"))
+        self.keep(partition, &MANIFESTS, n, manifest, || {
+            format!("manifest of segment {n}")
+        })
     }
 
     async fn manifests(
         &self,
         partition: u64,
     ) -> Result<Vec<(u64, SignedCheckpoint)>, CheckpointStoreError> {
-        Self::read_dir(&self.partition_dir(partition).join(MANIFESTS_DIR))
+        self.read(partition, &MANIFESTS)
     }
 }
 
@@ -491,28 +604,83 @@ mod tests {
                 .await
                 .unwrap();
             cps.put_manifest(0x42, 1, &m1).await.unwrap();
-            assert!(
-                root.join("0000000000000042/checkpoints/00000000000000000004.txt")
-                    .exists()
-            );
-            assert!(
-                root.join("0000000000000042/manifests/00000001.txt")
-                    .exists()
-            );
+            let dir = root.join("0000000000000042");
+            assert!(dir.join("checkpoints.seg").exists() && dir.join("manifests.seg").exists());
             let again = FileCheckpoints::new(&root);
             assert_eq!(again.list(0x42).await.unwrap(), vec![cp.clone()]);
             assert_eq!(again.latest(0x42).await.unwrap(), Some(cp));
             assert_eq!(again.manifests(0x42).await.unwrap(), vec![(1, m1)]);
             assert!(again.list(0x43).await.unwrap().is_empty());
-            fs::write(
-                root.join("0000000000000042/checkpoints/00000000000000000005.txt"),
-                "junk",
-            )
-            .unwrap();
+
+            // What is not an ascending sequence of numbered notes is refused.
+            let whole = fs::read(dir.join("checkpoints.seg")).unwrap();
+            let junk = cbor::encode(&Value::Array(vec![Value::Int(9), Value::text("junk")]));
+            for (bytes, why) in [
+                (whole[..whole.len() - 1].to_vec(), "at byte 0"),
+                ([&whole[..], &whole[..]].concat(), "out of order"),
+                ([&whole[..], &[0x01]].concat(), "not a pair"),
+                ([&whole[..], &junk.unwrap()].concat(), "checkpoint"),
+            ] {
+                fs::write(dir.join("checkpoints.seg"), bytes).unwrap();
+                let refused = again.list(0x42).await.unwrap_err().to_string();
+                assert!(refused.contains(why), "{refused}");
+            }
+            fs::remove_dir_all(&root).unwrap();
+        });
+    }
+
+    /// 0103 A21: the files of a release that kept each checkpoint and manifest in its own
+    /// are read, and are taken up into the one file when another is kept.
+    #[test]
+    fn a_file_for_each_is_still_read() {
+        pollster::block_on(async {
+            let root =
+                std::env::temp_dir().join(format!("scatter-integrity-old-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            let key = SigningKey::from_bytes(&[7; 32]);
+            let signed = |size: u64, root: u8| {
+                Checkpoint {
+                    origin: "h/log/local".into(),
+                    size,
+                    root: [root; 32],
+                }
+                .sign(&key)
+                .unwrap()
+            };
+            let dir = root.join("0000000000000042");
+            for kept in ["checkpoints", "manifests"] {
+                fs::create_dir_all(dir.join(kept)).unwrap();
+            }
+            let old: Vec<_> = [2, 10, 9].map(|n| signed(n, 1)).into();
+            for cp in &old {
+                let name = format!("checkpoints/{:020}.txt", cp.checkpoint.size);
+                fs::write(dir.join(name), cp.to_text()).unwrap();
+            }
+            fs::write(dir.join("manifests/00000003.txt"), old[0].to_text()).unwrap();
+
+            let mut cps = FileCheckpoints::new(&root);
+            let sizes = async |cps: &FileCheckpoints| -> Vec<u64> {
+                let held = cps.list(0x42).await.unwrap();
+                held.iter().map(|c| c.checkpoint.size).collect()
+            };
+            assert_eq!(sizes(&cps).await, [2, 9, 10]);
+            assert_eq!(
+                cps.manifests(0x42).await.unwrap(),
+                vec![(3, old[0].clone())]
+            );
+            assert_eq!(cps.count(0x42).unwrap(), (3, 1));
             assert!(matches!(
-                again.list(0x42).await,
-                Err(CheckpointStoreError::Checkpoint(_))
+                cps.put(0x42, &signed(9, 2)).await,
+                Err(CheckpointStoreError::Conflict(_))
             ));
+            cps.put(0x42, &signed(5, 1)).await.unwrap();
+            assert_eq!(sizes(&cps).await, [2, 5, 9, 10]);
+            fs::remove_dir_all(dir.join("checkpoints")).unwrap();
+            assert_eq!(
+                sizes(&cps).await,
+                [2, 5, 9, 10],
+                "the one file has them all"
+            );
             fs::remove_dir_all(&root).unwrap();
         });
     }

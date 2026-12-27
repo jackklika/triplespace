@@ -560,17 +560,28 @@ The origin is `{tenant host}/log/{name}` for a tenant partition and
 `hashed` partition is a checkpoint under `{origin}/segment/{n}` whose size is `2^k` and
 whose root is the segment's own tree head; since a compacted offset keeps its leaf (§10;
 0006 A14) a manifest is unchanged by compaction. Beside a `segments` partition they live
-in `checkpoints/{size, 20 digits}.txt` and `manifests/{n, 8 digits}.txt`; the Postgres
-backend keeps them in its own tables (0013 §2).
+in two files, each a CBOR sequence (RFC 8742) in ascending order: `checkpoints.seg`, of
+`[size, note]`, and `manifests.seg`, of `[n, note]`, where `note` is the signed note's text
+as above. A partition with none has no file. The Postgres backend keeps them in its own
+tables (0013 §2).
 
 An **export bundle** (0006 §9) is a directory that is itself a `segments` root:
 
 ```
 {dir}/
-  bundle.cbor      {"format": 1, "created": µs, "partitions": [{"partition": …, "name": "local", "origin": "…"}]}
+  bundle.cbor      {"format": 2, "created": µs, "scope": "backup", "partitions": [{"partition": …,
+                    "name": "local", "origin": "…", "size": …, "root": …, "checkpoints": …, "manifests": …}]}
   keys.seg         the `key:` records of the signing config partition, as a CBOR sequence of records
-  {partition}/     the partition's segments, checkpoints and manifests
+  {partition}/     the partition's segments, checkpoints.seg and manifests.seg
 ```
+
+`size` and `root` are the partition's tree head as the bundle holds it, and `checkpoints` and
+`manifests` how many of each: a bundle whose files hold anything else is not opened (0103 A13,
+A22).
+
+**Format 1** (before 0103 A21) kept each checkpoint and manifest in a file of its own,
+`checkpoints/{size, 20 digits}.txt` and `manifests/{n, 8 digits}.txt` with the note as its
+bytes, and stated neither number. It is read, and no longer written.
 
 `keys.seg` is the key chain, in offset order: the first record is the trust anchor, and each
 other one a rotation whose attestation is signed by the key before it in the chain, which may

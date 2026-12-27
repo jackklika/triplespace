@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-11-07
-- **Updated:** 2026-12-27 (A20)
+- **Updated:** 2026-12-27 (A22)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0039](0039-files-and-media.md), [0081](0081-recovery-keys-and-continuations.md)
 
@@ -244,3 +244,21 @@ Replaced text: none.
 - **Summary:** 01 §8.1 gave as the reason no bundle carries actors' `scatter:v0/key` records apart from the `actors` partition that no record is client-signed yet. Entity writes can be (0024 A31; 01 §2.4), so an export, which leaves that partition out, can hold a signature that cannot be checked from the export alone, and the chapter now says so. A backup holds the partition whole. That an export is to carry its signers' keys is unchanged, and still not built. Chapter text: 01 §8.1.
 
 Replaced text: 01 §8.1 ("since no record is client-signed yet").
+
+### A21. A bundle holds a partition's checkpoints in one file
+
+- **Date:** 2026-12-27
+- **Source:** Direct: James, design discussion of 2026-12-27
+- **Change:** extends §1
+- **Summary:** A bundle keeps each partition's checkpoints in one file, `checkpoints.seg`, and its segment manifests in another, `manifests.seg`, where it had a file for each, and `bundle.cbor` says format 2. Since the server signs by itself (0006 A74), a partition written without pause gains 525,600 checkpoints a year. For one such year, a bundle of 525,612 files took 2.1 GB on a disk with 4 KiB blocks for 162 MB of content; it is now 13 files and 166 MB. Two other ways were set aside. Leaving older checkpoints out would save about 100 MB a year and lose the signed history from a restored backup, against 0006 A55, which keeps every one. Signing less often would leave new records unsigned for longer to suit a file layout. The format number is raised although the change could have passed as an addition: a release that knows only format 1 would have opened the bundle, found no checkpoints, and reported nothing wrong. Bundles of format 1 are still read, so every backup made before stays good. Chapter text: 01 §8.1.
+
+Replaced text: none.
+
+### A22. A bundle says how often each partition was signed
+
+- **Date:** 2026-12-27
+- **Source:** Direct: Claude, while building A21, 2026-12-27; unconfirmed
+- **Change:** extends §1, §4
+- **Summary:** `bundle.cbor` states how many checkpoints and how many segment manifests each partition has, beside the size and root of A13, and opening a bundle holds the files to them, for `verify` and a restore alike. One lost file now loses a partition's whole signed history, and what is left verifies as a log that was never signed; nothing noticed a lost checkpoint before either, but then one file lost one. A number and not a digest, since each note is signed and the notes are in order, so only an absence can go unseen. Format 2 requires the numbers, and format 1 has none. Chapter text: 01 §8.1, §8.2.
+
+Replaced text: none.
