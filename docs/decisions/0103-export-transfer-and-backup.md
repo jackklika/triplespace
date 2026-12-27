@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-11-07
-- **Updated:** 2026-12-27 (A19)
+- **Updated:** 2026-12-27 (A20)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0039](0039-files-and-media.md), [0081](0081-recovery-keys-and-continuations.md)
 
@@ -235,3 +235,12 @@ Replaced text: 01 §8.2.
 - **Summary:** (1) An export of any scope compares, for each partition, the size and root its records fold to with those the log's own tree gives, and fails where they differ, before `bundle.cbor` is written. A header damaged in the database went into a backup whose own checks passed, because they compare the bundle with itself and no checkpoint covered the record yet: the backup was lost without a word, and a restore would have made the damage the log. It fails rather than warns, so that the operator hears of it while an older backup is still at hand; the cost is that a damaged instance makes no whole backup until the partition is repaired, and `pg_dump` is what copies it meanwhile. (2) A restore freezes again every tenant whose `tenant:` record says `frozen` or `deleted`. The trigger that refuses its writes is attached by the provisioner and is in no backup, so a restored instance took writes for a tenant its log said was frozen, which for one frozen to be moved would fork its log. Chapter text: 01 §8.2.
 
 Replaced text: none.
+
+### A20. An export can hold client signatures it carries no keys for
+
+- **Date:** 2026-12-27
+- **Source:** Direct: James, on the review of chapter 01, 2026-12-27
+- **Change:** corrects A15
+- **Summary:** 01 §8.1 gave as the reason no bundle carries actors' `scatter:v0/key` records apart from the `actors` partition that no record is client-signed yet. Entity writes can be (0024 A31; 01 §2.4), so an export, which leaves that partition out, can hold a signature that cannot be checked from the export alone, and the chapter now says so. A backup holds the partition whole. That an export is to carry its signers' keys is unchanged, and still not built. Chapter text: 01 §8.1.
+
+Replaced text: 01 §8.1 ("since no record is client-signed yet").

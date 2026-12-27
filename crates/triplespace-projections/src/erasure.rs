@@ -42,8 +42,8 @@ pub const PAYLOAD: &str = "scatter:v0/erase";
 /// The reason classes every instance has (01 §5.1); `site` configuration may add more.
 pub const REASONS: [&str; 4] = ["legal", "privacy", "upstream", "operational"];
 
-/// The partitions whose revisions the erase route reaches (0006 A38). Erasing in a mirror
-/// partition, for a takedown or an upstream redaction (01 §5.4), is not supported yet.
+/// The partitions whose revisions the erase route reaches (0006 A38). In a mirror partition
+/// a takedown erases an entity whole, by its key (01 §5.4; 0006 A66), and never a revision.
 #[must_use]
 pub fn reached(partition_name: &str) -> bool {
     matches!(partition_name, "local" | "pages")

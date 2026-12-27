@@ -8,9 +8,12 @@
 //! lists, whose limits must count visible rows (09 §9.3).
 
 use scatter_log_postgres::PgClient;
+use scatter_wikibase_changeset::Retention;
 use tokio_postgres::Error;
 
 use crate::acl_read::{Hidden, held_in};
+use crate::common::{describe, parse_surrogate_key, surrogate_key};
+use crate::revision_state::decode;
 
 /// Whether none of the graphs that hold a record of the entity `$id` is among the graphs
 /// in the array parameter `$graphs`: the filter a restricted graph puts on an entity
@@ -85,28 +88,72 @@ pub async fn sources_of<C: PgClient>(
         .collect())
 }
 
-/// Those of `ids` whose entity is kept whole through compaction: `retention` `retain`
-/// (0013 §3).
+/// Those of a mirror's record keys whose entity some tenant keeps whole through compaction:
+/// `retention` `retain` (0013 §3, A125). A key names its entity by ID, or a keyed entity by
+/// its surrogate (04 §3.4). The policy is read from the entity's row and from the state of
+/// the tenant's local graph: the state is written with the record that sets the policy, the
+/// row only when that record is composed (03 §6.2), which can be later; and a state older
+/// than `view.graph_state` is in the row alone.
 ///
 /// # Errors
 ///
-/// The database's.
+/// The database's, or a stored state that does not decode.
 pub async fn retained<C: PgClient>(
     client: &C,
-    ids: &[String],
-) -> Result<std::collections::BTreeSet<String>, Error> {
-    if ids.is_empty() {
+    keys: &[String],
+) -> Result<std::collections::BTreeSet<String>, String> {
+    // Each entity ID the keys name, and its key.
+    let mut named: std::collections::BTreeMap<String, String> =
+        keys.iter().map(|k| (k.clone(), k.clone())).collect();
+    let (types, numbers): (Vec<&str>, Vec<i64>) =
+        keys.iter().filter_map(|k| parse_surrogate_key(k)).unzip();
+    if !types.is_empty() {
+        for r in client
+            .query(
+                "SELECT m.keyed_type, m.surrogate, m.key
+                   FROM unnest($1::text[], $2::bigint[]) AS k(keyed_type, surrogate)
+                   JOIN view.keyed_surrogate m
+                     ON m.tenant = '' AND m.keyed_type = k.keyed_type AND m.surrogate = k.surrogate
+                  WHERE m.key IS NOT NULL",
+                &[&types, &numbers],
+            )
+            .await
+            .map_err(|e| describe(&e))?
+        {
+            let (t, n, key): (&str, i64, &str) = (r.get(0), r.get(1), r.get(2));
+            named.insert(format!("{t}:{key}"), surrogate_key(t, n));
+        }
+    }
+    if named.is_empty() {
         return Ok(std::collections::BTreeSet::new());
     }
-    Ok(client
+    let ids: Vec<&str> = named.keys().map(String::as_str).collect();
+    // The statement narrows the states to those that hold the word; the state says whether
+    // it is the policy.
+    let rows = client
         .query(
-            "SELECT DISTINCT id FROM view.entity WHERE id = ANY($1) AND retention = 'retain'",
+            "SELECT id, NULL::bytea FROM view.entity WHERE id = ANY($1) AND retention = 'retain'
+             UNION ALL
+             SELECT s.entity_id, g.state FROM view.entity_source s
+               JOIN view.graph_state g
+                 ON g.tenant = s.tenant AND g.entity_id = s.entity_id AND g.graph = s.graph
+              WHERE s.entity_id = ANY($1) AND s.graph = 'local'
+                AND position('\"retain\"'::bytea IN g.state) > 0",
             &[&ids],
         )
-        .await?
-        .iter()
-        .map(|r| r.get(0))
-        .collect())
+        .await
+        .map_err(|e| describe(&e))?;
+    let mut out = std::collections::BTreeSet::new();
+    for r in &rows {
+        let retains = match r.get::<_, Option<&[u8]>>(1) {
+            None => true,
+            Some(state) => decode(state)?.retention == Some(Retention::Retain),
+        };
+        if retains && let Some(key) = named.get(r.get::<_, &str>(0)) {
+            out.insert(key.clone());
+        }
+    }
+    Ok(out)
 }
 
 /// Whether a statement the tenant's statements project onto an entity (06 §7.6) has this

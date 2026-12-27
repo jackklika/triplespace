@@ -224,8 +224,19 @@ pub async fn next_n<C: PgClient>(
     rows.iter().map(|r| from_db(r.get(0))).collect()
 }
 
+/// How far ahead a floor may be and still be reached by drawing values ([`floor`]).
+const DRAWN: u64 = 10_000;
+
 /// Raises the sequence so that its next value is above `consumed`, never lowering it:
-/// an adoption's floor (0035 §4).
+/// an adoption's floor (0035 §4). A sequence already there is left alone.
+///
+/// Others draw from the sequence meanwhile, and no lock holds them off, so a value read
+/// from it is out of date at once: setting it to that value would hand out again what they
+/// drew. A floor within `DRAWN` of the sequence is reached by drawing up to it, which
+/// can only raise it. One further ahead is set, which would lower the sequence only if
+/// more than `DRAWN` values were drawn while this statement ran. Two floors of one
+/// tenant do not meet: an adoption sets them in the unit of work that starts its job, whose
+/// record holds the tenant's `log` partition.
 pub async fn floor<C: PgClient>(
     client: &C,
     tenant: &str,
@@ -236,7 +247,11 @@ pub async fn floor<C: PgClient>(
     client
         .execute(
             &format!(
-                "SELECT setval('{name}', GREATEST($1::bigint, (SELECT last_value FROM {name})), true)"
+                "SELECT CASE WHEN $1::bigint - s.taken > {DRAWN} THEN setval('{name}', $1::bigint)
+                        ELSE (SELECT max(nextval('{name}'))
+                                FROM generate_series(1, $1::bigint - s.taken)) END
+                   FROM (SELECT last_value - (NOT is_called)::int AS taken FROM {name}) s
+                  WHERE s.taken < $1::bigint"
             ),
             &[&to_db(consumed)?],
         )
