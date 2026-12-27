@@ -101,6 +101,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0029 A12](0029-resolver-namespaces.md#a12-resolver-pages-and-get-resolve-as-built) | 2026-11-22 | Resolver pages and `GET /resolve`, as built |
 | [0032 A23](0032-sparql-update-stream.md#a23-an-erased-entity-leaves-the-stream-as-a-hidden-one-does-in-the-erasures-unit-of-work) | 2026-12-24 | An erased entity leaves the stream as a hidden one does, in the erasure's unit of work |
 | [0032 A24](0032-sparql-update-stream.md#a24-an-erasure-reaches-the-stream-of-a-wiki-that-is-no-longer-public) | 2026-12-24 | An erasure reaches the stream of a wiki that is no longer public |
+| [0032 A25](0032-sparql-update-stream.md#a25-a-fill-records-the-shared-entities-the-tenant-hides) | 2026-12-26 | A fill records the shared entities the tenant hides |
 | [0033 A25](0033-backend-stack.md#a25-tls-to-postgres-when-the-url-says-sslmoderequire) | 2026-10-31 | TLS to Postgres when the URL says `sslmode=require` |
 | [0033 A28](0033-backend-stack.md#a28-dependabot-keeps-dependency-versions-current) | 2026-11-09 | Dependabot keeps dependency versions current |
 | [0033 A30](0033-backend-stack.md#a30-dependabot-ignores-a-major-release-that-cannot-be-taken-yet) | 2026-11-10 | Dependabot ignores a major release that cannot be taken yet |
@@ -193,6 +194,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0117 A6](0117-rollback.md#a6-a-rollback-names-no-hidden-user) | 2026-12-19 | A rollback names no hidden user |
 | [0118 A25](0118-enforcement-below-the-handler.md#a25-which-dumps-an-erasure-a-takedown-and-a-confidential-restriction-withdraw) | 2026-12-25 | Which dumps an erasure, a takedown and a confidential restriction withdraw |
 | [0118 A27](0118-enforcement-below-the-handler.md#a27-what-a-dump-says-it-saw-and-which-erasures-reach-a-dump) | 2026-12-25 | What a dump says it saw, and which erasures reach a dump |
+| [0118 A31](0118-enforcement-below-the-handler.md#a31-the-dump-writer-queues-a-withdrawn-dumps-purge-before-it-deletes-the-dump) | 2026-12-26 | The dump writer queues a withdrawn dump's purge before it deletes the dump |
 | [0119 A2](0119-the-shared-cache-in-valkey.md#a2-a-composition-draws-one-version-however-many-records-it-folds) | 2026-12-13 | A composition draws one version, however many records it folds |
 | [0119 A3](0119-the-shared-cache-in-valkey.md#a3-how-the-counters-and-spent-challenges-fall-back-and-how-they-are-keyed) | 2026-12-13 | How the counters and spent challenges fall back, and how they are keyed |
 | [0119 A4](0119-the-shared-cache-in-valkey.md#a4-how-an-external-login-flow-is-kept-in-valkey) | 2026-12-13 | How an external-login flow is kept in Valkey |
@@ -223,6 +225,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0126 A23](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a23-what-an-erasure-composes-again-brings-its-cluster-and-is-composed-after-the-last-source) | 2026-12-25 | What an erasure composes again brings its cluster, and is composed after the last source |
 | [0126 A24](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a24-the-as-built-text-of-the-registry-no-longer-says-the-outputs-file-is-not-written) | 2026-12-25 | The as-built text of the registry no longer says the outputs' file is not written |
 | [0126 A26](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a26-no-output-has-a-gap-left) | 2026-12-26 | No output has a gap left |
+| [0126 A30](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a30-an-export-that-an-erasure-overtook-deletes-its-own-file-and-an-erasure-in-a-partition-no-export-reads-takes-no-file) | 2026-12-26 | An export that an erasure overtook deletes its own file, and an erasure in a partition no export reads takes no file |
 | [0127 A1](0127-one-cache-policy-for-every-response.md#a1-the-policy-and-tag-types-and-the-check-before-any-route-uses-them) | 2026-12-22 | The policy and tag types and the check, before any route uses them |
 | [0127 A2](0127-one-cache-policy-for-every-response.md#a2-the-l1-purge-reads-a-tag-by-its-type) | 2026-12-22 | The L1 purge reads a tag by its type |
 | [0127 A3](0127-one-cache-policy-for-every-response.md#a3-the-one-writer-with-the-private-and-unstorable-answers-on-it) | 2026-12-22 | The one writer, with the private and unstorable answers on it |

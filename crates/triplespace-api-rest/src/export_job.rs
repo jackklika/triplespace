@@ -447,6 +447,14 @@ async fn run(app: &App, job: &Claimed, now: fn() -> u64) -> Result<Outcome, Inge
         return Err(e);
     }
     store.commit(cx).await?;
+    // An erasure that landed while the job ran has moved the epoch the job read: the file
+    // is refused already, and the sweep that follows an erasure passed before it was
+    // written, so it is deleted here (03 §9.9; 0126 A25, A30).
+    if let Ok(after) = triplespace_projections::export_epoch::current(client, tenant).await
+        && after != epoch
+    {
+        let _ = blobs.delete(&key).await;
+    }
     Ok(Outcome::Done)
 }
 

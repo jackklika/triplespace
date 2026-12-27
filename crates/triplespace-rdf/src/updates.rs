@@ -775,7 +775,12 @@ async fn fill_entity(
     };
     let now = render(cx, ctx, &id).await?;
     let (own, shared) = rows_of(cx, tenant, raw).await?;
-    let overlays = !tenant.is_empty() && own && shared;
+    // A shared entity the tenant holds no row of is the shared stream's, unless the
+    // tenant hides it: then the tenant overlays it with nothing, as when a change of it
+    // is applied ([`apply_shown`]; 08 §10.5; 0032 A25).
+    let hidden = now.exists && now.graphs.is_empty();
+    let follows = !tenant.is_empty() && shared && !own && !hidden;
+    let overlays = !tenant.is_empty() && shared && (own || hidden);
     if again {
         cx.execute(
             "DELETE FROM view.rdf_overlay WHERE tenant = $1 AND entity_id = $2",
@@ -783,6 +788,15 @@ async fn fill_entity(
         )
         .await
         .map_err(e)?;
+    }
+    if follows {
+        // Nothing of it is the tenant's to record.
+        if again {
+            for graph in GRAPHS {
+                store_shown(cx, tenant, graph, raw, None, None).await?;
+            }
+        }
+        return Ok(false);
     }
     if overlays {
         cx.execute(
@@ -832,11 +846,12 @@ async fn fill(
     ctx: &Context,
     at: Option<String>,
     start: Option<i64>,
+    shared: bool,
     changed: &[String],
 ) -> Result<usize, String> {
     let tenant = ctx.tenant.as_str();
-    let (at, start) = if let (Some(at), Some(start)) = (at, start) {
-        (at, start)
+    let (at, start, shared) = if let (Some(at), Some(start)) = (at, start) {
+        (at, start, shared)
     } else {
         for table in [
             "view.rdf_delta",
@@ -851,15 +866,19 @@ async fn fill(
             .await
             .map_err(e)?;
         }
-        (String::new(), next_seq(cx).await?)
+        (String::new(), next_seq(cx).await?, false)
     };
     let mut n = 0;
     // What changed behind the fill is recorded again; what changed ahead of it is read
-    // when the fill gets there.
+    // when the fill gets there. In the second pass every entity the tenant holds a row
+    // of is behind it.
     let behind: Vec<String> = cx
         .query(
-            "SELECT DISTINCT x FROM unnest($1::text[]) x WHERE x <= $2 AND $2 <> ''",
-            &[&changed, &at],
+            "SELECT DISTINCT x FROM unnest($1::text[]) x
+              WHERE (x <= $2 AND $2 <> '')
+                 OR ($3 AND EXISTS (SELECT 1 FROM view.entity o
+                                     WHERE o.tenant = $4 AND o.id = x))",
+            &[&changed, &at, &shared, &tenant],
         )
         .await
         .map_err(e)?
@@ -870,35 +889,31 @@ async fn fill(
         n += usize::from(fill_entity(cx, ctx, raw, start, true).await?);
     }
     let batch = FILL_BATCH_NOW.load(std::sync::atomic::Ordering::Relaxed);
-    let ids: Vec<String> = cx
-        .query(
-            "SELECT id FROM view.entity WHERE tenant = $1 AND id > $2 ORDER BY id LIMIT $3",
-            &[&tenant, &at, &batch],
-        )
-        .await
-        .map_err(e)?
-        .iter()
-        .map(|r| r.get(0))
-        .collect();
-    for raw in &ids {
-        n += usize::from(fill_entity(cx, ctx, raw, start, false).await?);
+    let hides = hides_shared(cx, ctx).await?;
+    if shared && hides.is_none() {
+        return finish_fill(cx, tenant, start).await.map(|()| n);
     }
-    let done = i64::try_from(ids.len()).unwrap_or(i64::MAX) < batch;
+    let ids = fill_ids(cx, tenant, &at, batch, hides.as_ref().filter(|_| shared)).await?;
+    for raw in &ids {
+        // In the second pass an entity may have been recorded already, as one that
+        // changed behind the first.
+        n += usize::from(fill_entity(cx, ctx, raw, start, shared).await?);
+    }
+    let last = i64::try_from(ids.len()).unwrap_or(i64::MAX) < batch;
+    // The first pass ends where the second begins, if the tenant hides anything.
+    let (done, at, shared) = match (last, shared) {
+        (true, false) if hides.is_some() => (false, Some(String::new()), true),
+        (true, _) => (true, None, shared),
+        (false, _) => (false, ids.last().cloned(), shared),
+    };
     if done {
-        cx.execute(
-            "UPDATE ops.tenant_epoch
-                SET epoch = epoch + 1, filled = true, rendering_version = $2, horizon = $3,
-                    fill_at = NULL, fill_start = NULL
-              WHERE tenant = $1",
-            &[&tenant, &RENDERING_VERSION, &start],
-        )
-        .await
-        .map_err(e)?;
+        finish_fill(cx, tenant, start).await?;
     } else {
         cx.execute(
-            "UPDATE ops.tenant_epoch SET filled = false, fill_at = $2, fill_start = $3
+            "UPDATE ops.tenant_epoch
+                SET filled = false, fill_at = $2, fill_start = $3, fill_shared = $4
               WHERE tenant = $1",
-            &[&tenant, &ids.last(), &start],
+            &[&tenant, &at, &start, &shared],
         )
         .await
         .map_err(e)?;
@@ -911,6 +926,73 @@ async fn fill(
         .map_err(e)?;
     }
     Ok(n)
+}
+
+/// The hidden IDs, types and graphs of a tenant's index, as parameters.
+type Hides = (Vec<String>, Vec<String>, Vec<String>);
+
+/// What the tenant hides of entities from the stream's reader, for a fill's second pass;
+/// `None` for the shared stream and for a tenant that hides no entity.
+async fn hides_shared(cx: &PgCx, ctx: &Context) -> Result<Option<Hides>, String> {
+    if ctx.tenant.is_empty() {
+        return Ok(None);
+    }
+    let index = acl_read::hidden(cx, &ctx.tenant, &ctx.reader, Timestamp(now_micros())).await?;
+    let (ids, types, graphs) = (index.entity_ids(), index.entity_types(), index.graph_list());
+    Ok(
+        (!ids.is_empty() || !types.is_empty() || !graphs.is_empty())
+            .then_some((ids, types, graphs)),
+    )
+}
+
+/// The next entities of a fill after `at`: the tenant's own in the first pass, and with
+/// `hides` the second pass's (0032 A25), the shared entities the tenant hides and holds
+/// no row of, which the first pass does not meet. Without the second a fill, which
+/// empties the tenant's overlays, would leave their shared deltas in the tenant's stream.
+/// The index names candidates; [`fill_entity`] decides each by its chain.
+async fn fill_ids(
+    cx: &PgCx,
+    tenant: &str,
+    at: &str,
+    batch: i64,
+    hides: Option<&Hides>,
+) -> Result<Vec<String>, String> {
+    let rows = if let Some((ids, types, graphs)) = hides {
+        cx.query(
+            &format!(
+                "SELECT e.id FROM view.entity e
+                  WHERE e.tenant = '' AND e.id > $2 AND NOT e.deleted
+                    AND NOT ({})
+                    AND NOT EXISTS (SELECT 1 FROM view.entity o
+                                     WHERE o.tenant = $1 AND o.id = e.id)
+                  ORDER BY e.id LIMIT $6",
+                triplespace_projections::queries::entities::readable("e", "$3", "$4", "$5")
+            ),
+            &[&tenant, &at, ids, types, graphs, &batch],
+        )
+        .await
+    } else {
+        cx.query(
+            "SELECT id FROM view.entity WHERE tenant = $1 AND id > $2 ORDER BY id LIMIT $3",
+            &[&tenant, &at, &batch],
+        )
+        .await
+    };
+    Ok(rows.map_err(e)?.iter().map(|r| r.get(0)).collect())
+}
+
+/// Ends a fill: the tenant's epoch begins where the fill did.
+async fn finish_fill(cx: &PgCx, tenant: &str, start: i64) -> Result<(), String> {
+    cx.execute(
+        "UPDATE ops.tenant_epoch
+            SET epoch = epoch + 1, filled = true, rendering_version = $2, horizon = $3,
+                fill_at = NULL, fill_start = NULL, fill_shared = false
+          WHERE tenant = $1",
+        &[&tenant, &RENDERING_VERSION, &start],
+    )
+    .await
+    .map_err(e)?;
+    Ok(())
 }
 
 /// Takes entities whose content an erasure has just taken out of a tenant's stream, in
@@ -1026,7 +1108,7 @@ impl<B: Backend<Cx = PgCx>> Consumer<B> for DeltaConsumer {
                 .map_err(e)?;
             let state = cx
                 .query_opt(
-                    "SELECT filled, rendering_version, loading, fill_at, fill_start
+                    "SELECT filled, rendering_version, loading, fill_at, fill_start, fill_shared
                        FROM ops.tenant_epoch
                       WHERE tenant = $1 AND enabled FOR UPDATE",
                     &[&tenant],
@@ -1059,12 +1141,12 @@ impl<B: Backend<Cx = PgCx>> Consumer<B> for DeltaConsumer {
                     .map(|c| c.entity_id)
                     .collect();
                 // A rendering that changed under a stream that was filled starts over.
-                let (at, start) = if filled {
-                    (None, None)
+                let (at, start, shared) = if filled {
+                    (None, None, false)
                 } else {
-                    (state.get(3), state.get(4))
+                    (state.get(3), state.get(4), state.get(5))
                 };
-                return fill(cx, &ctx, at, start, &changed).await;
+                return fill(cx, &ctx, at, start, shared, &changed).await;
             }
             // One transaction's changes together and in the order they were queued, each
             // entity once, so that an edit's deltas are contiguous in `seq`.

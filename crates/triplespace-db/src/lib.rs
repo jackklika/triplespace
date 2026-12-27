@@ -383,6 +383,10 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0085_dump_withdrawn",
         sql: include_str!("../migrations/0085_dump_withdrawn.sql"),
     },
+    Migration {
+        name: "0086_fill_shared",
+        sql: include_str!("../migrations/0086_fill_shared.sql"),
+    },
 ];
 
 /// The crate name migrations are recorded under.

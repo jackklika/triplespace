@@ -2795,6 +2795,45 @@ async fn a_dump_that_did_not_see_an_erasure_is_withdrawn_by_it() {
         )
         .await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
+
+    // 0118 §8 (A31): the next dump deletes the withdrawn one, and queues its purge itself
+    // where the server's pass had not met it, since no pass finds a directory that is gone.
+    let db = direct(&database).await;
+    db.execute(
+        "DELETE FROM ops.dump_withdrawn WHERE tenant = $1",
+        &[&TENANT],
+    )
+    .await
+    .unwrap();
+    db.execute(
+        "DELETE FROM ops.purge WHERE tenant = $1 AND reason = 'withdraw'",
+        &[&TENANT],
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    triplespace_cli::dump::run(triplespace_cli::dump::Dump {
+        database: database.clone(),
+        replica: None,
+        tenant: TENANT.into(),
+        dir: dumps.clone(),
+        keep: Some(7),
+    })
+    .await
+    .unwrap();
+    assert!(!dumps.join(TENANT).join(&name).exists());
+    let queued: i64 = db
+        .query_one(
+            "SELECT count(*) FROM ops.purge WHERE tenant = $1 AND reason = 'withdraw' AND tag = $2",
+            &[&TENANT, &tag],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        queued, 1,
+        "the dump writer queued the withdrawn dump's purge"
+    );
     let _ = std::fs::remove_dir_all(&dumps);
 }
 

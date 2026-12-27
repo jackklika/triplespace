@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-27
-- **Updated:** 2026-12-24 (A24)
+- **Updated:** 2026-12-26 (A25)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0002](0002-source-graphs-and-mass-ingest.md), [0004](0004-identity-clusters-and-equivalence.md), [0006](0006-log-integrity-and-erasure.md), [0018](0018-tenants.md), [0022](0022-federation.md), [0024](0024-subsidiary-accounts.md), [Wikibase contract](../api/wikibase-compat.md)
 
@@ -307,3 +307,11 @@ Replaced text: 02 §6.3, the paragraphs on the consumer and the store.
 - **Source:** Direct: Claude, while building 0126 §2, 2026-12-24; unconfirmed
 - **Change:** extends §5
 - **Summary:** An erasure rewrites an entity's rows of the stream whether or not an anonymous reader may read the wiki now. The stream is not written while a wiki is private, and still holds what it stored while the wiki was public; the erasure's handler skipped a private wiki, so those rows kept the erased triples. A code review of the branch found it. Chapter text: 02 §6.3.
+
+### A25. A fill records the shared entities the tenant hides
+
+- **Date:** 2026-12-26
+- **Source:** Direct: Claude, while fixing what a review of the branch found, 2026-12-26; unconfirmed
+- **Change:** extends §2, §4
+- **Summary:** A fill of a tenant's stream has a second pass, after the tenant's own entities: the shared entities that the tenant hides from an anonymous reader and holds no row of, each recorded with an overlay that shows nothing, as when a change of one is applied. A fill empties the tenant's overlays, and the first pass walks only the tenant's own rows, so after a fill a mirrored entity hidden by its own restriction, its set's, its namespace's or its graph's had no overlay, and the provider's next change to it went out in the tenant's stream. The fill of 0118 A11, which a namespace's or a graph's restriction queues, was the common way to it. `ops.tenant_epoch.fill_shared` says which pass a fill under way is in. The candidates are read from the reader's index of what is hidden, and each is decided by its chain; a tenant that hides no entity has no second pass. A review of the branch found the gap. Chapter text: 03 §4.11; 09 §9.7.
+

@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-18
-- **Updated:** 2026-12-26 (A29)
+- **Updated:** 2026-12-26 (A30)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0013](0013-postgres-storage.md), [0023](0023-moderation.md), [0039](0039-files-and-media.md), [0119](0119-the-shared-cache-in-valkey.md)
 
@@ -291,3 +291,11 @@ Replaced text: 03 §9.9, the last sentence of the first as-built paragraph.
 - **Summary:** James settled Q1 to Q5, and confirmed the fields of `outputs.toml` and its list of outputs as A27 has them (the allocation 0118 A4 left pending) and the check of handlers' names of A28 as the step before §2's dispatch. Q1: `private`'s tables stay declared in `private-tables.toml`, beside `view-tables.toml`, with no reading field. Q2: the tables of `ops` are declared too, each with what it holds and how an erasure and a hiding reach it, so that a new queue that copies a part of a record is refused when it is added and not found later by the battery; the draft had left `ops` to the battery's search, which stays. Q3: an erasure of a file's first version takes the comment of the description page's creation record with it, since one upload wrote the same words into both; nothing changes in what an upload records. Q4: a row of the purge queue is deleted once every consumer has passed it and it is older than a set age, so the hash of an erased file leaves the queue in time and the queue stops growing; the age is not chosen. Q5 has no one answer, and James asked for the thirteen tables to be taken by what they hold. An account's name and raw value leave by vanishing alone (0010 A6): the erase route refuses an actor record, and the live path is to agree with the replay. The records of an act stand whole (a block, a membership, an ACL with its set, a group, a signing key), because erasing one would change on a rebuild who is blocked, grouped or restricted, which is a moderation act of its own; an erasure may take such a record's comment, as it may any record's. A config record is erasable, and its entry falls back to the newest record that survives, live and on a rebuild alike; today's replay deletes the entry. Of a job's records, the event that carries rejected lines is erasable and its rows go with it, since they copy the data the job was fed; its start, finish and counts stand. A hold, a keyed mapping and a keyed surrogate are never erased: a hold must outlive what it holds back, and the mappings name upstream items. Claude proposed the last and James did not object; it is Claude's. Not checked when this was decided: that a comment is erasable as a part of its own for each of these kinds of record. None of Q2 to Q5 is built. Chapter text: 03 §9.9, §9.10.
 
 Replaced text: 03 §9.9, what the as-built text said of `ops` being left to the battery.
+
+### A30. An export that an erasure overtook deletes its own file, and an erasure in a partition no export reads takes no file
+
+- **Date:** 2026-12-26
+- **Source:** Direct: Claude, while fixing what a review of the branch found, 2026-12-26; unconfirmed
+- **Change:** extends §1
+- **Summary:** Two corrections to the export epoch of A25. An export job reads the epoch again once its finish record is committed, and deletes its file if an erasure moved it while the job ran: the file was refused already, but the blob worker's sweep runs when the epoch moves, which was before the file was written, so its bytes stayed until `export.keep_days`. And an erasure in a partition whose registry entry says `export = "private"` (the logins, the accounts) moves no export epoch: no export reads such a partition, and a login's erasure, which is the instance's, took every tenant's kept files for a record none of them held. A review of the branch found both. The first has no test: it needs an erasure to commit while a job runs. Chapter text: 03 §9.9.
+

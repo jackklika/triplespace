@@ -601,7 +601,16 @@ pub async fn rederive(
     }
     // An export job's kept file is rewritten by none of the above: the erasure takes the
     // tenant's kept files with it, here, in its unit of work (03 §9.9; 0126 A20, A25).
-    crate::export_epoch::void(cx, tenant).await?;
+    // A partition no export reads (`export = "private"`: the logins, the accounts) takes
+    // none: a login is the instance's, and erasing one would otherwise take every
+    // tenant's files for a record none of them holds (0126 A30).
+    let exported = scatter_log_postgres::registry::describe(&*cx, partition)
+        .await
+        .map_err(|e| crate::common::describe(&e))?
+        .is_none_or(|p| p.export != "private");
+    if exported {
+        crate::export_epoch::void(cx, tenant).await?;
+    }
     crate::vacuum::queue(cx, Some(partition)).await?;
     Ok(out)
 }

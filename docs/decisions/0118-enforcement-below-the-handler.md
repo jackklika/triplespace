@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-08
-- **Updated:** 2026-12-26 (A30)
+- **Updated:** 2026-12-26 (A31)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0016](0016-permissions-and-access-control.md), [0023](0023-moderation.md), [0104](0104-batches-and-the-job-runner.md)
 
@@ -418,3 +418,11 @@ Replaced text: 09 §9.7, the last sentence of the paragraph on a suppression's d
 - **Source:** Direct: James, design discussion of 2026-12-26
 - **Change:** extends §8
 - **Summary:** The rule A26 gave an erasure holds for a suppression and for a confidential restriction: one whose target no dump holds (a page's revision, a thread's post, a file's version, or a page, thread or file under a restriction) withdraws no dump, and one that reaches a record of `local`, or a target whose content a dump is composed from, withdraws as before. A27 had left the two withdrawing whatever they named, which costs a wiki its kept dumps for a text none of them has. James also confirmed A28 and A29 as built. The narrowing is not built: until it is, a suppression and a confidential restriction still withdraw for any target. Chapter text: 09 §9.7.
+
+### A31. The dump writer queues a withdrawn dump's purge before it deletes the dump
+
+- **Date:** 2026-12-26
+- **Source:** Direct: Claude, while fixing what a review of the branch found, 2026-12-26; unconfirmed
+- **Change:** extends §8
+- **Summary:** The dump writer, which deletes the withdrawn dumps of its tenant when it has written a new one, first queues the tag of each, as the server's pass of A28 does, and records it in `ops.dump_withdrawn` so that it is queued once. The pass reads the dumps on disk, so a dump deleted between two passes was never queued, and a proxy kept its files for their whole life. A review of the branch found it. Chapter text: 09 §9.7.
+

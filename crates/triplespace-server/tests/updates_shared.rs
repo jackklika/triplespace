@@ -546,4 +546,87 @@ async fn shared_deltas_reach_a_tenant_until_it_overlays_the_entity() {
     dump(&database, &dumps).await;
     let (_, want) = dump_lines(&dumps, "wikibase-skolem.nt.gz");
     same(&resolved, &want, "after a change that follows a reload");
+    // 5. 0032 §4 (A25); 09 §9.7: the tenant restricts the namespace of `domain` entities,
+    // which hides a mirrored entity it holds no row of. The restriction queues a fill (0118 A11),
+    // which empties the overlays; its second pass records the hidden entity's, so the
+    // provider's deltas for it stay out of the tenant's stream.
+    let rights = api.get("action=query&meta=tokens&type=userrights").await["query"]["tokens"]
+        ["userrightstoken"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let granted = api
+        .post(
+            "action=userrights",
+            &format!("user=Librarybase&add=sysop&token={}", enc(&rights)),
+        )
+        .await;
+    assert!(granted["error"].is_null(), "{granted}");
+    // A batch of one entity at a time, so that the fill reaches its second pass through
+    // its cursor.
+    updates::set_fill_batch(1);
+    let (status, body) = {
+        let req = Request::builder()
+            .method("PUT")
+            .uri("/w/rest.php/triplespace/v0/acl/namespace/210")
+            .header(header::HOST, HOST)
+            .header(
+                header::COOKIE,
+                format!("triplespace_session={}", api.cookie.clone().unwrap()),
+            )
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::json!({"restrictions": {"read": {"group": "sysop"}},
+                    "reason": "test", "token": csrf})
+                .to_string(),
+            ))
+            .unwrap();
+        let r = api.router.clone().oneshot(req).await.unwrap();
+        let status = r.status();
+        let bytes = r.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8_lossy(&bytes).to_string())
+    };
+    assert_eq!(status, StatusCode::OK, "{body}");
+    app.work_until_idle(100_000).await.unwrap();
+    updates::set_fill_batch(updates::FILL_BATCH);
+    let mut after = spans(&client).await;
+    after.sort();
+    assert_eq!(
+        after,
+        [
+            ("domain:example.org".to_string(), true),
+            ("domain:wikipedia.org".to_string(), true),
+        ],
+        "the fill recorded the hidden entity's overlay"
+    );
+    dump(&database, &dumps).await;
+    let (cursor, mut resolved) = dump_lines(&dumps, "wikibase-skolem.nt.gz");
+    let at = updates::Cursor::parse(&cursor.expect("a stamped dump")).unwrap();
+    assert!(
+        !resolved
+            .iter()
+            .any(|l| l.contains("example.org, after the reload")),
+        "the hidden entity is in no dump"
+    );
+    // The provider changes the hidden entity: nothing of it reaches the tenant's stream.
+    mirror(
+        &database,
+        &dir,
+        "20261007",
+        provider_dump("example.org, still hidden", "an encyclopedia, as before"),
+        false,
+        true,
+    )
+    .await;
+    app.work_until_idle(100_000).await.unwrap();
+    follow(&client, at, &mut resolved).await;
+    assert!(
+        !resolved
+            .iter()
+            .any(|l| l.contains("example.org, still hidden")),
+        "a hidden entity's shared delta is not the tenant's"
+    );
+    dump(&database, &dumps).await;
+    let (_, want) = dump_lines(&dumps, "wikibase-skolem.nt.gz");
+    same(&resolved, &want, "after a change to an entity hidden here");
 }

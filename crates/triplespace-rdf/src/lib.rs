@@ -385,6 +385,13 @@ pub async fn dump(client: &mut Client, req: &Request<'_>) -> Result<Manifest, Du
     let withdrawn = Withdrawn::read(&*client, req.tenant, req.dir)
         .await
         .map_err(db)?;
+    // Its files' purge is queued first: once the directory is gone, the server's pass
+    // over the withdrawn dumps no longer finds it, and a proxy would keep its files for
+    // their whole life (0118 A28, A31).
+    let names: Vec<String> = withdrawn.names().map(str::to_owned).collect();
+    triplespace_projections::purges::withdraw_dumps(&*client, req.tenant, &names)
+        .await
+        .map_err(db)?;
     for old in list(req.dir).map_err(|e| DumpError::Io(req.dir.to_path_buf(), e))? {
         if withdrawn.holds(&old) {
             let path = req.dir.join(&old);

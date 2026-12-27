@@ -497,6 +497,20 @@ async fn instance_logins() {
         .unwrap()
         .get(0);
     assert_eq!(kept, 0, "every record under the login's key is erased");
+    // 0126 §1 (A30): no export holds a login's record, so its erasure takes no tenant's
+    // kept export files: the epoch every tenant's is added to has not moved.
+    let moved: i64 = store
+        .query_one(
+            "SELECT coalesce(sum(epoch), 0)::bigint FROM ops.export_epoch WHERE tenant = ''",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        moved, 0,
+        "a login's erasure moved every tenant's export epoch"
+    );
     let name: Option<String> = store
         .query_one(
             "SELECT name FROM view.actor WHERE tenant = $1 AND actor_key = $2",
