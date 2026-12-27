@@ -358,6 +358,10 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0079_frozen_key_records",
         sql: include_str!("../migrations/0079_frozen_key_records.sql"),
     },
+    Migration {
+        name: "0080_append_only_grants",
+        sql: include_str!("../migrations/0080_append_only_grants.sql"),
+    },
 ];
 
 /// The crate name migrations are recorded under.

@@ -96,6 +96,14 @@ REVOKE ALL ON FUNCTION ops.ip_block_set(text, text, text[], text, text, timestam
 GRANT EXECUTE ON FUNCTION ops.ip_block_set(text, text, text[], text, text, timestamptz, boolean, boolean), ops.ip_block_for(text, text), ops.ip_block_list(text, text), ops.ip_block_lift(text, text, bigint) TO ts_server, ts_accounts;
 GRANT MAINTAIN ON ALL TABLES IN SCHEMA log, view TO ts_server;
 ALTER DEFAULT PRIVILEGES IN SCHEMA log, view GRANT MAINTAIN ON TABLES TO ts_server;
+REVOKE INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA log FROM ts_notify, ts_federation;
+REVOKE USAGE, UPDATE ON ALL SEQUENCES IN SCHEMA log FROM ts_notify, ts_federation;
+REVOKE UPDATE, DELETE ON ALL TABLES IN SCHEMA log FROM ts_server, ts_accounts;
+GRANT UPDATE (next_offset) ON log.partition TO ts_server, ts_accounts;
+GRANT UPDATE (body, erased, erased_by), DELETE ON log.record TO ts_server, ts_accounts;
+ALTER DEFAULT PRIVILEGES IN SCHEMA log REVOKE INSERT, UPDATE, DELETE ON TABLES FROM ts_notify, ts_federation;
+ALTER DEFAULT PRIVILEGES IN SCHEMA log REVOKE USAGE, UPDATE ON SEQUENCES FROM ts_notify, ts_federation;
+ALTER DEFAULT PRIVILEGES IN SCHEMA log REVOKE UPDATE, DELETE ON TABLES FROM ts_server, ts_accounts;
 ";
 
 /// The row-level security of `log.record` that `0034_record_policies` gives, each policy
@@ -190,7 +198,9 @@ pub async fn ensure<C: GenericClient>(client: &C) -> Result<Ensured, tokio_postg
 }
 
 /// Grants a partition's record table to the roles that may see it. An `accounts`
-/// partition is granted to the accounts role alone and revoked from the others. The
+/// partition is granted to the accounts role alone and revoked from the others. A role
+/// that writes the log may add rows to this table, as a bulk append does; what it updates
+/// or deletes, to erase or to compact, it reaches through `log.record` (0013 A126). The
 /// public API's role may vacuum either (`MAINTAIN`), which shows it no row: the erasure
 /// worker connects as it (01 §5.2; 0013 A121).
 pub async fn grant_partition<C: GenericClient>(
@@ -202,7 +212,7 @@ pub async fn grant_partition<C: GenericClient>(
     let sql = if is_accounts {
         format!(
             "REVOKE ALL ON {table} FROM {}, {}, {}, {};
-             GRANT SELECT, INSERT, UPDATE, DELETE ON {table} TO {};
+             GRANT SELECT, INSERT ON {table} TO {};
              GRANT MAINTAIN ON {table} TO {};",
             role::SERVER,
             role::NOTIFY,
@@ -213,8 +223,8 @@ pub async fn grant_partition<C: GenericClient>(
         )
     } else {
         format!(
-            "GRANT SELECT, INSERT, UPDATE, DELETE ON {table} TO {}, {}, {}, {};
-             GRANT SELECT ON {table} TO {};
+            "GRANT SELECT, INSERT ON {table} TO {}, {};
+             GRANT SELECT ON {table} TO {}, {}, {};
              GRANT MAINTAIN ON {table} TO {};",
             role::SERVER,
             role::ACCOUNTS,

@@ -124,7 +124,9 @@ the act cites; `binding` is `true` for a prerogative and `false` for a provision
 so the field is the boolean and not a kind name); the signature is by
 the instance key over `SHA-256(0x06 ‖ content_hash ‖ comment_hash ‖ authority)`, where
 `authority` is the canonical CBOR of that map. A submitted record carrying one is refused
-with `ts-prerogative`.
+with `ts-prerogative`. A tenant's late copy of a rotation (§4) also carries **`since`**, an
+integer: the µs time at which the instance rotated to the key, which the signature does not
+cover (0006 A73).
 
 ## 3. `scatter:v0/changeset`
 
@@ -318,7 +320,11 @@ entry; `null` retires it. Two kinds belong to the log itself:
   over the new record's preimage; a tenant move is such a rotation naming the new
   instance's key, with `final_checkpoint` (the tenant's last checkpoint, as text) in the
   content (0018 §10). Each tenant `config` begins with a copy of the current `key:` record
-  and receives every later one (0018 §2).
+  and receives every later one (0018 §2). One it missed is appended later, with the
+  instance record's content, comment, authority and signature and, in the attestation,
+  `since`: the instance record's `appended_at` (0006 A73). **The chain is therefore read by
+  signatures and not by offsets**: from the first record, the next is the one the key just
+  named has signed, and a `key:` record left over is an error.
 - `graph:` — the registry row of `graphs.toml` with the instance's values filled in: the
   partition ID, the segment exponent *k* of a `hashed` partition, and the hash function
   (`sha-256`; the only value this version defines). `kind_of` carries the TOML `kind`
@@ -566,14 +572,16 @@ An **export bundle** (0006 §9) is a directory that is itself a `segments` root:
   {partition}/     the partition's segments, checkpoints and manifests
 ```
 
-`keys.seg` is the key chain: the first record is the trust anchor, each later one a
-rotation whose attestation is signed by the key before it. `verify` (0006 §9) checks
+`keys.seg` is the key chain, in offset order: the first record is the trust anchor, and each
+other one a rotation whose attestation is signed by the key before it in the chain, which may
+stand after it (§4). `verify` (0006 §9) checks
 level 1 — gapless offsets, headers that name their partition and offset, the tree head
 over every leaf, every checkpoint's origin, signature, root and consistency with the one
 before it, every manifest against its segment, and the chain — and level 2 — every body
 against its commitment, every erased part against an `erase` record (§6) in the same
 partition, every client signature against the actor keys supplied, and every instance
-attestation against the key current when the record was appended. The authority extract
+attestation against a key that was the instance's when the record was appended, by the key
+chain in the tenant's own `config` where the bundle holds it (01 §8.3). The authority extract
 of 0040 §8 is not written yet.
 
 ## 12. Settled points

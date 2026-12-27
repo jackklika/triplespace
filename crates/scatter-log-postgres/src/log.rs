@@ -1230,7 +1230,13 @@ impl LogStore for PgLog<Client> {
             .transaction()
             .await
             .map_err(|e| storage_error(&e))?;
-        create_partition(&tx, partition, segments, &PartitionInfo::unnamed(partition)).await?;
+        create_partition(
+            &tx,
+            partition,
+            segments,
+            &PartitionInfo::compactable(partition),
+        )
+        .await?;
         tx.commit().await.map_err(|e| storage_error(&e))
     }
 
@@ -1320,7 +1326,7 @@ impl LogStore for PgLog<&Transaction<'_>> {
             self.client,
             partition,
             segments,
-            &PartitionInfo::unnamed(partition),
+            &PartitionInfo::compactable(partition),
         )
         .await
     }

@@ -212,12 +212,19 @@ strike what stops being true. Implementation status is not kept here (24 §15: `
 
 ## The code
 
-- **CI's Lint job runs rustdoc with warnings as errors**, which the checks in `AGENTS.md` do
-  not list: `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`. A doc link from a
+- **CI's Lint job runs rustdoc with warnings as errors**, one of the checks in `AGENTS.md`:
+  `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`. A doc link from a
   public item's or module's documentation to a private one (``[`layer`]`` for a `pub(crate)`
   function) fails it, and Clippy, the feature powerset, the wasm build and the fuzz targets
   are then skipped. Name a private item in plain code, and run the command before pushing a
   change that adds `//!` or `///` text (2026-12-10).
+- **A test that damages the log must set the triggers aside.** The database refuses every
+  change of `log` but an append, an erasure and a compaction (03 §2.4), with SQLSTATE `LOGAO`,
+  from the owner too. A test that plays a damaged disk runs `ALTER TABLE log.record DISABLE
+  TRIGGER append_only_update` (or `append_only_delete`) first and enables it again after, as
+  the owner; and one that needs a partition of a given name or policy creates it so, with
+  `scatter_log_postgres::log::create_partition`, since its row cannot be changed later
+  (2026-12-27).
 - **A dump is named by the second its snapshot shows** (`YYYYMMDDTHHMMSSZ`), so a test that
   writes two dumps, or orders a dump against an edit, sleeps past the second between them
   (`a_suppression_withdraws_the_dumps_taken_before_it`). Postgres's `to_timestamp` reads such a

@@ -113,6 +113,7 @@ cargo build --workspace --all-targets
 cargo nextest run --workspace          # DB tests need TRIPLESPACE_TEST_DATABASE_URL, else vacuous
 cargo test --workspace --doc
 cargo clippy --workspace --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps   # a public doc that links a private item fails
 cargo xtask wasm
 (cd ui && npm run lint && npm test && npm run build)
 (cd ui && npm run e2e)                  # Playwright + axe; needs the three binaries and a test DB

@@ -130,7 +130,12 @@ async fn a_backup_of_a_damaged_partition_is_refused() {
         .expect("a backup of a sound log");
     std::fs::remove_dir_all(&out).unwrap();
 
+    // Damage to the storage, which the triggers that refuse an update (0013 A126) do not
+    // see: the owner sets them aside.
     header.appended_at += 1;
+    db.batch_execute("ALTER TABLE log.record DISABLE TRIGGER append_only_update")
+        .await
+        .unwrap();
     let n = db
         .execute(
             "UPDATE log.record SET header = $3 WHERE partition = $1 AND \"offset\" = $2",
@@ -139,6 +144,9 @@ async fn a_backup_of_a_damaged_partition_is_refused() {
         .await
         .unwrap();
     assert_eq!(n, 1);
+    db.batch_execute("ALTER TABLE log.record ENABLE TRIGGER append_only_update")
+        .await
+        .unwrap();
     let refused = format!("{:#}", log_bundle::export(&export).await.unwrap_err());
     let id = scatter_log_postgres::ids::partition_from_db(partition);
     assert!(

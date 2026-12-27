@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-25
-- **Updated:** 2026-12-27 (A72)
+- **Updated:** 2026-12-27 (A73)
 - **Author:** James Hare / Claude Opus
 
 ## Context
@@ -727,3 +727,12 @@ Replaced text: none.
 - **Summary:** In a partition whose history is `latest`, `verify` accepts a record that has a key and a revision ID, has lost every part and is named by no `erase` record, and counts it apart from the erased ones. Compaction keeps such a record for the revision ID in its header and writes no `erase` record (0013 A112), so `verify` failed on every mirror that had compacted a deleted entity. Writing an `erase` record from compaction was the alternative: it would add a record to say what the header already shows, and compaction may drop the same record whole and say nothing. What is lost is small and is stated: in a compacted partition, `verify` cannot tell such a record from one whose parts were all removed in the database. A record that has lost only some of its parts, has no key or no revision ID, or is in a partition whose history is `full`, still fails. Two details are Claude's: the policy is read from the partition's registry row in the bundle, and the record need not carry its key's highest revision ID, since an entity that returns upstream takes a higher one. Chapter text: 01 §6, §8.3.
 
 Replaced text: 01 §8.3.
+
+### A73. `key repair` gives a tenant's key chain the rotations it missed
+
+- **Date:** 2026-12-27
+- **Source:** Direct: Claude, while building the repair of tenant key chains James asked for, 2026-12-27; unconfirmed
+- **Change:** amends §6, §9
+- **Summary:** `triplespace key repair` appends to a tenant's `config` each rotation of the instance key its chain lacks, as a copy of the instance's own record, and a chain is followed by who signed what and not by offset, so that a copy appended late takes its place. This settles A70 (3), which left such a chain reported and not repaired, and with it every rotation of the instance refused. James asked for the command; how it works is Claude's, in five calls. (1) Nothing is signed: a rotation's signature does not cover the partition or the offset, so the instance's record verifies in the tenant, and the keys already left, which may be lost, are not needed. The copy therefore cites the authority the instance's record cites, the instance's founding record, where a copy made in time cites that record itself. (2) The late copy says when the instance rotated, in an unsigned attestation field `since`, because its own header can only say when it was appended; without it, what the new key signed in between would be reported as signed by a key not yet current. The tree commits to it, and a backup checks it against the instance's record. (3) Between the rotation and the late copy both keys are accepted in the tenant, since both signed there. A copy that is never made would leave the old key accepted, which is why a backup now reports a chain that is behind. (4) A backup verifies a tenant's partitions under the tenant's own chain, not the instance's, so that it and a bundle of the tenant agree; checked under the instance's chain, a tenant founded with a key already left could never verify. (5) A chain that a repair would not make a copy of the instance's is refused whole, and the instance's own chain is not repaired. What the repair does not change: a `tenant:` record that a left key signed in the instance's `config` is still reported there, since that key was no longer the instance's. Alternatives: a new founding record for the tenant, which would change its issuer code (0079 §1); or rewriting the partition, which the log does not do. Chapter text: 01 §4.3, §8.3; 08 §2.4, §8.7.
+
+Replaced text: 01 §4.3, §8.3; 08 §8.7.

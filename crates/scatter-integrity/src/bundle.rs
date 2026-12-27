@@ -34,6 +34,7 @@ use std::path::{Path, PathBuf};
 
 use scatter_log::cbor::{self, Value};
 use scatter_log::hash::{Hash, hex};
+use scatter_log::header::CONFIG_PARTITION;
 use scatter_log::record::Record;
 use scatter_log::segments::SegmentStore;
 use scatter_log::store::{LogStore, Slot, StoreError};
@@ -635,7 +636,43 @@ impl Bundle {
         &self.withheld
     }
 
-    /// Verifies every partition in the bundle, one report each, in manifest order.
+    /// The key chain of each tenant whose `config` partition the bundle holds, by its slug,
+    /// where it verifies: a bundle of a whole instance holds them all, and `keys.seg` is
+    /// then the instance's own.
+    async fn tenant_chains(&self) -> BTreeMap<&str, KeyChain> {
+        let mut chains = BTreeMap::new();
+        for p in self
+            .manifest
+            .partitions
+            .iter()
+            .filter(|p| p.name == "config")
+        {
+            let Some(tenant) = p.registry.as_ref().and_then(|r| r.tenant.as_deref()) else {
+                continue;
+            };
+            let Ok(head) = self.store.head(p.partition).await else {
+                continue;
+            };
+            let mut keys = Vec::new();
+            for offset in 0..head.size {
+                if let Ok(Slot::Record(r)) = self.store.read(p.partition, offset).await
+                    && KeyChain::is_key_record(&r)
+                {
+                    keys.push(r);
+                }
+            }
+            if let Ok(chain) = KeyChain::from_records(&keys) {
+                chains.insert(tenant, chain);
+            }
+        }
+        chains
+    }
+
+    /// Verifies every partition in the bundle, one report each, in manifest order. A
+    /// tenant's partitions are checked under the tenant's own key chain, as a bundle of
+    /// that tenant alone would check them, and its chain against the instance's where the
+    /// bundle holds both (01 §8.3; 0006 A73). One whose chain does not verify is checked
+    /// under the instance's, and its `config` partition's report says so.
     pub async fn verify(
         &self,
         level: Level,
@@ -643,11 +680,19 @@ impl Bundle {
         part_names: Option<PartNames<'_>>,
     ) -> Vec<Report> {
         let mut reports = Vec::new();
+        let chains = self.tenant_chains().await;
+        let whole = self
+            .manifest
+            .partitions
+            .iter()
+            .any(|p| p.partition == CONFIG_PARTITION);
         for p in &self.manifest.partitions {
+            let tenant = p.registry.as_ref().and_then(|r| r.tenant.as_deref());
             let what = Verify {
                 partition: p.partition,
                 origin: &p.origin,
-                chain: &self.chain,
+                chain: tenant.and_then(|t| chains.get(t)).unwrap_or(&self.chain),
+                instance_chain: (whole && tenant.is_some()).then_some(&self.chain),
                 level,
                 actor_keys,
                 part_names,
@@ -668,7 +713,6 @@ mod tests {
     use scatter_log::body::ATTESTATION;
     use scatter_log::conformance::draft;
     use scatter_log::genesis::Genesis;
-    use scatter_log::header::CONFIG_PARTITION;
     use scatter_log::memory::MemoryStore;
     use scatter_log::registry::{GraphRegistry, KeyEntry, Scope};
     use scatter_log::tree::Segments;

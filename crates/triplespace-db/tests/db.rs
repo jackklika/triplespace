@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use scatter_log::conformance::draft;
 use scatter_log::store::LogStore;
 use scatter_log::tree::Segments;
-use scatter_log_postgres::{Migration, PgLog};
+use scatter_log_postgres::{Migration, PartitionInfo, PgLog};
 use tokio_postgres::{Client, Config, NoTls};
 use triplespace_db::grants::{grant_partition, role};
 use triplespace_db::migrate::MigrateError;
@@ -338,16 +338,10 @@ async fn the_public_role_cannot_read_accounts_through_the_parent() {
     log.create_partition(7, Segments::new(4).unwrap())
         .await
         .unwrap();
-    log.create_partition(8, Segments::new(4).unwrap())
-        .await
-        .unwrap();
+    create_accounts(log.client(), 8).await;
     log.append(7, draft(0)).await.unwrap();
     log.append(8, draft(1)).await.unwrap();
     let client = log.into_inner();
-    client
-        .batch_execute("UPDATE log.partition SET name = 'accounts' WHERE partition = 8")
-        .await
-        .unwrap();
     grant_partition(&client, 7, false).await.unwrap();
     grant_partition(&client, 8, true).await.unwrap();
 
@@ -504,7 +498,23 @@ async fn the_public_role_resolves_callers_without_reading_private() {
     assert_eq!(left, 0, "the dead session was ended");
 }
 
-/// Every grant to a `ts_*` role in the database: on tables and sequences, on schemas, as
+/// Creates partition `partition` as the instance's `accounts`.
+async fn create_accounts(client: &Client, partition: u64) {
+    let info = PartitionInfo {
+        name: "accounts".into(),
+        ..PartitionInfo::unnamed(partition)
+    };
+    scatter_log_postgres::log::create_partition(
+        client,
+        partition,
+        Segments::new(4).unwrap(),
+        &info,
+    )
+    .await
+    .unwrap();
+}
+
+/// Every grant to a `ts_*` role in the database: on tables, their columns and sequences, on schemas, as
 /// default privileges, and as row-level security policies, as `(kind, object, grantee,
 /// privilege)`, sorted.
 async fn ts_grants(client: &Client) -> Vec<(String, String, String, String)> {
@@ -512,6 +522,13 @@ async fn ts_grants(client: &Client) -> Vec<(String, String, String, String)> {
         .query(
             "SELECT 'object', n.nspname || '.' || c.relname, a.grantee::regrole::text, a.privilege_type
                FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace, aclexplode(c.relacl) a
+              WHERE n.nspname IN ('log', 'view', 'ops', 'private')
+                AND a.grantee::regrole::text LIKE 'ts\\_%'
+             UNION ALL
+             SELECT 'column', n.nspname || '.' || c.relname || '.' || t.attname, a.grantee::regrole::text,
+                    a.privilege_type
+               FROM pg_attribute t JOIN pg_class c ON c.oid = t.attrelid
+                    JOIN pg_namespace n ON n.oid = c.relnamespace, aclexplode(t.attacl) a
               WHERE n.nspname IN ('log', 'view', 'ops', 'private')
                 AND a.grantee::regrole::text LIKE 'ts\\_%'
              UNION ALL
@@ -559,14 +576,8 @@ async fn ensure_restores_what_migrations_granted() {
     log.create_partition(7, Segments::new(4).unwrap())
         .await
         .unwrap();
-    log.create_partition(8, Segments::new(4).unwrap())
-        .await
-        .unwrap();
+    create_accounts(log.client(), 8).await;
     let mut client = log.into_inner();
-    client
-        .batch_execute("UPDATE log.partition SET name = 'accounts' WHERE partition = 8")
-        .await
-        .unwrap();
     grant_partition(&client, 7, false).await.unwrap();
     grant_partition(&client, 8, true).await.unwrap();
     let granted = ts_grants(&client).await;
@@ -803,4 +814,123 @@ async fn a_bounded_query_that_finishes_is_left_alone() {
         .await
         .expect("not cancelled");
     assert_eq!(row.get::<_, i32>(1), 7);
+}
+
+/// 0013 §4, A126; 03 §1.2: on `log` a role holds what it uses. The public API's role and
+/// the accounts role append, erase and compact, and cannot so much as ask for another
+/// change; the notifier and the federation service read.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn roles_hold_what_they_use_of_the_log() {
+    if skipped() {
+        return;
+    }
+    let mut client = fresh().await;
+    migrator().apply(&mut client).await.unwrap();
+    let mut log = PgLog::new(client);
+    log.create_partition(7, Segments::new(1).unwrap())
+        .await
+        .unwrap();
+    grant_partition(log.client(), 7, false).await.unwrap();
+    // The first by the owner, so that every table but the two signed ones has a row.
+    log.append(7, draft(0)).await.unwrap();
+    log.client()
+        .batch_execute(
+            "CREATE SEQUENCE log.\"probe.rev\";
+             INSERT INTO log.checkpoint VALUES (7, 1, '', '', '', now());
+             INSERT INTO log.segment_manifest VALUES (7, 0, '', '', now())",
+        )
+        .await
+        .unwrap();
+    for r in [role::SERVER, role::ACCOUNTS] {
+        log.client()
+            .batch_execute(&format!("SET ROLE {r}"))
+            .await
+            .unwrap();
+        let first = log.append(7, draft(1)).await.unwrap().offset;
+        log.append(7, draft(2)).await.unwrap();
+        log.erase_parts(7, first, &[0]).await.unwrap();
+        log.compact(7, &[first]).await.unwrap();
+        log.client()
+            .query_one("SELECT nextval('log.\"probe.rev\"')", &[])
+            .await
+            .unwrap();
+        log.client().batch_execute("RESET ROLE").await.unwrap();
+    }
+
+    let client = log.into_inner();
+    let as_role = async |r: &str, sql: &str| {
+        client
+            .batch_execute(&format!("SET ROLE {r}"))
+            .await
+            .unwrap();
+        let out = client.batch_execute(sql).await;
+        client.batch_execute("RESET ROLE").await.unwrap();
+        out.map_err(|e| {
+            e.code()
+                .map_or_else(|| e.to_string(), |c| c.code().to_string())
+        })
+    };
+    let denied = Err("42501".to_string());
+    let changes = [
+        "UPDATE log.partition SET name = 'x'",
+        "UPDATE log.partition SET history = 'latest'",
+        "DELETE FROM log.partition",
+        "UPDATE log.record SET header = ''",
+        "UPDATE log.record SET leaf = ''",
+        "UPDATE log.record_0000000000000007 SET erased = 1",
+        "DELETE FROM log.record_0000000000000007",
+        "UPDATE log.merkle_node SET hash = ''",
+        "DELETE FROM log.merkle_node",
+        "UPDATE log.checkpoint SET signed_note = ''",
+        "DELETE FROM log.checkpoint",
+        "UPDATE log.segment_manifest SET signed_note = ''",
+        "DELETE FROM log.segment_manifest",
+        "TRUNCATE log.record",
+        "ALTER TABLE log.record DISABLE TRIGGER append_only_update",
+    ];
+    for r in [
+        role::SERVER,
+        role::ACCOUNTS,
+        role::NOTIFY,
+        role::FEDERATION,
+        role::VERIFY,
+    ] {
+        for sql in changes {
+            assert_eq!(as_role(r, sql).await, denied, "{r}: {sql}");
+        }
+    }
+    for r in [role::NOTIFY, role::FEDERATION] {
+        for table in [
+            "partition",
+            "record",
+            "record_0000000000000007",
+            "merkle_node",
+            "checkpoint",
+            "segment_manifest",
+        ] {
+            assert_eq!(
+                as_role(r, &format!("SELECT * FROM log.{table}")).await,
+                Ok(()),
+                "{r} reads log.{table}"
+            );
+            assert_eq!(
+                as_role(
+                    r,
+                    &format!("INSERT INTO log.{table} SELECT * FROM log.{table}")
+                )
+                .await,
+                denied,
+                "{r} writes log.{table}"
+            );
+        }
+        for sql in [
+            "UPDATE log.partition SET next_offset = 99",
+            "UPDATE log.record SET erased = 1",
+            "DELETE FROM log.record",
+            "SELECT nextval('log.\"probe.rev\"')",
+        ] {
+            assert_eq!(as_role(r, sql).await, denied, "{r}: {sql}");
+        }
+    }
 }

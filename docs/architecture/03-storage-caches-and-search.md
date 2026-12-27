@@ -30,7 +30,7 @@ In one database, these are one transaction. Erasure becomes an `UPDATE`, compact
 
 ### 1.2 Four schemas and the roles that read them
 
-*Sources: [0013](../decisions/0013-postgres-storage.md) §4, A121; [0111](../decisions/0111-creating-a-tenant-by-request.md) §3; [0118](../decisions/0118-enforcement-below-the-handler.md) §7.*
+*Sources: [0013](../decisions/0013-postgres-storage.md) §4, A121, A126; [0111](../decisions/0111-creating-a-tenant-by-request.md) §3; [0118](../decisions/0118-enforcement-below-the-handler.md) §7.*
 
 | Schema | Holds | Lifetime | Role that may read it |
 |---|---|---|---|
@@ -42,6 +42,8 @@ In one database, these are one transaction. Erasure becomes an `UPDATE`, compact
 **Privacy is enforced by grants.** The database role the public API connects with has no privilege on `private`. Only the accounts service ([0007](../decisions/0007-actor-identity.md) §10), the notifier ([0021](../decisions/0021-notifications.md) §10) and the federation service ([0022](../decisions/0022-federation.md) §13), for actor keys and followers, connect with a role that does; all three are holder-only services, and none serves a route that returns another account's rows. The OAuth server ([0025](../decisions/0025-oauth-server.md) §8) reaches `private` only through the accounts service. The privacy test of [0012](../decisions/0012-api-requirements.md) §8, which checks that no route returns private data, is backed by a check that no query outside those three crates can. Where a private set has to meet public data, as the watch set meets `view.activity`, the private side resolves to a list of identifiers and hands it to a query under the public role ([0020](../decisions/0020-change-feeds.md) §3); there is no cross-schema join. `pg_dump` for exports and verification bundles excludes `private` and `ops`.
 
 **The roles are named** `ts_server` (the server and the ingester), `ts_accounts`, `ts_notify`, `ts_federation`, `ts_verify` (read-only on `log`) and `ts_provision` (the provisioner: `ts_server`'s grants on `log`, `view` and `ops`, as a member of `ts_server`, and the right to execute four functions that act as the database owner: `log.create_record_table` and `log.create_sequence`, which create a registered partition's record table and a tenant's sequence, `log.set_frozen`, which puts or removes the trigger that refuses inserts into a frozen partition, and `log.drop_tenant_storage`, which drops an erased tenant's record tables, sequences and checkpoints; [0111](../decisions/0111-creating-a-tenant-by-request.md) A1, A3; [08](08-tenants-and-instances.md) §1.4, [0111](../decisions/0111-creating-a-tenant-by-request.md) §3), created by `triplespace-db`'s migrations as `NOLOGIN` group roles that a deployment grants to its login roles; `ts_server` holds no privilege on `private`. `ts_server` also holds `MAINTAIN` on the tables of `log` and `view`, the accounts partition's record table included, so that the erasure worker can vacuum them ([01](01-log-and-records.md) §5.2; [0013](../decisions/0013-postgres-storage.md) A121): the privilege vacuums a table and shows none of its rows.
+
+**On `log` each role holds what it uses** ([0013](../decisions/0013-postgres-storage.md) A126). `ts_server` and `ts_accounts` hold `SELECT` and `INSERT` on its tables; `UPDATE` of `log.partition`'s `next_offset` alone, and of the three columns of `log.record` an erasure writes (`body`, `erased`, `erased_by`); and `DELETE` on `log.record`, for compaction, which the followers' job runner does as `ts_accounts`. `ts_notify`, `ts_federation` and `ts_verify` hold `SELECT`. A table added to `log` starts with `SELECT` and `INSERT` for the first two and `SELECT` for the others, until its migration grants more. What an `UPDATE` or a `DELETE` may then do is judged by the triggers of §2.4.
 
 **Reads on a principal's behalf have a role of their own**, `ts_reader` ([0118](../decisions/0118-enforcement-below-the-handler.md) §7; [09](09-security-and-moderation.md) §9.6): `SELECT` on `view` and `log` and nothing else, so a read cannot write, and the one role to which the row-level security of §4.14 applies. The server takes its login as `TRIPLESPACE_READER_DATABASE_URL` (`--reader-database`); the API's handlers and the site's reads use it, and the write path, the projections and the job runners stay on `ts_server`. Without that URL reads connect as `ts_server`, as every part without a URL does, and nothing filters them at the database.
 
@@ -141,7 +143,7 @@ Packed storage (§3) adds `storage` to `log.partition` and `codec` and `dict` to
 
 ### 2.2 Merkle nodes, checkpoints and manifests
 
-*Sources: [0013](../decisions/0013-postgres-storage.md) §2, A123; [0123](../decisions/0123-anchors-and-beacons.md) §7.*
+*Sources: [0013](../decisions/0013-postgres-storage.md) §2, A123, A126; [0123](../decisions/0123-anchors-and-beacons.md) §7.*
 
 **Merkle nodes are persisted.**
 
@@ -157,7 +159,7 @@ CREATE TABLE log.merkle_node (
 
 An inclusion proof for a record in a partition of 10^8 records needs 27 sibling hashes. Recomputing them from leaves would read millions of rows; reading them from this table reads 27. In a `hashed` partition, each segment's tree is stored the same way and stands alone.
 
-**Several processes append.** The tree's right edge is not cached across appends: the appending transaction reads it from this table under the append lock of §2.1, and only complete subtrees are persisted, so the interior nodes on the right edge are rewritten by each append (O(log n) row updates per edit) and no process relies on an in-memory copy.
+**Several processes append.** The tree's right edge is not cached across appends: the appending transaction reads it from this table under the append lock of §2.1, and only complete subtrees are persisted, so an append adds the nodes it completes, two rows on average, rewrites none, and no process relies on an in-memory copy.
 
 **Checkpoints and manifests** are rows, not files. [0006](../decisions/0006-log-integrity-and-erasure.md) §6 says checkpoints are "stored beside their partition"; a table is beside the partition.
 
@@ -233,6 +235,24 @@ Neither table is built.
 **Surrogates** are allocated in the appending transaction under an advisory lock on `(keyed_type, key)`, and the mapping record that binds the surrogate to its key is appended in the same transaction as the first record that uses it, so two writers racing on one key cannot mint two surrogates and no record is ever keyed to a surrogate the log does not map. Bulk jobs reserve surrogate blocks from the sequence as they reserve entity ID blocks. A mapping is erased only when no live record in any partition is keyed to the surrogate.
 
 The IDs are inside the hashed header, so an inclusion proof covers them, an export bundle needs no sidecar, and an erased record keeps them.
+
+### 2.4 What the database refuses
+
+*Sources: [0013](../decisions/0013-postgres-storage.md) §2, A126.*
+
+**The database refuses to rewrite the log, whoever asks.** Triggers on the five tables of §2.1 and §2.2 let through what the log's own operations do and refuse every other `UPDATE` and `DELETE`, and every `TRUNCATE`, with SQLSTATE `LOGAO` and a message that begins `log-append-only:`.
+
+| Table | What may change |
+|---|---|
+| `log.record` | An erasure: `body`, `erased` and `erased_by`, where `erased` gains a part and loses none. A compaction: rows deleted from a partition whose `history` is `latest` |
+| `log.partition` | `next_offset`, upward; an `origin` not yet recorded, once. The row goes only after the partition's record table |
+| `log.merkle_node`, `log.checkpoint`, `log.segment_manifest` | Nothing. The rows go only after the partition's record table |
+
+They are triggers and not grants alone, because an erasure and a compaction need `UPDATE` and `DELETE` on the table that everything else must leave as it is, and because a trigger holds the owner too, which every part of an install with a single URL connects as (§1.2). The row triggers on `log.record` apply to every partition's own table, those created later included. An erased tenant ([08](08-tenants-and-instances.md) §6.6) goes as before: `log.drop_tenant_storage` drops its record tables first.
+
+**An append calls no function for it.** The conditions on `log.partition`, which every append updates, and on an erased record are evaluated in the statement. A compaction calls one function for each row it deletes, to look up the partition's `history`.
+
+**What it does not do.** It stops a mistaken statement, or a compromised service's, and not the owner, who can set a trigger aside or drop a table. It does not judge what is written: an insert at an offset that was compacted, or an erasure that leaves another body than the old one with parts removed, is let through, and is found by the leaf the tree holds and by the commitment, which every read checks (§2.1). `verify` ([01](01-log-and-records.md) §8.3), and a checkpoint kept elsewhere, remain what shows that a log was not rewritten. Repacking a partition (§3.8) and completing an anchor's proof (§2.2), neither of which is built, will rewrite rows, and each will widen these rules by what it needs.
 
 ## 3. Packed record storage
 

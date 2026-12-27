@@ -431,6 +431,7 @@ async fn two_tenants_on_one_instance() {
                 partition,
                 origin: "test",
                 chain: &chain,
+                instance_chain: Some(&chain),
                 level: scatter_integrity::Level::Bodies,
                 actor_keys: None,
                 part_names: None,

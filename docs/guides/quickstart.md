@@ -73,7 +73,10 @@ Node 22 or later, and PostgreSQL (CI uses 18). A small instance needs Postgres a
      the instance's log: keep it safe and back it up. To replace it later, run
      `triplespace key rotate --new-key-file new.key`, point `TRIPLESPACE_KEY_FILE` at the new
      file, and restart the server and `triplespace provision` if it runs: a process still
-     holding the old key is refused with `ts-instance-key-rotated`.
+     holding the old key is refused with `ts-instance-key-rotated`. If the rotation is refused
+     because a wiki's key chain is behind, which a wiki created by an earlier release can be,
+     run `triplespace key repair` (with `--dry-run` first to see what it would add), then
+     rotate again.
    - **Farm slug**: the instance's own permanent name.
    - **Providers to mirror**: every provider you may ever mirror, such as Wikidata. Choose
      generously: providers cannot be added after creation.
