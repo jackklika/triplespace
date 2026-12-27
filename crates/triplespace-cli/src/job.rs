@@ -153,13 +153,10 @@ async fn actor_of(
             .map_err(|e| anyhow::anyhow!("{e}"))?
             .to_string());
     }
-    let owner: Option<String> = client
-        .query_opt(
-            "SELECT m.actor_key FROM view.membership m WHERE m.tenant = $1 AND m.\"group\" = 'owner' ORDER BY m.actor_key LIMIT 1",
-            &[&tenant],
-        )
+    let owner: Option<String> = triplespace_projections::queries::actors::owners(client, tenant)
         .await?
-        .map(|r| r.get(0));
+        .into_iter()
+        .next();
     owner.with_context(|| format!("no owner found for `{tenant}`; pass --subsidiary"))
 }
 
@@ -310,24 +307,13 @@ async fn list(args: List) -> Result<()> {
             );
         }
     }
-    let rows = client
-        .query(
-            "SELECT job_id, status, coalesce(mode, ''), source, actor_key, started::text, coalesce(finished::text, '')
-             FROM view.job WHERE tenant = $1 ORDER BY job_id DESC LIMIT $2",
-            &[&args.tenant, &args.limit],
-        )
-        .await?;
+    let rows =
+        triplespace_projections::queries::jobs::recent(&client, &args.tenant, args.limit).await?;
     println!("recent: {} job(s)", rows.len());
     for r in &rows {
         println!(
             "  {:>8}  {:<11}  {:<8}  {}  by {}  {} – {}",
-            r.get::<_, i64>(0),
-            r.get::<_, String>(1),
-            r.get::<_, String>(2),
-            r.get::<_, String>(3),
-            r.get::<_, String>(4),
-            r.get::<_, String>(5),
-            r.get::<_, String>(6)
+            r.job_id, r.status, r.mode, r.source, r.actor, r.started, r.finished
         );
     }
     Ok(())

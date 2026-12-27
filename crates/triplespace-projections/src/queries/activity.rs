@@ -773,3 +773,41 @@ pub async fn revisions_after<C: tokio_postgres::GenericClient>(
         .map(subject_revision)
         .collect())
 }
+
+/// Whether the activity row of a record is hidden in any part, or erased. The
+/// notification consumer's read of whether a record may be told of.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn withheld<C: PgClient>(client: &C, partition: i64, offset: i64) -> Result<bool, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT 1 FROM view.activity WHERE partition = $1 AND \"offset\" = $2
+               AND (visibility <> 0 OR kind = 'erased')",
+            &[&partition, &offset],
+        )
+        .await?
+        .is_some())
+}
+
+/// Whether the activity row of a record is a rename's. The notification consumer's read
+/// of what an account record did.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn is_rename<C: PgClient>(
+    client: &C,
+    partition: i64,
+    offset: i64,
+) -> Result<bool, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT 1 FROM view.activity WHERE partition = $1 AND \"offset\" = $2
+               AND log_type = 'renameuser' AND log_action = 'renameuser'",
+            &[&partition, &offset],
+        )
+        .await?
+        .is_some())
+}

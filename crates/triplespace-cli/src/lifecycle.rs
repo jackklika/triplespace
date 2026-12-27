@@ -55,13 +55,7 @@ async fn partitions_of(client: &Client, slug: &str) -> Result<Vec<i64>> {
 
 /// The tenant's `tenant:` record content, as the registry has it.
 async fn tenant_config(client: &Client, slug: &str) -> Result<Option<serde_json::Value>> {
-    Ok(client
-        .query_opt(
-            "SELECT config FROM view.registry WHERE tenant = '' AND kind = 'tenant' AND code = $1",
-            &[&slug],
-        )
-        .await?
-        .map(|r| r.get(0)))
+    Ok(triplespace_projections::queries::registry::entry(client, "", "tenant", slug).await?)
 }
 
 /// The instance's grace period for a deleted tenant, in days.
@@ -83,13 +77,7 @@ async fn owner_of_tenant(client: &Client, slug: &str, actor: &str) -> Result<boo
     if ActorKey::parse(actor).ok().map(|k| k.issuer().to_string()) != Some(t.issuer) {
         return Ok(false);
     }
-    Ok(client
-        .query_opt(
-            "SELECT 1 FROM view.membership WHERE tenant = $1 AND \"group\" = 'owner' AND actor_key = $2",
-            &[&slug, &actor],
-        )
-        .await?
-        .is_some())
+    Ok(triplespace_projections::queries::actors::is_owner(client, slug, actor).await?)
 }
 
 /// Attaches or drops the refusing trigger on every record table of the tenant.
@@ -321,16 +309,14 @@ impl Provisioner {
     /// Erases every deleted tenant whose grace period is over (08 §6.6), returning their
     /// slugs.
     pub(crate) async fn erase_due(&self, client: &Client, farm: &Farm) -> Result<Vec<String>> {
-        let due: Vec<(String, u64)> = client
-            .query(
-                "SELECT code, (config->>'request')::bigint FROM view.registry
-                 WHERE tenant = '' AND kind = 'tenant' AND config->>'status' = 'deleted'
-                   AND (config->>'erase_after')::bigint <= $1",
-                &[&i64::try_from(now()).unwrap_or(i64::MAX)],
+        let due: Vec<(String, u64)> =
+            triplespace_projections::queries::registry::tenants_due_for_erasure(
+                client,
+                i64::try_from(now()).unwrap_or(i64::MAX),
             )
             .await?
-            .iter()
-            .map(|r| (r.get(0), u64::try_from(r.get::<_, i64>(1)).unwrap_or(0)))
+            .into_iter()
+            .map(|(code, request)| (code, u64::try_from(request).unwrap_or(0)))
             .collect();
         let mut erased = Vec::new();
         for (slug, request) in due {

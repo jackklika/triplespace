@@ -39,19 +39,14 @@ async fn by_name<C: GenericClient>(
     name: &str,
 ) -> Result<Option<(String, ActorKind, ActorStatus)>, AccountsError> {
     let name = UserName::normalize(name);
-    let row = client
-        .query_opt(
-            "SELECT actor_key, kind, status FROM view.actor WHERE tenant = $1 AND name = $2",
-            &[&tenant, &name.as_str()],
-        )
-        .await?;
-    Ok(row.map(|r| {
-        let kind: Option<ActorKind> =
-            serde_json::from_value(serde_json::Value::String(r.get(1))).ok();
+    let row =
+        triplespace_projections::queries::actors::by_name(client, tenant, name.as_str()).await?;
+    Ok(row.map(|(key, kind, status)| {
+        let kind: Option<ActorKind> = serde_json::from_value(serde_json::Value::String(kind)).ok();
         let status: Option<ActorStatus> =
-            serde_json::from_value(serde_json::Value::String(r.get(2))).ok();
+            serde_json::from_value(serde_json::Value::String(status)).ok();
         (
-            r.get(0),
+            key,
             kind.unwrap_or(ActorKind::Registered),
             status.unwrap_or_default(),
         )
@@ -137,19 +132,15 @@ pub async fn open_for<C: GenericClient>(
     actor_key: &str,
     previous_session: Option<&str>,
 ) -> Result<Session, LoginError> {
-    let row = client
-        .query_opt(
-            "SELECT kind, status FROM view.actor WHERE tenant = $1 AND actor_key = $2",
-            &[&tenant, &actor_key],
-        )
+    let row = triplespace_projections::queries::actors::standing(client, tenant, actor_key)
         .await
         .map_err(AccountsError::from)?;
     let Some(r) = row else {
         return Err(LoginError::Failed);
     };
-    let kind: Option<ActorKind> = serde_json::from_value(serde_json::Value::String(r.get(0))).ok();
+    let kind: Option<ActorKind> = serde_json::from_value(serde_json::Value::String(r.kind)).ok();
     let status: Option<ActorStatus> =
-        serde_json::from_value(serde_json::Value::String(r.get(1))).ok();
+        serde_json::from_value(serde_json::Value::String(r.status)).ok();
     if kind == Some(ActorKind::Bot) || status.unwrap_or_default() != ActorStatus::Active {
         return Err(LoginError::Failed);
     }

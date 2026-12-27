@@ -73,18 +73,15 @@ pub async fn run(command: ReconcileCommand) -> Result<()> {
         ReconcileCommand::Show(at) => {
             let client = connect(&at.database).await?;
             let tenant = at.tenant.as_deref().unwrap_or_default();
-            let row = client
-                .query_opt(
-                    "SELECT config FROM view.registry
-                      WHERE tenant = $1 AND kind = 'reconcile' AND code = 'default'",
-                    &[&tenant],
-                )
-                .await?;
+            let row = triplespace_projections::queries::registry::entry(
+                &client,
+                tenant,
+                "reconcile",
+                "default",
+            )
+            .await?;
             match row {
-                Some(r) => println!(
-                    "{}",
-                    serde_json::to_string_pretty(&r.get::<_, serde_json::Value>(0))?
-                ),
+                Some(r) => println!("{}", serde_json::to_string_pretty(&r)?),
                 None => println!("no `reconcile:default` record: the defaults apply"),
             }
         }

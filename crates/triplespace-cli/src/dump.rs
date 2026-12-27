@@ -43,13 +43,8 @@ pub struct Dump {
 /// An unknown or private tenant, or a database or file failure.
 pub async fn run(args: Dump) -> Result<()> {
     let primary = connect(&args.database).await?;
-    let base = primary
-        .query_opt(
-            "SELECT config->>'base' FROM view.registry WHERE tenant = '' AND kind = 'tenant' AND code = $1",
-            &[&args.tenant],
-        )
+    let base = triplespace_projections::queries::registry::tenant_base(&primary, &args.tenant)
         .await?
-        .and_then(|r| r.get::<_, Option<String>>(0))
         .with_context(|| format!("no tenant `{}`", args.tenant))?;
     let registry = tenant_registry(&primary, &args.tenant).await?;
     let slugs: Vec<&str> = registry

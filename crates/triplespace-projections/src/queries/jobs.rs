@@ -431,3 +431,72 @@ pub async fn lock_running<C: PgClient>(
         .await?
         .is_some())
 }
+
+/// The actor of a job, from its row: the start record's. The notification consumer's
+/// read of whom a job's end is told to.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn actor_of<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    job: i64,
+) -> Result<Option<String>, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT actor_key FROM view.job WHERE tenant = $1 AND job_id = $2",
+            &[&tenant, &job],
+        )
+        .await?
+        .and_then(|r| r.get(0)))
+}
+
+/// A job as the operator's list shows it.
+#[derive(Debug, Clone)]
+pub struct Recent {
+    /// The job.
+    pub job_id: i64,
+    /// Its status.
+    pub status: String,
+    /// Its mode; empty when it has none.
+    pub mode: String,
+    /// Its source.
+    pub source: String,
+    /// Who started it.
+    pub actor: String,
+    /// When it started, as text.
+    pub started: String,
+    /// When it finished, as text; empty while it has not.
+    pub finished: String,
+}
+
+/// The tenant's newest jobs, newest first. The operator's command reads every job.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn recent<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    limit: i64,
+) -> Result<Vec<Recent>, Error> {
+    Ok(client
+        .query(
+            "SELECT job_id, status, coalesce(mode, ''), source, actor_key, started::text, coalesce(finished::text, '')
+             FROM view.job WHERE tenant = $1 ORDER BY job_id DESC LIMIT $2",
+            &[&tenant, &limit],
+        )
+        .await?
+        .iter()
+        .map(|r| Recent {
+            job_id: r.get(0),
+            status: r.get(1),
+            mode: r.get(2),
+            source: r.get(3),
+            actor: r.get(4),
+            started: r.get(5),
+            finished: r.get(6),
+        })
+        .collect())
+}

@@ -97,12 +97,12 @@ pub async fn name_taken<C: GenericClient>(
 ) -> Result<bool, AccountsError> {
     sweep(client).await?;
     let key = name_key(name);
+    if triplespace_projections::queries::actors::name_taken(client, tenant, &key).await? {
+        return Ok(true);
+    }
     let row = client
         .query_opt(
-            "SELECT 1 FROM view.actor WHERE tenant = $1 AND lower(name) = $2
-             UNION ALL
-             SELECT 1 FROM private.account_request WHERE tenant = $1 AND name_key = $2
-             LIMIT 1",
+            "SELECT 1 FROM private.account_request WHERE tenant = $1 AND name_key = $2 LIMIT 1",
             &[&tenant, &key],
         )
         .await?;

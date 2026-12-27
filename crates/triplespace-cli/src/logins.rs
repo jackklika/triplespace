@@ -287,13 +287,7 @@ async fn account_name<C: tokio_postgres::GenericClient>(
     client: &C,
     actor: &str,
 ) -> Result<Option<(String, Option<String>)>> {
-    let row = client
-        .query_opt(
-            "SELECT tenant, name FROM view.actor WHERE actor_key = $1 ORDER BY tenant LIMIT 1",
-            &[&actor],
-        )
-        .await?;
-    Ok(row.map(|r| (r.get::<_, String>(0), r.get::<_, Option<String>>(1))))
+    Ok(triplespace_projections::queries::actors::anywhere(client, actor).await?)
 }
 
 /// The migration, for the command and for tests.

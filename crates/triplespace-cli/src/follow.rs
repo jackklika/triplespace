@@ -175,20 +175,11 @@ pub async fn run_login(cmd: UpstreamLogin) -> Result<()> {
         UpstreamLogin::Show(args) => {
             let who = args.follower()?;
             let client = connect(&args.database).await?;
-            let row = client
-                .query_opt(
-                    "SELECT username, updated::text FROM private.upstream_login
-                     WHERE tenant = $1 AND kind = $2 AND name = $3",
-                    &[&who.tenant, &who.kind, &who.name],
-                )
-                .await?;
+            let row = triplespace_accounts::upstream_login::shown(&client, &who).await?;
             match row {
-                Some(r) => println!(
-                    "`{}` logs in as `{}` (set {})",
-                    args.name(),
-                    r.get::<_, String>(0),
-                    r.get::<_, String>(1)
-                ),
+                Some((username, updated)) => {
+                    println!("`{}` logs in as `{username}` (set {updated})", args.name());
+                }
                 None => println!("`{}` follows anonymously", args.name()),
             }
         }

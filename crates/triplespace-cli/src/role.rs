@@ -86,21 +86,19 @@ pub async fn run(command: RoleCommand) -> Result<()> {
     match command {
         RoleCommand::Show(show) => {
             let client = connect(&show.at.database).await?;
-            let rows = client
-                .query(
-                    "SELECT code, config FROM view.registry
-                      WHERE tenant = $1 AND kind = 'role' AND ($2::text IS NULL OR code = $2)
-                      ORDER BY code",
-                    &[&show.at.tenant, &show.role],
-                )
-                .await?;
+            let rows = triplespace_projections::queries::registry::entries(
+                &client,
+                &show.at.tenant,
+                "role",
+                show.role.as_deref(),
+            )
+            .await?;
             if rows.is_empty() {
                 println!("no role is bound on `{}`", show.at.tenant);
             }
-            for r in rows {
-                let role: String = r.get(0);
+            for (role, config) in rows {
                 let properties: Vec<String> =
-                    triplespace_projections::roles::properties_of(&r.get(1))
+                    triplespace_projections::roles::properties_of(&config)
                         .iter()
                         .map(|p| p.as_str().to_string())
                         .collect();

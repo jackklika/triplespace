@@ -164,13 +164,11 @@ pub async fn run(args: Import) -> Result<()> {
 async fn run_boxed(args: Import) -> Result<()> {
     let client = connect(&args.database).await?;
     let farm = farm_of(&client).await?;
-    let owner: Option<String> = client
-        .query_opt(
-            "SELECT m.actor_key FROM view.membership m WHERE m.tenant = $1 AND m.\"group\" = 'owner' ORDER BY m.actor_key LIMIT 1",
-            &[&args.tenant],
-        )
-        .await?
-        .map(|r| r.get(0));
+    let owner: Option<String> =
+        triplespace_projections::queries::actors::owners(&client, &args.tenant)
+            .await?
+            .into_iter()
+            .next();
     let actor = match (&args.subsidiary, owner) {
         (Some(s), _) => ActorKey::parse(s)
             .map_err(|e| anyhow::anyhow!("{e}"))?

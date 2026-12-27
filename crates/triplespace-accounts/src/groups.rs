@@ -15,15 +15,9 @@ pub async fn registry<C: GenericClient>(
     tenant: &str,
 ) -> Result<GroupRegistry, tokio_postgres::Error> {
     let mut reg = GroupRegistry::default_registry().clone();
-    let rows = client
-        .query(
-            "SELECT code, config FROM view.registry WHERE tenant = $1 AND kind = 'group' ORDER BY code",
-            &[&tenant],
-        )
-        .await?;
-    for r in rows {
-        let name: String = r.get(0);
-        let config: serde_json::Value = r.get(1);
+    for (name, config) in
+        triplespace_projections::queries::registry::group_records(client, tenant).await?
+    {
         if let Ok(g) = Group::from_config(&name, &config, &reg) {
             let _ = reg.set_group(g);
         }
