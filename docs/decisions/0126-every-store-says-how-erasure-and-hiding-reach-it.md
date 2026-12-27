@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-18
-- **Updated:** 2026-12-26 (A33)
+- **Updated:** 2026-12-27 (A36)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0013](0013-postgres-storage.md), [0023](0023-moderation.md), [0039](0039-files-and-media.md), [0119](0119-the-shared-cache-in-valkey.md)
 
@@ -323,3 +323,30 @@ Replaced text: 03 §9.10, that the job part of A29 was not built; 16 §2.2, whic
 - **Source:** Direct: Claude, while building 0126 A32, 2026-12-26; unconfirmed
 - **Change:** extends §2
 - **Summary:** Five calls made while building A32. The record is a log event `job/rejected-lines` under the job's key, with `rejects` as its one parameter, in `log-events.toml`; it does not close the job. A job closed by an erased record has the status `erased`, a new value beside `closed`, which is a batch's, so that a reader can tell the two apart; the job page shows it as "Closed (record erased)". The route takes the content of a job's event only where it carries rejected lines, the lines' own record or a finish with a non-empty `rejects`, and never its attestation: a start, a failure, an interruption or a revert still stands whole. An erased event keeps only its header, so a rebuild knows it by its key, the job ID: it closes that job as `erased` where the job is still running, at the record's own time, and a finish that follows then closes it as it would have, which is the lines' record's case. The handler in the erasure's unit of work (`jobs::erased`) deletes the job's rows of `view.job_reject` and sets the same status where the erased record is the one the job's row names as its finish. Not changed, and found on the way: the feed copies a job event's parameters whole (`view.activity.params`), so `list=logevents` shows everyone the rejected lines, and a start's parameters and a failure's error, that the job page gives only to the job's actor and to holders of `ts-viewrejects` (0118 A5); an erasure does clear the row. Chapter text: 03 §9.9, §9.10; 16 §2.2.
+
+### A34. The purge queue is pruned hourly, at thirty days, behind the consumers the server runs
+
+- **Date:** 2026-12-27
+- **Source:** Direct: Claude, while building 0126 A29, 2026-12-27; unconfirmed
+- **Change:** extends §2
+- **Summary:** Four calls made while building what A29 decided of the purge queue. The age is the instance setting `purge.keep_days`, 30 by default, read at each pass; 0 deletes a row as soon as every consumer has passed it. The server prunes once an hour. A consumer is one the server runs, the purge hook by its URL and L1, so that the position row of a hook that is no longer configured does not keep the queue for ever; a consumer that is behind keeps every row it has not sent, however old, since dropping one would leave a proxy holding what an erasure took. A client that polls `GET /purges` keeps its own position, which the server does not know: it has to poll within the age or purge everything it holds, and the route does not tell it that rows it never read are gone. The statement is `purges::prune`, beside the queue's one writer. `ops.purge` is not yet declared in a registry file (A29, Q2). Chapter text: 03 §9.6, §9.11.
+
+Replaced text: 03 §9.11, that the queue's rows are never taken away and that whether they should be is open.
+
+### A35. A first upload is known by its page's key, and its erasure answers with the creation record
+
+- **Date:** 2026-12-27
+- **Source:** Direct: Claude, while building 0126 A29, 2026-12-27; unconfirmed
+- **Change:** extends §2
+- **Summary:** Four calls made while building what A29 decided of a first upload. The creation record is found in the log, not in a view: of the records under the page's key, the erased upload record is the first upload and the second record, and the first is a page record appended at the same time, which is how one request wrote both. A description page created before its first upload has a comment of its own, which stays. The creation record's comment is taken by an `erase` record of its own, with the reason and authority of the first, in the same unit of work, since one `erase` record names one list of parts for all its targets. It is taken only where the erasure takes the version's comment, and only by the record route (`POST /record/{partition}/{offset}/erase`); an erasure of the page whole already takes every record. The route's answer names the record (`erased.also`: its offset and the parts it lost). Where the upload gave no `text`, the comment is the page's first text as well (12 §3.1); A36 decides that. Chapter text: 03 §9.11; 01 §5.1.
+
+Replaced text: 03 §9.11, that erasing the version's record leaves the other's comment and that whether one erasure should reach both is open.
+
+### A36. A first upload's erasure takes the page's first text where it is the comment
+
+- **Date:** 2026-12-27
+- **Source:** Direct: James, design discussion of 2026-12-27
+- **Change:** extends §2
+- **Summary:** Where the upload gave no `text`, so that its comment is the text of the description page's first revision (12 §3.1), an erasure of the first version that takes its comment takes that text with the creation record's comment: the creation record loses `text` and `comment`. James decided it when A35 reported that the same words stayed in the page's text. The text is taken only where it is the comment, word for word; a description the uploader wrote is the page's own and is erased as any revision's is. Claude, while building it, unconfirmed: the text of a page's latest revision is not taken, as no erasure takes it (`ts-erase-current`, 01 §5.1), since the page would be left with no text to show; and since a file's upload is a revision of its page that holds no text, that rule now also covers the newest record that holds the page's text, which before could be erased from under a file's page by its record's offset; the version and both comments are erased all the same, and the answer says the text stayed (`erased.also[].kept: ["text"]`), so that whoever erases knows to edit the page and erase that revision. For an upload nobody has edited since, which is the common case, that is what happens. The other choices were to refuse the whole erasure until the page is edited, which holds back the erasure of the file's bytes, or to take the latest revision's text here and nowhere else. Chapter text: 03 §9.11; 01 §5.1.
+
+Replaced text: 03 §9.11, that where the upload gave no `text` the page's first text stays until that revision is erased.

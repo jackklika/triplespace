@@ -290,7 +290,9 @@ pub fn text_erased(record: &Record) -> bool {
 }
 
 /// Whether the page record at `offset` of the `pages` partition is its page's latest
-/// revision, whose content an erasure leaves alone (module docs).
+/// revision, whose content an erasure leaves alone (module docs), or the newest record that
+/// holds its text: a file's upload is a revision of its page with no text of its own, so the
+/// text the page shows is an earlier record's (0126 A36).
 ///
 /// # Errors
 ///
@@ -308,9 +310,14 @@ pub async fn current_page_revision(
         )
         .await
         .map_err(|e| crate::common::describe(&e))?;
-    Ok(row
+    if row
         .and_then(|r| r.get::<_, Option<i64>>(0))
-        .is_some_and(|o| u64::try_from(o).ok() == Some(offset)))
+        .is_some_and(|o| u64::try_from(o).ok() == Some(offset))
+    {
+        return Ok(true);
+    }
+    let text = crate::pages::latest_text_offset(cx, tenant, page_id).await?;
+    Ok(text.is_some_and(|o| u64::try_from(o).ok() == Some(offset)))
 }
 
 /// A handler the registries name (03 §9.9, §9.10): the module that rewrites a table's rows

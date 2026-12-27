@@ -48,6 +48,7 @@ pub mod pages;
 pub mod params;
 pub mod prefs;
 pub mod purge_hook;
+pub mod purge_keep;
 pub mod rate;
 pub mod reports;
 pub mod response;

@@ -883,6 +883,22 @@ pub async fn latest_text<C: PgClient>(
     Ok(row.map(|r| String::from_utf8_lossy(&r.get::<_, Vec<u8>>(0)).into_owned()))
 }
 
+/// The offset of the record that holds the page's newest stored text.
+pub(crate) async fn latest_text_offset(
+    cx: &PgCx,
+    tenant: &str,
+    page_id: u64,
+) -> Result<Option<i64>, String> {
+    let row = cx
+        .query_opt(
+            "SELECT max(\"offset\") FROM view.entity_revision WHERE tenant = $1 AND entity_id = $2",
+            &[&tenant, &page_id.to_string()],
+        )
+        .await
+        .map_err(|e| sql(&e))?;
+    Ok(row.and_then(|r| r.get(0)))
+}
+
 /// At most how many Interface pages a tenant's overrides take, and the longest text one may
 /// have (0095 §5): sensible bounds on what every page's `meta=siteinfo` carries.
 pub const INTERFACE_MAX_PAGES: i64 = 1000;

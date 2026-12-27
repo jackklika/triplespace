@@ -288,17 +288,30 @@ pub async fn post(
         Ok(e) => e,
         Err(r) => return r,
     };
-    answer(
-        &headers,
-        &json!({
-            "erase": {"partition": partition.to_string(), "offset": erased.offset},
-            "erased": {
-                "partition": partition.to_string(),
-                "offset": offset,
-                "parts": erased.parts,
-            },
-        }),
-    )
+    let mut body = json!({
+        "erase": {"partition": partition.to_string(), "offset": erased.offset},
+        "erased": {
+            "partition": partition.to_string(),
+            "offset": offset,
+            "parts": erased.parts,
+        },
+    });
+    // The creation record of a first upload's page, which lost its comment with the
+    // version's, and its text where that was the comment (0126 A29, A35, A36).
+    if !erased.also.is_empty() {
+        body["erased"]["also"] = erased
+            .also
+            .iter()
+            .map(|a| {
+                let mut v = json!({"offset": a.offset, "parts": a.parts});
+                if !a.kept.is_empty() {
+                    v["kept"] = json!(a.kept);
+                }
+                v
+            })
+            .collect();
+    }
+    answer(&headers, &body)
 }
 
 /// `POST /entity/{id}/erase`: every change set of a local entity, or of the tenant's own

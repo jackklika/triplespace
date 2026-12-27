@@ -7562,6 +7562,24 @@
                           "items": {
                             "type": "string"
                           }
+                        },
+                        "also": {
+                          "type": "array",
+                          "description": "Present when the revision was a file's first version and lost its comment: the record that created the description page in the same request, with the parts it lost (`comment`, and `text` where the upload gave none and the page has a later revision) and, in `kept`, its text where that is the page's latest revision.",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "offset": {
+                                "type": "integer"
+                              },
+                              "parts": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          }
                         }
                       }
                     }

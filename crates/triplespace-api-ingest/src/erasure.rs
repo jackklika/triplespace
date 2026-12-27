@@ -200,6 +200,9 @@ pub struct Erased {
     pub parts: Vec<String>,
     /// What the views were brought to.
     pub rederived: Rederived,
+    /// The records that lost parts with a target, in the same partition: the creation
+    /// of a description page whose first upload was erased (0126 A29).
+    pub also: Vec<Also>,
 }
 
 /// The parts' indices that `erase` names: the core parts where it names none.
@@ -589,6 +592,7 @@ pub async fn erase_own_record(
         offset,
         parts: erase.part_names(),
         rederived,
+        also: Vec::new(),
     })
 }
 
@@ -633,15 +637,148 @@ pub async fn erase(
         },
     )
     .await?;
-    let rederived = rederive(cx, tenant, partition, &erase.offsets(), offset)
+    let mut rederived = rederive(cx, tenant, partition, &erase.offsets(), offset)
         .await
         .map_err(EraseError::Store)?;
     withdraw(cx, tenant, &rederived).await?;
+    // A first upload wrote its comment into the page's creation record too (12 §3.1):
+    // that record's comment goes with the version's, and its text where the text is the
+    // comment (0126 A29, A36).
+    let also = if parts.contains(&COMMENT) {
+        creations(cx, tenant, partition, &erase.offsets()).await?
+    } else {
+        Vec::new()
+    };
+    for creation in &also {
+        let comments = Erase {
+            targets: Targets::Offsets(vec![creation.offset]),
+            parts: Some(creation.parts.iter().map(|p| (*p).to_string()).collect()),
+            reason: erase.reason.clone(),
+            authority: erase.authority.clone(),
+        };
+        let targets = [(creation.offset, indices(&comments)?)];
+        let at = append_erase(
+            store,
+            pipeline,
+            cx,
+            Append {
+                partition,
+                erase: &comments,
+                targets: &targets,
+                page_id: None,
+                comment,
+                actor,
+                now,
+            },
+        )
+        .await?;
+        let more = rederive(cx, tenant, partition, &[creation.offset], at)
+            .await
+            .map_err(EraseError::Store)?;
+        withdraw(cx, tenant, &more).await?;
+        rederived.tags.extend(more.tags);
+        rederived.recomposed.extend(more.recomposed);
+        rederived.partners.extend(more.partners);
+    }
     Ok(Erased {
         offset,
         parts: erase.part_names(),
         rederived,
+        also,
     })
+}
+
+/// A record that loses parts with an erasure's target (0126 A29): the creation of a
+/// description page whose first upload was erased.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Also {
+    /// Its offset in the target's partition.
+    pub offset: u64,
+    /// The parts it lost, by name.
+    pub parts: Vec<&'static str>,
+    /// Parts that hold the same words and stay, by name: the text of the page's latest
+    /// revision, which is erased once the page is edited (01 §5.1).
+    pub kept: Vec<&'static str>,
+}
+
+/// The creation records whose comment is the comment of a first upload among `offsets`
+/// (0126 A29; 12 §3.1): for each upload record that is the first under its page's key,
+/// the page record written just before it in the same request, where that record still
+/// has a comment. A page created before its first upload has a comment of its own, which
+/// stays. Where the upload gave no `text` the comment is the record's text as well: that
+/// goes too (0126 A36), unless it is the text of the page's latest revision, which no
+/// erasure takes (`ts-erase-current`) and which is then named as kept.
+///
+/// 0126 §2 (A35, A36).
+async fn creations(
+    cx: &PgCx,
+    tenant: &str,
+    partition: u64,
+    offsets: &[u64],
+) -> Result<Vec<Also>, EraseError> {
+    let mut out: Vec<Also> = Vec::new();
+    for &offset in offsets {
+        let slot = scatter_log_postgres::log::read(cx, partition, offset)
+            .await
+            .map_err(store_error)?;
+        let Some(record) = slot.record() else {
+            continue;
+        };
+        let h = record.header();
+        if h.payload_type != UPLOAD {
+            continue;
+        }
+        let Some(key) = h.key.as_deref() else {
+            continue;
+        };
+        let records = scatter_log_postgres::log::read_by_key(cx, partition, key)
+            .await
+            .map_err(store_error)?;
+        if records.len() < 2 || records[1].0 != offset {
+            continue;
+        }
+        let (before, creation) = &records[0];
+        let c = creation.header();
+        let comment = creation.body().comment();
+        if c.payload_type != scatter_pages::PAYLOAD_PAGE
+            || c.appended_at != h.appended_at
+            || comment.is_erased()
+            || offsets.contains(before)
+            || out.iter().any(|a| a.offset == *before)
+        {
+            continue;
+        }
+        let mut also = Also {
+            offset: *before,
+            parts: vec!["comment"],
+            kept: Vec::new(),
+        };
+        let same_text = creation
+            .body()
+            .parts()
+            .get(scatter_pages::TEXT_PART)
+            .is_some_and(|text| {
+                matches!(
+                    (text.value(), comment.value()),
+                    (Ok(Some(t)), Ok(Some(c))) if t.as_text().is_some() && t == c
+                )
+            });
+        if same_text {
+            let current = match c.page_id {
+                Some(page) => current_page_revision(cx, tenant, page, *before)
+                    .await
+                    .map_err(store_error)?,
+                None => false,
+            };
+            if current {
+                also.kept.push("text");
+            } else {
+                also.parts.insert(0, "text");
+            }
+        }
+        out.push(also);
+    }
+    Ok(out)
 }
 
 /// What an erasure by subject takes (0006 A39): every revision of one entity or page.
@@ -777,6 +914,7 @@ pub async fn erase_subject(
         offset,
         parts: names,
         rederived,
+        also: Vec::new(),
     })
 }
 
@@ -950,6 +1088,7 @@ pub async fn erase_mirror(
             offset,
             parts: erase.part_names(),
             rederived,
+            also: Vec::new(),
         })
     };
     let hold = append_hold(
@@ -1148,6 +1287,7 @@ async fn erase_thread(
         offset,
         parts: names,
         rederived,
+        also: Vec::new(),
     })
 }
 

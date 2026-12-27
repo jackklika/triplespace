@@ -913,6 +913,8 @@
 	"ts-setting-proposals-max_items-help": "Help text of the setting `proposals.max_items`, under its label on Special:WikiSettings or Special:InstanceSettings. From the settings catalogue (docs/registry/settings.toml).",
 	"ts-setting-proposals-push": "Label of the setting `proposals.push` on Special:WikiSettings or Special:InstanceSettings (ADR 0085 §1, §4). The key is shown beside it.",
 	"ts-setting-proposals-push-help": "Help text of the setting `proposals.push`, under its label on Special:WikiSettings or Special:InstanceSettings. From the settings catalogue (docs/registry/settings.toml).",
+	"ts-setting-purge-keep_days": "Label of the setting `purge.keep_days` on Special:WikiSettings or Special:InstanceSettings (ADR 0085 §1, §4). The key is shown beside it.",
+	"ts-setting-purge-keep_days-help": "Help text of the setting `purge.keep_days`, under its label on Special:WikiSettings or Special:InstanceSettings. From the settings catalogue (docs/registry/settings.toml).",
 	"ts-setting-queries-max_params": "Label of the setting `queries.max_params` on Special:WikiSettings or Special:InstanceSettings (ADR 0085 §1, §4). The key is shown beside it.",
 	"ts-setting-queries-max_params-help": "Help text of the setting `queries.max_params`, under its label on Special:WikiSettings or Special:InstanceSettings. From the settings catalogue (docs/registry/settings.toml).",
 	"ts-setting-queries-max_scope_values": "Label of the setting `queries.max_scope_values` on Special:WikiSettings or Special:InstanceSettings (ADR 0085 §1, §4). The key is shown beside it.",

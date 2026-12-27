@@ -1712,13 +1712,12 @@ async fn an_erased_version_loses_its_bytes() {
 /// each, no column of any table of `view`, `private`, `log` or `ops` holds a text that
 /// was erased, when the erasure answers and once the workers have run.
 ///
-/// Two things stay, and the test says where (0126 A8). A first upload writes two records
-/// in one request, the page's creation and the version, and each carries the upload's
-/// comment (12 §3.1): erasing the version's record erases that record's comment and no
-/// other's, so the other stays until it is erased too. And an erased version's hash is
-/// named by the two queues that act on it: the one that destroys the bytes, until its job
-/// has run, and the purge queue, whose tag for the bytes is the hash and whose rows are
-/// never taken away.
+/// A first upload writes two records in one request, the page's creation and the version,
+/// and each carries the upload's comment (12 §3.1): erasing the version's record takes the
+/// creation record's comment with it (0126 A29, A35). An erased version's hash is named
+/// by the two queues that act on it, and the test says where (0126 A8): the one that
+/// destroys the bytes, until its job has run, and the purge queue, whose tag for the bytes
+/// is the hash, until the queue is pruned (0126 A29, A34).
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::too_many_lines)]
 async fn an_erased_upload_is_in_no_store() {
@@ -1828,66 +1827,54 @@ async fn an_erased_upload_is_in_no_store() {
         "when the version's erasure answers",
     )
     .await;
-    // The comment is still the comment of the record that created the page, and of no
-    // other record: in the log and in that record's row of the activity view.
-    let created = ["log.record.body", "view.activity.comment"];
-    common::held_only(
-        &database,
-        &[FIRST_COMMENT],
-        &created,
-        "when the version's erasure answers",
-    )
-    .await;
-    let holders = client
-        .query(
-            "SELECT partition, \"offset\", payload_type FROM log.record
-              WHERE encode(body, 'escape') LIKE '%' || $1 || '%'",
-            &[&FIRST_COMMENT],
+    // 0126 A29, A35: the record that created the page held the same comment, and lost
+    // it in the same erasure; the answer names it.
+    let answer: serde_json::Value = serde_json::from_slice(&answer).unwrap();
+    let also = answer["erased"]["also"].as_array().expect("the creation");
+    assert_eq!(also.len(), 1, "{answer}");
+    assert_eq!(also[0]["parts"], json!(["comment"]), "{answer}");
+    let creation = client
+        .query_one(
+            "SELECT payload_type FROM log.record WHERE partition = $1 AND \"offset\" = $2",
+            &[
+                &scatter_log_postgres::ids::partition_to_db(partition),
+                &also[0]["offset"].as_i64().unwrap(),
+            ],
         )
         .await
         .unwrap();
-    assert_eq!(holders.len(), 1, "one record holds the comment");
-    assert_eq!(holders[0].get::<_, String>(2), "scatter:v0/page");
-    let creation = (
-        scatter_log_postgres::ids::partition_from_db(holders[0].get::<_, i64>(0)),
-        holders[0].get::<_, i64>(1),
-    );
-    drain().await;
-    common::held_only(&database, &[&old_hash], &[purge], "after the workers ran").await;
-    common::held_only(
-        &database,
-        &[FIRST_COMMENT],
-        &created,
-        "after the workers ran",
-    )
-    .await;
-
-    // That record's comment, erased in its turn: the comment is in no store.
-    let mut comment = body.clone();
-    comment["parts"] = json!(["comment"]);
-    let (status, _, answer) = owner
-        .raw(
-            "POST",
-            &format!("{REST}/record/{}/{}/erase", creation.0, creation.1),
-            &[],
-            Some(comment),
-        )
-        .await;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "{}",
-        String::from_utf8_lossy(&answer)
-    );
+    assert_eq!(creation.get::<_, String>(0), "scatter:v0/page");
     common::held_only(
         &database,
         &[FIRST_COMMENT],
         &[],
-        "when the comment's erasure answers",
+        "when the version's erasure answers",
     )
     .await;
     drain().await;
+    common::held_only(&database, &[&old_hash], &[purge], "after the workers ran").await;
     common::held_only(&database, &[FIRST_COMMENT], &[], "after the workers ran").await;
+    // 0126 A29, A34: the queue's row leaves once it is old enough and every consumer has
+    // passed it. A consumer that has sent nothing keeps every row; one the server does
+    // not run keeps none.
+    client
+        .execute(
+            "INSERT INTO ops.purge_hook (url, position) VALUES ('https://cdn.example/purge', 0)",
+            &[],
+        )
+        .await
+        .unwrap();
+    let behind = ["https://cdn.example/purge".to_string()];
+    let age = std::time::Duration::ZERO;
+    let kept = triplespace_projections::purges::prune(&client, age, &behind)
+        .await
+        .expect("the queue is pruned");
+    assert_eq!(kept, 0, "a consumer has not passed the rows");
+    let pruned = triplespace_projections::purges::prune(&client, age, &[])
+        .await
+        .expect("the queue is pruned");
+    assert!(pruned > 0, "the queue held rows");
+    common::held_only(&database, &[&old_hash], &[], "after the queue was pruned").await;
     common::held_first(&database, &[NAME, TEXT, CATEGORY, COMMENT, &new_hash]).await;
 
     // The page, whole: nothing of the file is in any store.
@@ -1918,6 +1905,108 @@ async fn an_erased_upload_is_in_no_store() {
     drain().await;
     common::held_only(&database, &texts, &[], "after the workers ran").await;
     common::held_only(&database, &hashes, &[purge], "after the workers ran").await;
+}
+
+/// 0126 A29, A36; 01 §5.1: an upload that gives no `text` makes its comment the
+/// description page's first text. Erasing the first version takes the creation record's
+/// comment and, with it, that text, once the page has a later revision; the text of a
+/// page's latest revision stays, and the answer says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_uploads_comment_goes_from_the_pages_first_text() {
+    use axum::http::StatusCode;
+    use serde_json::json;
+    const REST: &str = "/w/rest.php/triplespace/v0";
+    const EDITED: &str = "firsttext9151";
+    const CURRENT: &str = "firsttext9152";
+
+    let Some((database, key_file, blobs)) = setup("tsuploadtext_test").await else {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    };
+    let (_app, router) = site_app(&database, &key_file, &blobs).await;
+    let mut owner = Browser {
+        router,
+        cookie: None,
+    };
+    owner.login("Owner", "owner-secret-1234").await;
+    let token = owner.csrf().await;
+    let client = triplespace_cli::common::connect(&database).await.unwrap();
+    let mut versions = Vec::new();
+    for (name, comment, seed) in [
+        ("Edited9151.png", EDITED, 41),
+        ("Current9152.png", CURRENT, 42),
+    ] {
+        let bytes = png(seed);
+        let r = owner
+            .multipart(
+                "upload",
+                &[
+                    ("filename", name),
+                    ("comment", comment),
+                    ("ignorewarnings", "1"),
+                    ("token", &token),
+                ],
+                Some(&bytes),
+            )
+            .await;
+        assert_eq!(r["upload"]["result"], "Success", "{r}");
+        let row = client
+            .query_one(
+                "SELECT partition, \"offset\" FROM view.file_version
+                  WHERE tenant = $1 AND sha256 = $2",
+                &[&TENANT, &scatter_blob::Sha256::of(&bytes).hex()],
+            )
+            .await
+            .unwrap();
+        versions.push((
+            scatter_log_postgres::ids::partition_from_db(row.get::<_, i64>(0)),
+            row.get::<_, i64>(1),
+        ));
+    }
+    let r = owner
+        .post_api(
+            "action=edit",
+            &format!(
+                "title=File:Edited9151.png&text=A+description.&token={}",
+                enc(&token)
+            ),
+        )
+        .await;
+    assert_eq!(r["edit"]["result"], "Success", "{r}");
+
+    let body = json!({"reason": "privacy", "authority": "ticket:8", "token": token});
+    let mut also = Vec::new();
+    for (partition, offset) in versions {
+        let (status, _, answer) = owner
+            .raw(
+                "POST",
+                &format!("{REST}/record/{partition}/{offset}/erase"),
+                &[],
+                Some(body.clone()),
+            )
+            .await;
+        let answer = String::from_utf8_lossy(&answer).into_owned();
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        also.push(answer["erased"]["also"][0].clone());
+    }
+    // The page that was edited since: its first text went with the comment.
+    assert_eq!(also[0]["parts"], json!(["text", "comment"]), "{}", also[0]);
+    assert!(also[0].get("kept").is_none(), "{}", also[0]);
+    common::held_only(&database, &[EDITED], &[], "when the erasure answers").await;
+    // The page whose first revision is its latest: the comment went, and the text is
+    // what the page says now.
+    assert_eq!(also[1]["parts"], json!(["comment"]), "{}", also[1]);
+    assert_eq!(also[1]["kept"], json!(["text"]), "{}", also[1]);
+    let holders: i64 = client
+        .query_one(
+            "SELECT count(*) FROM log.record WHERE encode(body, 'escape') LIKE '%' || $1 || '%'",
+            &[&CURRENT],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(holders, 1, "one record holds the text");
 }
 
 /// What a public answer at `path` carries in `Cache-Tag` beside its tenant's tag.

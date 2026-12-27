@@ -86,6 +86,36 @@ pub async fn queue<C: PgClient>(
     Ok(())
 }
 
+/// Deletes the rows of the queue queued more than `age` ago that every consumer in
+/// `consumers` has passed (0126 A29, A34), and answers how many. A consumer is a row of
+/// `ops.purge_hook`, named by its `url`: the hook's URL, or L1's name. One with no row
+/// has read nothing and begins at the queue's end, so it holds nothing back; with no
+/// consumer at all the age alone decides.
+///
+/// A tag can name what an erasure took, as a file's does by its hash, so the queue is
+/// not left to keep it (0126 §2, A34).
+///
+/// # Errors
+///
+/// The database's.
+pub async fn prune<C: PgClient>(
+    cx: &C,
+    age: std::time::Duration,
+    consumers: &[String],
+) -> Result<u64, String> {
+    let seconds = i64::try_from(age.as_secs()).map_err(|e| e.to_string())?;
+    cx.execute(
+        "DELETE FROM ops.purge
+         WHERE at < now() - make_interval(secs => $1::bigint::double precision)
+           AND id <= coalesce(
+                 (SELECT min(position) FROM ops.purge_hook WHERE url = ANY($2)),
+                 9223372036854775807)",
+        &[&seconds, &consumers],
+    )
+    .await
+    .map_err(|e| describe(&e))
+}
+
 /// Queues the tag of each dump of `tenant` among `names`, which were found withdrawn,
 /// that has not been queued before (09 §9.7; 0118 A28): a proxy that kept a file of the
 /// dump under its long life drops it. Returns the dumps queued. The record that a dump's
