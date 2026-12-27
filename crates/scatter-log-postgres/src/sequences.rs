@@ -232,9 +232,9 @@ const DRAWN: u64 = 10_000;
 ///
 /// Others draw from the sequence meanwhile, and no lock holds them off, so a value read
 /// from it is out of date at once: setting it to that value would hand out again what they
-/// drew. A floor within [`DRAWN`] of the sequence is reached by drawing up to it, which
+/// drew. A floor within `DRAWN` of the sequence is reached by drawing up to it, which
 /// can only raise it. One further ahead is set, which would lower the sequence only if
-/// more than [`DRAWN`] values were drawn while this statement ran. Two floors of one
+/// more than `DRAWN` values were drawn while this statement ran. Two floors of one
 /// tenant do not meet: an adoption sets them in the unit of work that starts its job, whose
 /// record holds the tenant's `log` partition.
 pub async fn floor<C: PgClient>(
