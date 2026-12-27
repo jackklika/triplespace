@@ -257,7 +257,9 @@ async fn origin_is_fixed_at_creation_not_at_first_checkpoint() {
     //    its first checkpoint's origin for every later one (0006 A29).
     execute(
         &database,
-        "UPDATE log.partition SET origin = NULL WHERE tenant = 'wiki' AND name = 'config'",
+        "ALTER TABLE log.partition DISABLE TRIGGER append_only_update;
+         UPDATE log.partition SET origin = NULL WHERE tenant = 'wiki' AND name = 'config';
+         ALTER TABLE log.partition ENABLE TRIGGER append_only_update",
     )
     .await;
     grow(&database, &key_file, "8").await;
@@ -281,8 +283,10 @@ async fn origin_is_fixed_at_creation_not_at_first_checkpoint() {
     //    the pre-A29 behaviour, kept for such partitions alone.
     execute(
         &database,
-        "DELETE FROM log.checkpoint WHERE partition IN
-           (SELECT partition FROM log.partition WHERE tenant = 'wiki' AND name = 'config')",
+        "ALTER TABLE log.checkpoint DISABLE TRIGGER append_only_delete;
+         DELETE FROM log.checkpoint WHERE partition IN
+           (SELECT partition FROM log.partition WHERE tenant = 'wiki' AND name = 'config');
+         ALTER TABLE log.checkpoint ENABLE TRIGGER append_only_delete",
     )
     .await;
     grow(&database, &key_file, "9").await;

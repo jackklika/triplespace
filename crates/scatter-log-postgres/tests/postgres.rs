@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use scatter_integrity::checkpoint::Checkpoint;
 use scatter_integrity::checkpoints::{CheckpointStore, checkpoint, segment_manifest};
 use scatter_integrity::proof::{verify_consistency, verify_inclusion};
-use scatter_log::body::{ATTESTATION, COMMENT};
+use scatter_log::body::{ATTESTATION, COMMENT, Part};
 use scatter_log::conformance::{self, draft};
 use scatter_log::header::Header;
 use scatter_log::store::{LogStore, Slot};
@@ -115,6 +115,18 @@ fn skipped() -> bool {
         return true;
     }
     false
+}
+
+/// Runs `sql`, which rewrites `log.{table}` as nothing but damage does: the triggers that
+/// refuse it (0013 A126) are set aside while it runs, which only the tables' owner may do.
+async fn rewritten(tx: &tokio_postgres::Transaction<'_>, table: &str, sql: &str) {
+    tx.batch_execute(&format!(
+        "ALTER TABLE log.{table} DISABLE TRIGGER append_only_update;
+         {sql};
+         ALTER TABLE log.{table} ENABLE TRIGGER append_only_update;"
+    ))
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -379,11 +391,13 @@ async fn checkpoints_in_rows() {
         return;
     }
     let key = ed25519_dalek::SigningKey::from_bytes(&[3; 32]);
-    let mut store = PgLog::new(fresh().await);
-    store
-        .create_partition(9, Segments::new(1).unwrap())
+    let client = fresh().await;
+    // By its row: the contract's partitions are `hashed`, which has no checkpoints.
+    let info = scatter_log_postgres::partition::PartitionInfo::unnamed(9);
+    log::create_partition(&client, 9, Segments::new(1).unwrap(), &info)
         .await
         .unwrap();
+    let mut store = PgLog::new(client);
     let mut cps = PgCheckpoints::new(reconnect_same(store.client()).await);
     for n in 0..5 {
         store.append(9, draft(n)).await.unwrap();
@@ -1292,12 +1306,12 @@ async fn partition_policies_are_enforced() {
         .await
         .unwrap();
 
-    tx.execute(
+    rewritten(
+        &tx,
+        "partition",
         "UPDATE log.partition SET hash = 'blake3' WHERE partition = 33",
-        &[],
     )
-    .await
-    .unwrap();
+    .await;
     let want = "partition `kept`: hash function `blake3` is not one this release computes";
     refused(log::head(&tx, 33).await.unwrap_err(), want);
     refused(log::read(&tx, 33, 0).await.unwrap_err(), want);
@@ -1361,14 +1375,14 @@ async fn a_tampered_body_is_refused_on_every_read() {
             .unwrap();
     }
     // Offset 0 takes offset 1's body: valid canonical CBOR, under the wrong commitment.
-    tx.execute(
+    rewritten(
+        &tx,
+        "record",
         "UPDATE log.record SET body = (SELECT body FROM log.record
            WHERE partition = 35 AND \"offset\" = 1)
          WHERE partition = 35 AND \"offset\" = 0",
-        &[],
     )
-    .await
-    .unwrap();
+    .await;
     let mismatch = |e: StoreError| {
         assert!(
             matches!(
@@ -1497,12 +1511,12 @@ async fn the_reads_other_crates_make_check_the_hash() {
         None
     );
 
-    tx.execute(
+    rewritten(
+        &tx,
+        "partition",
         "UPDATE log.partition SET hash = 'blake3' WHERE partition = 41",
-        &[],
     )
-    .await
-    .unwrap();
+    .await;
     let refused = |e: StoreError| {
         let StoreError::Refused(why) = e else {
             panic!("{e:?}")
@@ -1550,4 +1564,189 @@ async fn the_reads_other_crates_make_check_the_hash() {
         registry::describe(&tx, 41).await.unwrap().unwrap().hash,
         "blake3"
     );
+}
+
+/// 0013 §2, A126; 03 §2.4: the database refuses every change of the log but an append, an
+/// erasure, and a compaction of a `latest` partition, whoever asks: this test connects as
+/// the owner of the tables.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn the_database_refuses_to_rewrite_the_log() {
+    use scatter_log::registry::{History, Integrity};
+    const KEPT: &str = "log.record_0000000000000033";
+    if skipped() {
+        return;
+    }
+    let mut client = fresh().await;
+    // A second run of the migrations leaves the triggers as they are.
+    migrate(&client).await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    let segments = Segments::new(1).unwrap();
+    let mut kept = scatter_log_postgres::partition::PartitionInfo::unnamed(0x33);
+    kept.history = History::Full;
+    kept.integrity = Integrity::Logged;
+    kept.origin = Some("h/log/kept".into());
+    log::create_partition(&tx, 0x33, segments, &kept)
+        .await
+        .unwrap();
+    let mirror = scatter_log_postgres::partition::PartitionInfo::compactable(0x34);
+    log::create_partition(&tx, 0x34, segments, &mirror)
+        .await
+        .unwrap();
+    for p in [0x33, 0x34] {
+        for n in 0..4 {
+            log::append(&tx, p, draft(n), &scatter_log_postgres::check::Unchecked)
+                .await
+                .unwrap();
+        }
+        tx.batch_execute(&format!(
+            "INSERT INTO log.checkpoint VALUES ({p}, 1, '', '', '', now());
+             INSERT INTO log.segment_manifest VALUES ({p}, 0, '', '', now())"
+        ))
+        .await
+        .unwrap();
+    }
+    // An erasure, of a part at a time and of one already erased.
+    log::erase_parts(&tx, 0x33, 1, &[0], Some(2)).await.unwrap();
+    log::erase_parts(&tx, 0x33, 1, &[0, 1], Some(3))
+        .await
+        .unwrap();
+    // A compaction, by key and by offset.
+    let first = tx
+        .query_one(
+            "SELECT key FROM log.record WHERE partition = 52 AND \"offset\" = 0",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get::<_, Option<String>>(0);
+    assert!(first.is_some());
+    log::compact(&tx, 0x34, &[0]).await.unwrap();
+
+    let mut refused: Vec<String> = [
+        "\"offset\" = 9",
+        "appended_at = 1",
+        "payload_type = 'x'",
+        "key = 'x'",
+        "key = NULL",
+        "commitment = ''",
+        "revid = 9",
+        "logid = 9",
+        "page_id = 9",
+        "header = ''",
+        "leaf = ''",
+        "body = ''",
+        // With an erasure beside it, and in the partition's own table.
+        "erased = 1, header = ''",
+        "partition = 52",
+    ]
+    .iter()
+    .flat_map(|set| {
+        ["log.record", KEPT].map(|table| {
+            format!("UPDATE {table} SET {set} WHERE partition = 51 AND \"offset\" = 0")
+        })
+    })
+    .collect();
+    refused.extend(
+        [
+            // An erased part comes back, or the body of an erased record changes again.
+            "UPDATE log.record SET erased = 0 WHERE partition = 51 AND \"offset\" = 1",
+            "UPDATE log.record SET erased = 2 WHERE partition = 51 AND \"offset\" = 1",
+            "UPDATE log.record SET body = '' WHERE partition = 51 AND \"offset\" = 1",
+            "DELETE FROM log.record WHERE partition = 51 AND \"offset\" = 0",
+            "DELETE FROM log.record_0000000000000033",
+            "UPDATE log.partition SET next_offset = 3 WHERE partition = 51",
+            "UPDATE log.partition SET history = 'latest' WHERE partition = 51",
+            "UPDATE log.partition SET integrity = 'hashed' WHERE partition = 51",
+            "UPDATE log.partition SET name = 'x' WHERE partition = 51",
+            "UPDATE log.partition SET tenant = 'x' WHERE partition = 51",
+            "UPDATE log.partition SET hash = 'x' WHERE partition = 51",
+            "UPDATE log.partition SET segment_k = 9 WHERE partition = 51",
+            "UPDATE log.partition SET export = 'public' WHERE partition = 51",
+            "UPDATE log.partition SET graph_iri = 'x' WHERE partition = 51",
+            "UPDATE log.partition SET partition = 53 WHERE partition = 51",
+            "UPDATE log.partition SET origin = 'x' WHERE partition = 51",
+            "UPDATE log.partition SET origin = NULL WHERE partition = 51",
+            "DELETE FROM log.partition WHERE partition = 51",
+            "UPDATE log.merkle_node SET hash = '' WHERE partition = 51",
+            "DELETE FROM log.merkle_node WHERE partition = 51",
+            "DELETE FROM log.merkle_node WHERE partition = 52",
+            "UPDATE log.checkpoint SET signed_note = 'x' WHERE partition = 51",
+            "DELETE FROM log.checkpoint WHERE partition = 51",
+            "UPDATE log.segment_manifest SET signed_note = 'x' WHERE partition = 51",
+            "DELETE FROM log.segment_manifest WHERE partition = 52",
+            "TRUNCATE log.partition CASCADE",
+            "TRUNCATE log.record",
+            "TRUNCATE log.merkle_node",
+            "TRUNCATE log.checkpoint",
+            "TRUNCATE log.segment_manifest",
+        ]
+        .map(str::to_string),
+    );
+    for sql in &refused {
+        tx.batch_execute("SAVEPOINT s").await.unwrap();
+        let e = match tx.batch_execute(sql).await {
+            Ok(()) => panic!("done: {sql}"),
+            Err(e) => e,
+        };
+        let e = e.as_db_error().unwrap_or_else(|| panic!("{sql}: {e}"));
+        assert_eq!(e.code().code(), "LOGAO", "{sql}: {e}");
+        assert!(e.message().starts_with("log-append-only: "), "{sql}: {e}");
+        tx.batch_execute("ROLLBACK TO s").await.unwrap();
+    }
+
+    // An origin not recorded before is filled in, once.
+    tx.batch_execute(
+        "UPDATE log.partition SET origin = 'h/log/mirror' WHERE partition = 52;
+         UPDATE log.partition SET next_offset = next_offset WHERE partition = 52",
+    )
+    .await
+    .unwrap();
+    // The log goes on, and a partition whose record table is dropped goes whole.
+    log::append(&tx, 0x33, draft(4), &scatter_log_postgres::check::Unchecked)
+        .await
+        .unwrap();
+    tx.batch_execute(
+        "DROP TABLE log.record_0000000000000034;
+         DELETE FROM log.merkle_node WHERE partition = 52;
+         DELETE FROM log.checkpoint WHERE partition = 52;
+         DELETE FROM log.segment_manifest WHERE partition = 52;
+         DELETE FROM log.partition WHERE partition = 52",
+    )
+    .await
+    .unwrap();
+    assert_eq!(log::partitions(&tx).await.unwrap(), [0x33]);
+}
+
+/// 0013 A126: the mask of erased parts has one bit for every part from the sixteenth on,
+/// so a second erasure among those does not show in it, and is not refused.
+#[tokio::test]
+async fn parts_past_the_mask_are_erased_one_at_a_time() {
+    if skipped() {
+        return;
+    }
+    let mut client = fresh().await;
+    let tx = client.transaction().await.unwrap();
+    let info = scatter_log_postgres::partition::PartitionInfo::compactable(0x35);
+    log::create_partition(&tx, 0x35, Segments::new(1).unwrap(), &info)
+        .await
+        .unwrap();
+    let mut d = draft(0);
+    for n in d.body.parts().len()..20 {
+        let part = Part::of(&scatter_log::cbor::Value::text(&format!("part {n}"))).unwrap();
+        d.body.push(part).unwrap();
+    }
+    log::append(&tx, 0x35, d, &scatter_log_postgres::check::Unchecked)
+        .await
+        .unwrap();
+    for part in [16, 18, 17, 3] {
+        log::erase_parts(&tx, 0x35, 0, &[part], None).await.unwrap();
+    }
+    let Slot::Record(r) = log::read(&tx, 0x35, 0).await.unwrap() else {
+        panic!("the record is there")
+    };
+    let erased: Vec<usize> = (0..20)
+        .filter(|n| r.body().part(*n).unwrap().is_erased())
+        .collect();
+    assert_eq!(erased, [3, 16, 17, 18]);
 }

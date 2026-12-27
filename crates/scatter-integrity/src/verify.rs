@@ -53,8 +53,12 @@ pub struct Verify<'a> {
     pub partition: u64,
     /// The checkpoint origin line of the partition.
     pub origin: &'a str,
-    /// The instance key chain the checkpoints are signed under.
+    /// The key chain the partition is signed under: the tenant's own for a tenant's
+    /// partition, wherever its `config` can be read, else the instance's (01 §8.3).
     pub chain: &'a KeyChain,
+    /// The instance's own chain, for a tenant's `config` partition that is checked beside
+    /// it: the tenant's chain must be a copy of it ([`KeyChain::is_copy_of`]).
+    pub instance_chain: Option<&'a KeyChain>,
     /// How deep to go.
     pub level: Level,
     /// The public key of an actor's signing key by key ID, for client signatures; with
@@ -387,12 +391,13 @@ pub async fn verify<S: LogStore, C: CheckpointStore>(
     check_manifests(store, checkpoints, what, &leaves, &mut report).await;
 
     if what.is_config {
-        let mut chain = KeyChain::new();
-        for r in &key_records {
-            if let Err(e) = chain.push(r) {
-                report.problems.push(Problem::Chain(e));
-                break;
-            }
+        let own = KeyChain::from_records(&key_records);
+        let copied = own.and_then(|own| match what.instance_chain {
+            Some(instance) => own.is_copy_of(instance),
+            None => Ok(()),
+        });
+        if let Err(e) = copied {
+            report.problems.push(Problem::Chain(e));
         }
     }
 
@@ -546,16 +551,15 @@ fn check_signature(record: &Record, what: &Verify<'_>, report: &mut Report) {
             }
         }
         Attestation::Instance { signature, .. } => {
-            // A rotation, and each tenant's copy of it, is signed by the key it replaces,
-            // which was current until the instant it was appended (0006 A54).
-            let at = record.header().appended_at;
-            let at = if what.is_config && KeyChain::is_key_record(record) {
-                at.saturating_sub(1)
-            } else {
-                at
-            };
-            let current = what.chain.current_at(at);
-            if current.is_none_or(|k| k.entry.key_id != signature.key) {
+            // A rotation is signed by the key it replaces, and a tenant's copy of it by the
+            // same, however late it was made: the chain itself is what is checked of those
+            // (0006 A54, A73).
+            let rotation = what.is_config && KeyChain::is_key_record(record);
+            if !rotation
+                && !what
+                    .chain
+                    .signs_at(&signature.key, record.header().appended_at)
+            {
                 report.problems.push(Problem::StaleInstanceKey {
                     offset,
                     key: signature.key.clone(),
@@ -820,6 +824,7 @@ mod tests {
             partition: 7,
             origin: "h/log/local",
             chain,
+            instance_chain: None,
             level,
             actor_keys: None,
             part_names: None,

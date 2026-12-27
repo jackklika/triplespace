@@ -3,7 +3,8 @@
 //! verifies, `triplespace checkpoint` signs only with the new key, and a bundle of the
 //! whole instance verifies across the rotation. Nothing breaks a chain (0006 A70): not two
 //! rotations at once, not a provisioner that outlived one, not a tenant that is frozen
-//! (08 §6.3; 0111 A4).
+//! (08 §6.3; 0111 A4). And a chain found short of a rotation is repaired (0006 A73):
+//! `triplespace key repair`.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,7 @@ use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt as _;
 use scatter_integrity::checkpoint::SignedCheckpoint;
 use scatter_integrity::keys::KeyChain;
+use scatter_log::header::CONFIG_PARTITION;
 use scatter_log::record::Record;
 use tokio_postgres::{Config, NoTls};
 use tower::ServiceExt as _;
@@ -170,6 +172,139 @@ async fn chain_length(database: &str, tenant: Option<&str>) -> usize {
         .expect("the chain verifies")
         .keys()
         .len()
+}
+
+/// Rotates as releases before 0006 A70 could, with no look at any tenant's chain: the
+/// `key:` record goes to the instance's `config`, and a copy to those of `tenants` alone.
+async fn rotate_unchecked(database: &str, old: &Path, new: &Path, tenants: &[&str]) {
+    let db = common::connect(database).await.unwrap();
+    let mut partitions = vec![CONFIG_PARTITION];
+    for slug in tenants {
+        partitions.push(config_of(&db, slug).await);
+    }
+    rotate_in(database, old, new, &partitions, common::now()).await;
+}
+
+/// Appends a rotation dated `t` to each of `partitions`: the first cites the instance's
+/// founding record, the others that first one.
+async fn rotate_in(database: &str, old: &Path, new: &Path, partitions: &[u64], t: u64) {
+    use scatter_integrity::attest::{Authority, instance_attestation};
+    use scatter_log::body::Body;
+    use scatter_log::cbor::Value;
+    use scatter_log::registry::{KeyEntry, PAYLOAD_CONFIG};
+    let db = common::connect(database).await.unwrap();
+    let old = common::signing_key(old).unwrap();
+    let new = common::signing_key(new).unwrap();
+    let operator = common::farm_of(&db).await.unwrap().operator().to_string();
+    let entry = KeyEntry::ed25519(new.verifying_key().to_bytes());
+    let mut authority = tenant::instance_founding(&db).await.unwrap();
+    let mut own: Option<Authority> = None;
+    for &partition in partitions {
+        let (content, comment) = (entry.to_value(), Value::text("rotation"));
+        let attestation =
+            instance_attestation(&old, &operator, &authority, None, true, &content, &comment)
+                .unwrap();
+        let draft = scatter_log::store::Draft {
+            appended_at: t,
+            payload_type: PAYLOAD_CONFIG.into(),
+            key: Some(entry.key()),
+            revid: None,
+            logid: None,
+            page_id: None,
+            body: Body::core(&content, &comment, &attestation).unwrap(),
+        };
+        db.batch_execute("BEGIN").await.unwrap();
+        let appended = scatter_log_postgres::log::append(&db, partition, draft, &*common::rules())
+            .await
+            .unwrap();
+        db.batch_execute("COMMIT").await.unwrap();
+        authority = *own.get_or_insert_with(|| tenant::authority_of(partition, &appended));
+    }
+    tenant::project(
+        database,
+        &common::farm_of(&db).await.unwrap(),
+        common::connect(database).await.unwrap(),
+        partitions,
+    )
+    .await
+    .unwrap();
+}
+
+/// The `config` partition of a tenant.
+async fn config_of(db: &tokio_postgres::Client, tenant: &str) -> u64 {
+    let id: i64 = db
+        .query_one(
+            "SELECT partition FROM log.partition WHERE tenant = $1 AND name = 'config'",
+            &[&tenant],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    scatter_log_postgres::ids::partition_from_db(id)
+}
+
+/// How many records the log holds.
+async fn records(database: &str) -> i64 {
+    let db = common::connect(database).await.unwrap();
+    db.query_one("SELECT count(*) FROM log.record", &[])
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// The IDs of the keys in a tenant's chain, or why it does not verify.
+async fn chain_ids(database: &str, tenant: Option<&str>) -> Result<Vec<String>, String> {
+    let db = common::connect(database).await.unwrap();
+    let keys = triplespace_rdf::bundle::key_records(&db, tenant)
+        .await
+        .unwrap();
+    let chain = KeyChain::from_records(&keys).map_err(|e| e.to_string())?;
+    Ok(chain
+        .keys()
+        .iter()
+        .map(|k| k.entry.key_id.clone())
+        .collect())
+}
+
+/// The problems `verify` finds in a bundle of `scope`, by partition.
+async fn problems(
+    database: &str,
+    scope: log_bundle::Scope,
+    tenant: Option<&str>,
+    out: &Path,
+) -> Vec<String> {
+    log_bundle::export(&log_bundle::Export {
+        database: database.into(),
+        scope,
+        tenant: tenant.map(str::to_string),
+        out: out.to_path_buf(),
+        without_private: true,
+        blobs: None,
+        blob_dir: None,
+    })
+    .await
+    .unwrap();
+    let verified = log_bundle::verify(&log_bundle::Verify {
+        bundle: out.to_path_buf(),
+        level: log_bundle::VerifyLevel::Bodies,
+        records: false,
+        keys: None,
+        blobs: triplespace_cli::blobs::Depth::Presence,
+        blob_dir: None,
+    })
+    .await;
+    match verified {
+        Ok(reports) => reports
+            .iter()
+            .flat_map(|(p, r)| {
+                r.problems
+                    .iter()
+                    .map(|problem| format!("{}: {problem:?}", p.origin))
+            })
+            .collect(),
+        // A bundle whose own key chain is broken does not open.
+        Err(e) => vec![format!("{e:#}")],
+    }
 }
 
 /// Backs the whole instance up to `out` and verifies the bundle, every chain included.
@@ -417,22 +552,7 @@ async fn a_rotation_is_refused_when_a_tenants_chain_is_behind() {
     }
     let (database, dir, old_key) = fresh_instance("behind").await;
     let (new_key, third) = (dir.join("new.key"), dir.join("third.key"));
-    key::rotate(&rotation(&database, &old_key, &new_key))
-        .await
-        .unwrap();
-    // The tenant's copy of the rotation is lost in the database.
-    let db = common::connect(&database).await.unwrap();
-    let n = db
-        .execute(
-            "DELETE FROM log.record r USING log.partition p
-             WHERE p.partition = r.partition AND p.name = 'config' AND p.tenant = $1
-               AND r.\"offset\" = (SELECT max(\"offset\") FROM log.record
-                                 WHERE partition = p.partition AND key LIKE 'key:%')",
-            &[&TENANT],
-        )
-        .await
-        .unwrap();
-    assert_eq!(n, 1);
+    rotate_unchecked(&database, &old_key, &new_key, &[]).await;
     let refused = format!(
         "{:#}",
         key::rotate(&rotation(&database, &new_key, &third))
@@ -441,6 +561,7 @@ async fn a_rotation_is_refused_when_a_tenants_chain_is_behind() {
     );
     assert!(refused.contains(TENANT), "{refused}");
     assert!(refused.contains("Nothing was written"), "{refused}");
+    assert!(refused.contains("triplespace key repair"), "{refused}");
     assert!(!third.exists());
     assert_eq!(chain_length(&database, None).await, 2);
     let _ = std::fs::remove_dir_all(&dir);
@@ -506,5 +627,212 @@ async fn frozen_tenants_take_the_rotation_and_stay_frozen_when_restored() {
             .await
             .unwrap_or_else(|e| panic!("{which}: a tenant that is not frozen takes writes: {e}"));
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 01 §4.3; 0006 A73: `key repair` appends the rotations a tenant's chain lacks: one at
+/// its end, one in its middle, of a frozen tenant too. Every bundle then verifies, the
+/// tenant's own like the instance's, and the key can be rotated again.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn a_tenants_chain_is_repaired() {
+    use triplespace_api_ingest::tenant_requests::act;
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, dir, k0) = fresh_instance("repaired").await;
+    let holder = provisioner(&database, &k0).await;
+    for slug in ["behind", "gap", "frozen"] {
+        request(&database, &creation(slug)).await;
+    }
+    assert_eq!(holder.pass().await.unwrap().len(), 3);
+    request(&database, &provision::Ask::on(act::FREEZE, "frozen")).await;
+    assert_eq!(holder.pass().await.unwrap().len(), 1);
+    // Of two rotations `behind` misses both, `frozen` the last and `gap` the first.
+    let [k1, k2, k3] = ["k1.key", "k2.key", "k3.key"].map(|f| dir.join(f));
+    rotate_unchecked(&database, &k0, &k1, &[TENANT, "frozen"]).await;
+    rotate_unchecked(&database, &k1, &k2, &[TENANT, "gap"]).await;
+    let whole = chain_ids(&database, None).await.unwrap();
+    assert_eq!(whole.len(), 3);
+    assert!(chain_ids(&database, Some("gap")).await.is_err());
+    let before = problems(&database, log_bundle::Scope::Backup, None, &dir.join("b0")).await;
+    for slug in ["behind", "gap", "frozen"] {
+        assert!(
+            before
+                .iter()
+                .any(|p| p.starts_with(&format!("{slug}.example/log/config: Chain("))),
+            "{slug}: {before:?}"
+        );
+    }
+    assert!(
+        !before.iter().any(|p| p.starts_with(HOST)),
+        "the tenant that missed nothing is clean: {before:?}"
+    );
+
+    let args = |tenant: Option<&str>, dry_run| key::Repair {
+        database: database.clone(),
+        tenant: tenant.map(str::to_string),
+        dry_run,
+    };
+    let expected = [
+        ("behind", &whole[1..]),
+        ("frozen", &whole[2..]),
+        ("gap", &whole[1..2]),
+    ];
+    let as_expected = |mut done: Vec<key::Repaired>, expected: &[(&str, &[String])]| {
+        done.sort_by(|a, b| a.tenant.cmp(&b.tenant));
+        let done: Vec<_> = done
+            .iter()
+            .map(|r| (r.tenant.as_str(), r.keys.as_slice()))
+            .collect();
+        assert_eq!(done, expected);
+    };
+    // A dry run says so and writes nothing; so does a tenant that is not there.
+    let count = records(&database).await;
+    as_expected(key::repair(&args(None, true)).await.unwrap(), &expected);
+    let none = key::repair(&args(Some("none"), false)).await.unwrap_err();
+    assert!(none.to_string().contains("no tenant `none`"), "{none:#}");
+    assert_eq!(records(&database).await, count);
+    // One tenant, then the rest, then nothing.
+    as_expected(
+        key::repair(&args(Some("gap"), false)).await.unwrap(),
+        &expected[2..],
+    );
+    as_expected(
+        key::repair(&args(None, false)).await.unwrap(),
+        &expected[..2],
+    );
+    as_expected(key::repair(&args(None, false)).await.unwrap(), &[]);
+    assert_eq!(records(&database).await, count + 4);
+    for slug in [TENANT, "behind", "gap", "frozen"] {
+        assert_eq!(
+            chain_ids(&database, Some(slug)).await.as_ref(),
+            Ok(&whole),
+            "{slug}"
+        );
+    }
+
+    // The next rotation goes to every tenant, and what the instance key signs since does.
+    let rotated = key::rotate(&rotation(&database, &k2, &k3)).await.unwrap();
+    assert_eq!(rotated.tenants.len(), 4);
+    let holder = provisioner(&database, &k3).await;
+    request(&database, &provision::Ask::on(act::FREEZE, "gap")).await;
+    assert_eq!(holder.pass().await.unwrap().len(), 1);
+    log_bundle::checkpoint(&log_bundle::Checkpoint {
+        database: database.clone(),
+        key_file: k3.clone(),
+        tenant: None,
+    })
+    .await
+    .unwrap();
+    let none: Vec<String> = Vec::new();
+    assert_eq!(
+        problems(&database, log_bundle::Scope::Backup, None, &dir.join("b1")).await,
+        none
+    );
+    for slug in [TENANT, "behind", "gap", "frozen"] {
+        assert_eq!(
+            problems(
+                &database,
+                log_bundle::Scope::Export,
+                Some(slug),
+                &dir.join(slug)
+            )
+            .await,
+            none,
+            "{slug}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 01 §4.3; 0006 A73: a tenant founded with a key the instance had left, which signed its
+/// first records, is repaired: both keys signed there, each in its time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tenant_founded_with_a_key_already_left_is_repaired() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, dir, k0) = fresh_instance("left").await;
+    let db = common::connect(&database).await.unwrap();
+    // As before 0006 A70, a provisioner went on with the key a rotation had replaced: the
+    // rotation is dated before the tenant's first record.
+    let holder = provisioner(&database, &k0).await;
+    request(&database, &creation("beta")).await;
+    let since = common::now();
+    assert_eq!(holder.pass().await.unwrap().len(), 1);
+    let first = config_of(&db, TENANT).await;
+    let k1 = dir.join("k1.key");
+    rotate_in(&database, &k0, &k1, &[CONFIG_PARTITION, first], since).await;
+    let config = config_of(&db, "beta").await;
+    let done = key::repair(&key::Repair {
+        database: database.clone(),
+        tenant: None,
+        dry_run: false,
+    })
+    .await
+    .unwrap();
+    assert_eq!(done.len(), 1, "{done:?}");
+    let keys = triplespace_rdf::bundle::key_records(&db, Some("beta"))
+        .await
+        .unwrap();
+    let copy = &keys[1];
+    assert_eq!(copy.header().partition, config);
+    assert!(keys[0].header().appended_at > since, "founded too late");
+    let chain = KeyChain::from_records(&keys).unwrap();
+    assert_eq!(chain.keys()[1].since, since);
+    assert_eq!(chain.keys()[1].taken, copy.header().appended_at);
+    // The tenant's log is sound. The instance's says what it has always said: the left key
+    // signed the `tenant:` record there, after the rotation in the same partition.
+    let found = problems(
+        &database,
+        log_bundle::Scope::Export,
+        Some("beta"),
+        &dir.join("beta"),
+    )
+    .await;
+    assert_eq!(found, Vec::<String>::new());
+    let found = problems(&database, log_bundle::Scope::Backup, None, &dir.join("all")).await;
+    assert!(
+        matches!(&found[..], [one] if one.starts_with(&format!("{HOST}/instance/log/config: StaleInstanceKey"))),
+        "{found:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 01 §4.3; 0006 A73: a chain that holds a key the instance never rotated to is not made
+/// right by appending to it: the repair refuses, and writes nothing to any tenant.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chain_with_a_foreign_key_is_not_repaired() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, dir, k0) = fresh_instance("foreign").await;
+    let holder = provisioner(&database, &k0).await;
+    for slug in ["alpha", "beta"] {
+        request(&database, &creation(slug)).await;
+    }
+    assert_eq!(holder.pass().await.unwrap().len(), 2);
+    rotate_unchecked(&database, &k0, &dir.join("k1.key"), &[TENANT]).await;
+    // Signed by the key the tenant knows, but not the instance's rotation.
+    let db = common::connect(&database).await.unwrap();
+    let beta = config_of(&db, "beta").await;
+    let other = dir.join("other.key");
+    rotate_in(&database, &k0, &other, &[beta], common::now()).await;
+    let count = records(&database).await;
+    let refused = key::repair(&key::Repair {
+        database: database.clone(),
+        tenant: None,
+        dry_run: false,
+    })
+    .await
+    .unwrap_err();
+    let refused = format!("{refused:#}");
+    assert!(refused.contains("`beta`"), "{refused}");
+    assert!(refused.contains("Nothing was written"), "{refused}");
+    assert_eq!(records(&database).await, count);
     let _ = std::fs::remove_dir_all(&dir);
 }

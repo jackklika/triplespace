@@ -45,10 +45,9 @@ pub fn origin_under(base: &str, tenant: Option<&str>, name: &str) -> String {
 }
 
 impl PartitionInfo {
-    /// The row a partition gets when only its ID is known, as the `LogStore` contract's
-    /// `create_partition` creates it: an instance partition named after its ID, logged
-    /// and full, exported internally. The write path registers partitions with their
-    /// registry rows instead.
+    /// The row a partition gets when only its ID is known: an instance partition named
+    /// after its ID, logged and full, exported internally. The write path registers
+    /// partitions with their registry rows instead.
     #[must_use]
     pub fn unnamed(partition: u64) -> Self {
         Self {
@@ -60,6 +59,20 @@ impl PartitionInfo {
             export: Export::Internal,
             hash: scatter_log::registry::HASH_SHA256.into(),
             origin: None,
+        }
+    }
+
+    /// The row the `LogStore` contract's `create_partition` creates: [`unnamed`], but
+    /// `latest` and `hashed`, since the contract lets any partition be compacted and the
+    /// database lets only a `latest` one (0013 A126).
+    ///
+    /// [`unnamed`]: Self::unnamed
+    #[must_use]
+    pub fn compactable(partition: u64) -> Self {
+        Self {
+            history: History::Latest,
+            integrity: Integrity::Hashed,
+            ..Self::unnamed(partition)
         }
     }
 }

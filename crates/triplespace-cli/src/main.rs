@@ -125,7 +125,8 @@ enum Command {
         #[command(subcommand)]
         command: backup_key::BackupKey,
     },
-    /// The instance key: rotate it (01 §4.3; 0006 A54).
+    /// The instance key: rotate it, or repair a tenant's copy of its chain (01 §4.3;
+    /// 0006 A54, A73).
     Key {
         #[command(subcommand)]
         command: key::Key,

@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-26
-- **Updated:** 2026-12-27 (A125)
+- **Updated:** 2026-12-27 (A126)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0004](0004-identity-clusters-and-equivalence.md), [0007](0007-actor-identity.md), [0009](0009-keyed-entity-types-and-domain.md), [0014](0014-caches-and-search.md)
 
@@ -1170,3 +1170,12 @@ Replaced text: none.
 - **Summary:** Compaction reads which keys are retained after it has locked the partition, from `view.graph_state` as well as `view.entity`, and matches a keyed entity by its surrogate. A review of chapter 01 found three ways it could thin an entity a tenant had already retained (05 §2.2). It read the retained keys before it waited for the lock, so a `retain` that committed meanwhile was not seen. It read them from `view.entity.retention`, which a server writes only when it composes the record, after the commit, and not at all while the composition fails. And it compared a record's key with entity IDs, so a keyed entity, whose key is its surrogate (`domain#1`), was never exempt. The local graph's state is written by the transaction that appends the `retain`, so it says so at once. Either table naming the policy exempts the entity: a state older than `view.graph_state` is in the entity's row alone, and where the two differ for a moment keeping too much is the side that loses nothing, since the next compaction removes it. What earlier compactions removed is not brought back. Chapter text: 01 §6.
 
 Replaced text: none.
+
+### A126. The database refuses to rewrite the log
+
+- **Date:** 2026-12-27
+- **Source:** Direct: Claude, while building the append-only enforcement James asked for, 2026-12-27; unconfirmed
+- **Change:** amends §2, §4
+- **Summary:** Triggers on the tables of `log` refuse every change but an append, an erasure, a compaction of a `latest` partition and the dropping of an erased tenant, and each role holds on `log` only what it uses. Until now only the code kept the log append-only: `ts_server`, `ts_accounts`, `ts_notify` and `ts_federation` could each update or delete any row. James asked for the database to enforce it; the rules are Claude's, in five calls. (1) Triggers decide, and the grants narrow who may ask: an erasure and a compaction need `UPDATE` and `DELETE` on `log.record`, so grants alone could not tell them from a rewrite, and a small install connects as the owner, whom grants do not hold. (2) The rules are what 01 and §2 already say of each table, and an operation not built yet that rewrites rows (repacking, 0058 §10; an anchor's proof, 0123 §7) widens them when it is built. (3) What a trigger would need the body's encoding to judge is left to the commitment and the tree, which every read and `verify` check. (4) The notifier and the federation service read the log; neither has ever written it. `ts_accounts` keeps `DELETE`, since it runs the followers' jobs, which compact mirrors. (5) The owner can set a trigger aside: that is the operator's to do, and `verify` is what shows it. The partitions the `LogStore` contract creates by ID alone are now `latest` and `hashed`, since the contract compacts them; no product code creates one. The text of 03 §2.2 that said an append rewrites the tree's right edge was wrong: only complete nodes are stored. Measured on Postgres 18, the triggers add about 16 µs to an append's update of `next_offset`, under 1 µs to an erasure and about 3 µs to each row a compaction deletes. Chapter text: 01 §1.3; 03 §1.2, §2.2, §2.4.
+
+Replaced text: 01 §1.3; 03 §2.2.
