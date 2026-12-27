@@ -13,6 +13,7 @@ use clap::{Args, Subcommand};
 use scatter_log::header::CONFIG_PARTITION;
 use scatter_log::registry::GraphRegistry;
 use std::path::PathBuf;
+use triplespace_api_ingest::instance_act::hold_key;
 
 use crate::common::{connect, farm_of, now};
 use crate::instance::open_graph;
@@ -71,10 +72,10 @@ async fn add(args: Add) -> Result<()> {
     let founding = instance_founding(&client).await?;
     let attest = provision(&key, &farm, &founding);
     let registry = GraphRegistry::embedded();
-    let partition = tenant::transaction(
-        &client,
-        open_graph(&client, &registry, &name, &farm.base, now(), &attest),
-    )
+    let partition = tenant::transaction(&client, async {
+        hold_key(&client, &key).await?;
+        open_graph(&client, &registry, &name, &farm.base, now(), &attest).await
+    })
     .await?;
     tenant::project(
         &args.database,

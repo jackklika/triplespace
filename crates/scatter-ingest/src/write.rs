@@ -470,17 +470,17 @@ pub async fn write_to<S: IngestStore>(
         .ok_or_else(|| IngestError::Adapter(format!("`{}` has no subject", op.name())))?;
     // A held key of a mirror is not written (01 §5.4; 0006 A66). The partition is locked
     // first, so that a takedown is seen here or waits for this write and erases it.
-    if let (Graph::Mirror(_), Subject::Entity(id)) = (graph, &subject)
-        && {
-            store.lock_partition(cx, partition).await?;
-            true
+    let mirror = matches!(graph, Graph::Mirror(_));
+    if mirror {
+        store.lock_partition(cx, partition).await?;
+        if let Subject::Entity(id) = &subject
+            && !store
+                .held(cx, partition, &[id.as_str().to_string()])
+                .await?
+                .is_empty()
+        {
+            return Err(IngestError::Held(id.as_str().to_string()));
         }
-        && !store
-            .held(cx, partition, &[id.as_str().to_string()])
-            .await?
-            .is_empty()
-    {
-        return Err(IngestError::Held(id.as_str().to_string()));
     }
     let key = match &subject {
         Subject::Entity(id) => {
@@ -497,6 +497,12 @@ pub async fn write_to<S: IngestStore>(
         }
         Subject::Page(p) => p.to_string(),
     };
+    // Locked before the base is checked and any ID is taken (01 §2.5, §7; 0015 A78): a
+    // revision ID drawn outside the lock could be appended after a higher one, and two
+    // first writes of a key could each give it a page ID.
+    if !mirror {
+        store.lock_partition(cx, partition).await?;
+    }
     // The base check (0006 §8, A45), and an overwrite's base (0002 §8.2, A50).
     let base = match overwrite_base(store, cx, partition, &key, op).await? {
         Some(base) => base,
@@ -604,10 +610,9 @@ impl Base {
     }
 }
 
-/// The base check of a write to a key (01 §7; implements 0006 §8 (A59)), inside the unit of
-/// work. With
-/// a base, the partition is locked first, so that no record appended after the check
-/// and before the write goes unseen; then a newer record than the base, or with
+/// The base check of a write to a key (01 §7; implements 0006 §8 (A71)), inside the unit of
+/// work, whose lock on the partition the caller has taken, so that no record appended
+/// after the check and before the write goes unseen. A newer record than the base, or with
 /// `absent` any record, is a conflict. Without a base there is nothing to check.
 async fn check_base<S: IngestStore>(
     store: &S,
@@ -619,7 +624,6 @@ async fn check_base<S: IngestStore>(
     if base.offset.is_none() && !base.absent {
         return Ok(());
     }
-    store.lock_partition(cx, partition).await?;
     let Some((latest, _)) = store.latest_for_key(cx, partition, key).await? else {
         return Ok(());
     };
@@ -1226,6 +1230,9 @@ async fn write_entries<S: IngestStore>(
         }
     }
 
+    // Locked before any ID is taken, as [`write_to`] does (0015 A78), so that the block's
+    // IDs follow those of every record before it.
+    store.lock_partition(cx, partition).await?;
     // Page IDs (0015 §2; 0035 §4): the key's; else what its first record in the block
     // brings; else the next ones, in record order, as one write at a time takes them.
     // A record whose page ID is derived from its content asks for nothing.
@@ -1482,8 +1489,20 @@ pub async fn write_raw<S: IngestStore>(
             tenant: owner.to_string(),
             graph: raw.graph.clone(),
         })?;
+    // Before the base is checked and any ID is taken, as [`write_to`] does (0015 A78).
+    store.lock_partition(cx, partition).await?;
     let (key, page_id) = if let Some(key) = raw.key.clone() {
         check_base(store, cx, partition, &key, Base::of(request)).await?;
+        // An erasure moves no key's newest record (0006 A39), so the base check cannot see
+        // that the page was erased while this waited for the lock: written, the record
+        // would put back the text the erasure took, or move a page that is gone (0006 A71).
+        if let Some(latest) = store.erased_page(cx, partition, &key).await? {
+            return Err(IngestError::Conflict {
+                key,
+                base: request.base_offset.unwrap_or(latest),
+                latest,
+            });
+        }
         let page_id = match store.page_id_of(cx, owner, &key).await? {
             Some(p) => p,
             None => match raw.page_id {

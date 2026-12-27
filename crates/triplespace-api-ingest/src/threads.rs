@@ -469,7 +469,9 @@ pub async fn write(
         return Err(ThreadError::NeedsBase(w.op.name()));
     }
 
-    // The thread as its records leave it.
+    // The thread as its records leave it, read under the partition's lock, so that it is
+    // the thread this record is appended to: not one an erasure took meanwhile (0006 A71).
+    store.lock_partition(cx, partition).await?;
     let thread = match w.thread {
         None => None,
         Some(id) => Some(load(cx, partition, tenant, id, request.now).await?),

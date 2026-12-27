@@ -542,7 +542,13 @@ pub async fn verify(
         VerifyLevel::Structure => Level::Structure,
         VerifyLevel::Bodies => Level::Bodies,
     };
-    let reports = bundle.verify(level, None, None).await;
+    let reports = bundle
+        .verify(
+            level,
+            None,
+            Some(&triplespace_projections::erasure::added_parts),
+        )
+        .await;
     Ok(bundle
         .manifest()
         .partitions
@@ -578,6 +584,12 @@ pub async fn run_verify(args: Verify) -> Result<()> {
         );
         for problem in &r.problems {
             println!("    {problem:?}");
+        }
+        if r.claims > 0 {
+            println!(
+                "    {} records kept by compaction for their revision IDs, their parts erased",
+                r.claims
+            );
         }
         // Client signatures are checked against actor keys, which `verify` does not load
         // yet: say how many went unchecked rather than skip them silently (01 §2.4, §8.3).

@@ -73,8 +73,12 @@ strike what stops being true. Implementation status is not kept here (24 §15: `
   keeps it near 15 GB.
 - Ubuntu 24.04's Postgres is 16, and `apt.postgresql.org` may be out of reach: every database test
   then fails at `instance create` with `unrecognized privilege type "maintain"`, since migration
-  0074 grants `MAINTAIN` (Postgres 17). The database tests then run only in CI, whose service
-  container is Postgres 18; say so when reporting (2026-12-19).
+  0074 grants `MAINTAIN` (Postgres 17). conda-forge has Postgres 18, and its host is allowed here:
+  `micromamba create -p /opt/pg18 --override-channels -c https://conda.anaconda.org/conda-forge
+  postgresql=18` (micromamba is a package there too). Create it in the directory it will run from,
+  which the `postgres` user must be able to read, since a copied environment does not start; then
+  `initdb` and `pg_ctl` as `postgres`, on a port of its own (2026-12-27). Without it the database
+  tests run only in CI, whose service container is Postgres 18; say so when reporting.
 - Its Postgres stops when the container is recycled; a "Connection refused" in a test means rerun
   `eval "$(tools/dev_env.sh)"`.
 - It cannot install the pinned Rust toolchain and falls back to stable (`dev_env.sh` says so);

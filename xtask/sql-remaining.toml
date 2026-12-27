@@ -126,7 +126,7 @@ view = 1
 view = 1
 
 ["crates/triplespace-cli/src/tenant.rs"]
-view = 2
+view = 1
 
 ["crates/triplespace-notify/src/lib.rs"]
 view = 8

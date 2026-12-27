@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-16
-- **Updated:** 2026-11-16 (A3)
+- **Updated:** 2026-12-27 (A4)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0015](0015-record-format-and-partition-registry.md), [0079](0079-derived-issuer-codes.md), [0089](0089-the-auth-host-and-instance-logins.md)
 
@@ -193,3 +193,12 @@ Replaced text: 08 §1.4.
   Chapter text: 08 §6.3, §6.6, §7.5, §8.6; 03 §1.2; 19 §6.11; 18 §3.2 (`routes.toml`); 16 §2.3 (`log-events.toml`).
 
 Replaced text: 08 §6.3, §6.6, §8.6.
+
+### A4. A frozen tenant takes the instance's `key:` records
+
+- **Date:** 2026-12-27
+- **Source:** Direct: James, design discussion of 2026-12-27
+- **Change:** amends §10
+- **Summary:** The database lets a `key:` record into the `config` partition of a frozen or deleted tenant, and refuses every other record as before. A rotation gives every tenant its copy in one transaction (0018 A43), so one frozen tenant, or one waiting out the grace period of its deletion, kept the whole instance on its key, a leaked one included. Passing such tenants over was the alternative: their chains would stop at a key the instance has left, and the next rotation would break them for good (0006 A70). The check is in `log.refuse_frozen()`, by payload type, key and partition name, so that a record named `key:…` anywhere else is refused. Chapter text: 01 §4.3; 08 §6.3.
+
+Replaced text: 08 §6.3.

@@ -3,8 +3,9 @@
 //!
 //! - **Freezing** a tenant read-only, as for a move, and **unfreezing** it. Every one of the
 //!   tenant's record tables gets, or loses, a row-level trigger that refuses inserts
-//!   (`log.set_frozen`), so nothing written by any path reaches a frozen tenant's log; the
-//!   server answers its write modules with `readonly` before that.
+//!   (`log.set_frozen`), so nothing written by any path reaches a frozen tenant's log but the
+//!   `key:` record of a rotation, which every tenant's `config` takes (A4); the server answers
+//!   its write modules with `readonly` before that.
 //! - **Deleting** a tenant: frozen, with the status `deleted` and the time it is erased, the
 //!   instance setting `tenants.delete_grace_days` on (90 days by default; 0028 A26), and
 //!   **cancelling** a deletion before then. The primary tenant is neither frozen nor deleted
@@ -19,7 +20,7 @@
 //!
 //! Each act's outcome is a record in the instance `config` naming the request's offset in
 //! `request`: the tenant's next `tenant:` record, with its new `status`, or the `primary`
-//! record; a request is done once one names it. This implements 0111 §10 (A3).
+//! record; a request is done once one names it. This implements 0111 §10 (A4).
 
 use anyhow::{Context, Result};
 use scatter_actors::key::ActorKey;
@@ -28,6 +29,7 @@ use scatter_log::header::CONFIG_PARTITION;
 use scatter_log::registry::PAYLOAD_CONFIG;
 use scatter_log_postgres::{log, sequences};
 use tokio_postgres::Client;
+use triplespace_api_ingest::instance_act::hold_key;
 use triplespace_api_ingest::tenant_requests::{self, act};
 use triplespace_projections::Farm;
 use triplespace_projections::common::PAYLOAD_LOGEVENT;
@@ -90,6 +92,35 @@ async fn owner_of_tenant(client: &Client, slug: &str, actor: &str) -> Result<boo
         .is_some())
 }
 
+/// Attaches or drops the refusing trigger on every record table of the tenant.
+async fn set_frozen(client: &Client, slug: &str, frozen: bool) -> Result<()> {
+    for p in partitions_of(client, slug).await? {
+        client
+            .execute(
+                &format!("SELECT {}($1, $2)", triplespace_db::grants::SET_FROZEN),
+                &[&p, &frozen],
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+/// Freezes the record tables of every tenant its `tenant:` record says is frozen or
+/// deleted, and returns their slugs. The trigger is the database's and no record of the log,
+/// so a restored database has none until this is run on it (01 §8.2; 0103 A19).
+pub(crate) async fn freeze_as_recorded(client: &Client) -> Result<Vec<String>> {
+    let frozen: Vec<String> = tenants::tenants(client)
+        .await?
+        .into_iter()
+        .filter(|t| t.status != "active")
+        .map(|t| t.slug)
+        .collect();
+    for slug in &frozen {
+        set_frozen(client, slug, true).await?;
+    }
+    Ok(frozen)
+}
+
 impl Provisioner {
     /// Checks a request for an act other than creation and carries it out, or refuses it.
     pub(crate) async fn carry_out_act(
@@ -105,19 +136,20 @@ impl Provisioner {
         let ask = &request.ask;
         let t = now();
         transaction(client, async {
+            hold_key(client, &self.key).await?;
             match ask.act() {
                 act::FREEZE => {
-                    self.set_frozen(client, &ask.slug, true).await?;
+                    set_frozen(client, &ask.slug, true).await?;
                     self.set_status(client, farm, request, "frozen", None, t)
                         .await
                 }
                 act::UNFREEZE | act::UNDELETE => {
-                    self.set_frozen(client, &ask.slug, false).await?;
+                    set_frozen(client, &ask.slug, false).await?;
                     self.set_status(client, farm, request, "active", None, t)
                         .await
                 }
                 act::DELETE => {
-                    self.set_frozen(client, &ask.slug, true).await?;
+                    set_frozen(client, &ask.slug, true).await?;
                     let erase_after = t + grace_days(client).await? * MICROS_PER_DAY;
                     self.set_status(client, farm, request, "deleted", Some(erase_after), t)
                         .await
@@ -225,19 +257,6 @@ impl Provisioner {
         Ok(Ok(()))
     }
 
-    /// Attaches or drops the refusing trigger on every record table of the tenant.
-    async fn set_frozen(&self, client: &Client, slug: &str, frozen: bool) -> Result<()> {
-        for p in partitions_of(client, slug).await? {
-            client
-                .execute(
-                    &format!("SELECT {}($1, $2)", triplespace_db::grants::SET_FROZEN),
-                    &[&p, &frozen],
-                )
-                .await?;
-        }
-        Ok(())
-    }
-
     /// Appends the tenant's next `tenant:` record: what it held, with `status`, the request
     /// it carries out, and for a deleted tenant when it is erased.
     async fn set_status(
@@ -339,6 +358,7 @@ impl Provisioner {
         let accounts = connect(&self.accounts_database).await?;
         delete_rows(&accounts, &["private"], slug, &partitions).await?;
         transaction(client, async {
+            hold_key(client, &self.key).await?;
             let event = serde_json::json!({
                 "type": "tenant", "action": "erase", "time": t,
                 "target": {"kind": "record", "partition": instance_log, "offset": request},

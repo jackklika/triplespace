@@ -2165,3 +2165,302 @@ async fn a_mirrored_entity_is_taken_down_and_held() {
     assert!(!now.last().unwrap().1, "the new state is not erased");
     mirror_rebuilds_alike(&database).await;
 }
+
+/// Runs `erase` while `edit`, a write already appended in a unit of work, is not committed
+/// yet: the erasure waits for it. Then commits the edit and gives the erasure's answer.
+async fn erase_during(
+    alice: &Client,
+    store: &triplespace_api_ingest::PgIngest,
+    edit: triplespace_projections::PgCx,
+    path: String,
+    token: &str,
+) -> Reply {
+    use scatter_projection::Backend as _;
+    let mut other = Client {
+        router: alice.router.clone(),
+        cookie: alice.cookie.clone(),
+    };
+    let body = json!({"reason": "privacy", "authority": "ticket:1", "token": token});
+    let erase = tokio::spawn(async move { erase_subject(&mut other, &path, body).await });
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    assert!(!erase.is_finished(), "the erasure waits for the edit");
+    store.commit(edit).await.unwrap();
+    erase.await.unwrap()
+}
+
+/// The parts still held of every record of `graph` under `key` or page ID, but for
+/// `erase` records.
+async fn parts_left(database: &str, graph: &str, key: &str) -> Vec<(i64, i16)> {
+    direct(database)
+        .await
+        .query(
+            "SELECT r.\"offset\", r.erased FROM log.record r JOIN log.partition p USING (partition)
+             WHERE p.tenant = $1 AND p.name = $2 AND r.payload_type <> 'scatter:v0/erase'
+               AND (r.key = $3 OR r.page_id::text = $3) ORDER BY 1",
+            &[&TENANT, &graph, &key],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect()
+}
+
+/// `verify` over a backup of the whole instance finds nothing wrong (01 §8.3).
+async fn backup_is_clean(database: &str, name: &str) {
+    use triplespace_cli::log_bundle;
+    let out = std::env::temp_dir().join(format!("tserasure-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out);
+    log_bundle::export(&log_bundle::Export {
+        database: database.into(),
+        scope: log_bundle::Scope::Backup,
+        tenant: None,
+        out: out.clone(),
+        without_private: true,
+        blobs: None,
+        blob_dir: None,
+    })
+    .await
+    .unwrap();
+    let reports = log_bundle::verify(&log_bundle::Verify {
+        bundle: out.clone(),
+        level: log_bundle::VerifyLevel::Bodies,
+        records: false,
+        keys: None,
+        blobs: triplespace_cli::blobs::Depth::Presence,
+        blob_dir: None,
+    })
+    .await
+    .unwrap();
+    for (p, r) in &reports {
+        assert!(r.is_clean(), "{}: {:?}", p.origin, r.problems);
+    }
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+/// 01 §5.1; 0006 A71: an erasure by subject waits for an edit in progress and erases what
+/// it wrote too, so that no revision before the `erase` record is left.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_in_progress_is_erased_with_its_entity() {
+    use scatter_ingest::write::{Attestation, Request, write_operation};
+    use scatter_projection::Backend as _;
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice) = instance("eraserace").await;
+    grant(&app, "Alice", "suppress").await;
+    let at = alice.csrf().await;
+    let data = enc(r#"{"labels":{"en":{"language":"en","value":"A libel"}}}"#);
+    let made = alice
+        .api_post(&format!(
+            "action=wbeditentity&new=item&data={data}&token={}",
+            enc(&at)
+        ))
+        .await;
+    let id = made["entity"]["id"].as_str().expect("an item").to_string();
+    let store = app.store();
+    let mut cx = store.begin().await.unwrap();
+    let request = Request::new(
+        TENANT,
+        Attestation::by("local:7"),
+        triplespace_api_action::edit::now_micros(),
+    );
+    let op = serde_json::from_value(
+        json!({"op": "add", "id": id, "labels": {"de": "Eine Verleumdung"}}),
+    )
+    .unwrap();
+    let registry = scatter_providers::Registry::default_registry();
+    write_operation(store, app.pipeline(), &mut cx, &request, &op, registry)
+        .await
+        .unwrap();
+    let r = erase_during(&alice, store, cx, format!("/entity/{id}"), &at).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let left = parts_left(&database, "local", &id).await;
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(left.iter().all(|(_, erased)| *erased == 7), "{left:?}");
+    drain(&database).await;
+    let gone = alice
+        .api(&format!("action=wbgetentities&ids={id}&props=labels"))
+        .await;
+    assert!(!gone.to_string().contains("Verleumdung"), "{gone}");
+    backup_is_clean(&database, "race").await;
+}
+
+/// 01 §5.1, §7; 0006 A71: the same for a page, whose `text` part `verify` finds erased by
+/// name (01 §8.3); and an edit that waited while the page was erased is an edit
+/// conflict, rather than putting text back under an erased page.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_in_progress_is_erased_with_its_page() {
+    use scatter_ingest::IngestError;
+    use scatter_ingest::write::{Attestation, RawRecord, Request, write_raw};
+    use scatter_log::cbor::Value as Cbor;
+    use scatter_projection::Backend as _;
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice) = instance("eraserpage").await;
+    grant(&app, "Alice", "suppress").await;
+    let at = alice.csrf().await;
+    let made = alice
+        .api_post(&format!(
+            "action=edit&title=Project:Gone&text=A+libel&token={}",
+            enc(&at)
+        ))
+        .await;
+    let page = made["edit"]["pageid"].as_u64().expect("a page");
+    let store = app.store();
+    let request = |base| {
+        let mut r = Request::new(
+            TENANT,
+            Attestation::by("local:7"),
+            triplespace_api_action::edit::now_micros(),
+        );
+        r.base_offset = base;
+        r
+    };
+    let edit = |text: &str| RawRecord {
+        graph: "pages".into(),
+        payload_type: "scatter:v0/page".into(),
+        key: Some(page.to_string()),
+        page_id: Some(page),
+        content: Cbor::from_json(&json!({"op": "edit"})),
+        extra: vec![Cbor::text(text)],
+    };
+    let mut cx = store.begin().await.unwrap();
+    let written = write_raw(
+        store,
+        app.pipeline(),
+        &mut cx,
+        &request(None),
+        edit("A worse libel"),
+    )
+    .await
+    .unwrap();
+    let base = written.offset();
+    let r = erase_during(&alice, store, cx, format!("/page/{page}"), &at).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let left = parts_left(&database, "pages", &page.to_string()).await;
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(left.iter().all(|(_, erased)| *erased == 15), "{left:?}");
+
+    // An edit that read the page before the erasure and reaches the log after it.
+    let mut cx = store.begin().await.unwrap();
+    let late = write_raw(
+        store,
+        app.pipeline(),
+        &mut cx,
+        &request(Some(base)),
+        edit("The libel again"),
+    )
+    .await;
+    store.rollback(cx).await.unwrap();
+    assert!(
+        matches!(late, Err(IngestError::Conflict { .. })),
+        "{:?}",
+        late.map(|w| w.offset())
+    );
+    drain(&database).await;
+    let gone = alice
+        .api("action=query&titles=Project:Gone&prop=revisions&rvprop=content&rvslots=main")
+        .await;
+    assert_eq!(gone["query"]["pages"][0]["missing"], true, "{gone}");
+    backup_is_clean(&database, "racepage").await;
+}
+
+/// 01 §5.1, §7; 0006 A71, over HTTP: a page's edit and move and a thread's post, sent while
+/// the page and the thread are being erased, wait for the erasure and are refused: none
+/// writes under what is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_that_waited_for_an_erasure_is_refused() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice) = instance("erasewait").await;
+    grant(&app, "Alice", "suppress").await;
+    let at = alice.csrf().await;
+    let (thread, [first, ..], _) = a_thread(&mut alice, &at).await;
+    let made = alice
+        .api_post(&format!(
+            "action=edit&title=Project:Gone&text=A+libel&token={}",
+            enc(&at)
+        ))
+        .await;
+    let page = made["edit"]["pageid"].as_u64().expect("a page");
+    let another = || Client {
+        router: alice.router.clone(),
+        cookie: alice.cookie.clone(),
+    };
+    let pause = || tokio::time::sleep(std::time::Duration::from_millis(500));
+    let whole = json!({"reason": "privacy", "authority": "ticket:1", "token": at,
+        "parts": ["attestation", "content", "comment", "text"]});
+    for (path, is_thread) in [
+        (format!("/page/{page}"), false),
+        (format!("/page/{thread}"), true),
+    ] {
+        // Another write holds the partition; the erasure waits for it, then the edit.
+        let mut holder = database
+            .parse::<Config>()
+            .unwrap()
+            .connect(NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(holder.1);
+        let held = holder.0.transaction().await.unwrap();
+        held.execute(
+            "SELECT 1 FROM log.partition WHERE tenant = $1 AND name = 'pages' FOR UPDATE",
+            &[&TENANT],
+        )
+        .await
+        .unwrap();
+        let (mut eraser, mut writer) = (another(), another());
+        let body = if is_thread {
+            whole.clone()
+        } else {
+            json!({"reason": "privacy", "authority": "ticket:1", "token": at})
+        };
+        let erase = tokio::spawn(async move { erase_subject(&mut eraser, &path, body).await });
+        pause().await;
+        let token = at.clone();
+        let write = tokio::spawn(async move {
+            if is_thread {
+                let post = json!({"inReplyTo": first, "text": "SECRET again", "token": token});
+                let r = writer
+                    .rest("POST", &format!("/thread/{thread}/post"), Some(post))
+                    .await;
+                assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+            } else {
+                // A move names no base, and is refused as the edit is.
+                let mut mover = Client {
+                    router: writer.router.clone(),
+                    cookie: writer.cookie.clone(),
+                };
+                let token = enc(&token);
+                let (edit, to) = (
+                    format!("action=edit&title=Project:Gone&text=SECRET+again&token={token}"),
+                    format!("action=move&from=Project:Gone&to=Project:There&token={token}"),
+                );
+                let (e, m) = tokio::join!(writer.api_post(&edit), mover.api_post(&to));
+                for r in [e, m] {
+                    assert_eq!(r["error"]["code"], "editconflict", "{r}");
+                }
+            }
+        });
+        pause().await;
+        assert!(!erase.is_finished() && !write.is_finished(), "both wait");
+        held.commit().await.unwrap();
+        let r = erase.await.unwrap();
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        write.await.unwrap();
+    }
+    for key in [page, thread] {
+        let left = parts_left(&database, "pages", &key.to_string()).await;
+        assert!(
+            !left.is_empty() && left.iter().all(|(_, erased)| *erased == 15),
+            "{key}: {left:?}"
+        );
+    }
+    rebuilds_alike(&database).await;
+}

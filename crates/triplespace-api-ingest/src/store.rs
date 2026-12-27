@@ -732,6 +732,20 @@ impl IngestStore for PgIngest {
         Ok(reads::latest_header(cx, partition, key).await?)
     }
 
+    async fn erased_page(
+        &self,
+        cx: &mut PgCx,
+        partition: u64,
+        key: &str,
+    ) -> Result<Option<u64>, IngestError> {
+        Ok(reads::latest_erased(cx, partition, key)
+            .await?
+            .filter(|(_, payload, erased)| {
+                payload == scatter_pages::PAYLOAD_PAGE && erased & log::erased_mask([CONTENT]) != 0
+            })
+            .map(|(offset, ..)| offset))
+    }
+
     async fn page_id_of(
         &self,
         cx: &mut PgCx,

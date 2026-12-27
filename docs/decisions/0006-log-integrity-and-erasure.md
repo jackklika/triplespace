@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-25
-- **Updated:** 2026-12-20 (A69)
+- **Updated:** 2026-12-27 (A72)
 - **Author:** James Hare / Claude Opus
 
 ## Context
@@ -700,3 +700,30 @@ Replaced text: 01 §4.2.
 - **Summary:** Which views an erasure re-derives is read from the declarations of 03 §9.9, through one entry point that every `erase` record is appended by, an account's binding and a link included, which appended theirs directly and so reached neither the purge queue nor VACUUM. VACUUM covers `private` too. Chapter text: 01 §5.3; 03 §9.10.
 
 Replaced text: none.
+
+### A70. The instance key is held while it signs, and a rotation checks every chain
+
+- **Date:** 2026-12-27
+- **Source:** Direct: Claude, while building the fixes of the review of chapter 01, 2026-12-27; unconfirmed
+- **Change:** extends §6
+- **Summary:** Every unit of work that signs with the instance key (a rotation, a tenant's founding, an instance act) first locks the instance `config` and checks, from the log, that its key is the chain's current one; any other is refused with `ts-instance-key-rotated`. A rotation also reads every tenant's chain under that lock, before it writes the new key's file, and is refused where one does not end at the current key. A review of chapter 01 found two ways to break a chain for good, after which no bundle of the instance opens: two rotations at once both passed a check made before the transaction, against `view`, and both appended a record signed by the same key; and a provisioner that had loaded the key before a rotation founded tenants with the key the instance had left, whose chains the next rotation then broke. Three calls were made. (1) A process that outlives a rotation is refused, not given the new key: it reads its key file at its start, so the operator starts it again. (2) `triplespace checkpoint` is left as it was: a checkpoint signed by a key of the chain verifies whenever it was signed. (3) A chain already broken or behind is reported, not repaired: no command appends a missing `key:` record. Chapter text: 01 §4.3.
+
+Replaced text: none.
+
+### A71. An erasure by subject waits for the edits in progress, and a page erased whole takes no more records
+
+- **Date:** 2026-12-27
+- **Source:** Direct: Claude, while building the fixes of the review of chapter 01, 2026-12-27; unconfirmed
+- **Change:** extends §7, §8
+- **Summary:** An erasure of an entity, a page or a thread by subject locks the partition before it reads its targets, as a takedown in a mirror does (A67), and a record keyed by a page that was erased whole is refused as an edit conflict. The targets were read first, so an edit in progress was committed before the `erase` record and not named by it: what it said stayed in the log, in backups and, for an entity, in every view, though the erasure had answered that all was erased. The other half is an edit that waits while its page is erased: since an erasure moves no key's newest record (A39), its base still passed, and the text it carried went under a page that was gone. The refusal covers every record under the page's key, a move and an upload included, which name no base. A thread's record is checked against the thread read under the lock, so that one erased whole is not found (A64). An edit of an entity that waits is written after the erasure, as any later edit is (01 §5.3): it carries only its own change. Chapter text: 01 §5.1, §7.
+
+Replaced text: none.
+
+### A72. `verify` accepts and counts what compaction kept for its revision ID
+
+- **Date:** 2026-12-27
+- **Source:** Direct: James, design discussion of 2026-12-27
+- **Change:** amends §9
+- **Summary:** In a partition whose history is `latest`, `verify` accepts a record that has a key and a revision ID, has lost every part and is named by no `erase` record, and counts it apart from the erased ones. Compaction keeps such a record for the revision ID in its header and writes no `erase` record (0013 A112), so `verify` failed on every mirror that had compacted a deleted entity. Writing an `erase` record from compaction was the alternative: it would add a record to say what the header already shows, and compaction may drop the same record whole and say nothing. What is lost is small and is stated: in a compacted partition, `verify` cannot tell such a record from one whose parts were all removed in the database. A record that has lost only some of its parts, has no key or no revision ID, or is in a partition whose history is `full`, still fails. Two details are Claude's: the policy is read from the partition's registry row in the bundle, and the record need not carry its key's highest revision ID, since an entity that returns upstream takes a higher one. Chapter text: 01 §6, §8.3.
+
+Replaced text: 01 §8.3.
