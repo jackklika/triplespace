@@ -907,13 +907,13 @@ pub async fn reconcile(order: &EntityProjection, cx: &PgCx, tenant: &str) -> Res
 pub async fn reset(cx: &PgCx, tenant: &str) -> Result<(), String> {
     // The rules go too: a rebuild composes a statement's entity before or after the
     // property that declares its inverse, and the rules reappearing queue the former.
-    for table in ["view.projected_statement", "view.projection_rule"] {
-        cx.execute(
-            &format!("DELETE FROM {table} WHERE tenant = $1"),
-            &[&tenant],
-        )
-        .await
-        .map_err(|e| sql(&e))?;
+    for statement in [
+        "DELETE FROM view.projected_statement WHERE tenant = $1",
+        "DELETE FROM view.projection_rule WHERE tenant = $1",
+    ] {
+        cx.execute(statement, &[&tenant])
+            .await
+            .map_err(|e| sql(&e))?;
     }
     Ok(())
 }

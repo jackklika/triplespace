@@ -410,11 +410,7 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for AddressingProjection {
 
     fn reset<'a>(&'a self, cx: &'a mut PgCx, partition: u64) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            cx.conn()
-                .execute(
-                    "DELETE FROM private.inbox WHERE partition = $1",
-                    &[&triplespace_db::ids::partition_to_db(partition)],
-                )
+            inbox::forget_partition(cx.conn(), triplespace_db::ids::partition_to_db(partition))
                 .await
                 .map_err(|e| sql(&e))?;
             Ok(())
@@ -486,25 +482,16 @@ async fn deliver(
         {
             continue;
         }
-        rows += cx
-            .conn()
-            .execute(
-                "INSERT INTO private.inbox
-                   (actor_key, partition, \"offset\", reason, target_kind, target_id, published)
-                 VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7::bigint::double precision / 1e6))
-                 ON CONFLICT (actor_key, partition, \"offset\", reason) DO NOTHING",
-                &[
-                    &d.recipient,
-                    &part,
-                    &offset,
-                    &d.reason,
-                    &d.target_kind,
-                    &d.target_id,
-                    &published,
-                ],
-            )
-            .await
-            .map_err(|e| sql(&e))?;
+        rows += inbox::put(
+            cx.conn(),
+            &d.recipient,
+            (part, offset),
+            d.reason,
+            (d.target_kind, &d.target_id),
+            published,
+        )
+        .await
+        .map_err(|e| sql(&e))?;
     }
     Ok(rows)
 }
@@ -563,24 +550,19 @@ async fn job_done(cx: &PgCx, tenant: &str, record: &Record) -> Result<Applied, S
         return Ok(Applied::rows(0));
     }
     let published = i64::try_from(h.appended_at).unwrap_or(i64::MAX);
-    let rows = cx
-        .conn()
-        .execute(
-            "INSERT INTO private.inbox
-               (actor_key, partition, \"offset\", reason, target_kind, target_id, published)
-             VALUES ($1, $2, $3, 'job', $4, $5, to_timestamp($6::bigint::double precision / 1e6))
-             ON CONFLICT (actor_key, partition, \"offset\", reason) DO NOTHING",
-            &[
-                &to,
-                &triplespace_db::ids::partition_to_db(h.partition),
-                &i64::try_from(h.offset).unwrap_or(i64::MAX),
-                &target_kind::JOB,
-                &job_id.to_string(),
-                &published,
-            ],
-        )
-        .await
-        .map_err(|e| sql(&e))?;
+    let rows = inbox::put(
+        cx.conn(),
+        &to,
+        (
+            triplespace_db::ids::partition_to_db(h.partition),
+            i64::try_from(h.offset).unwrap_or(i64::MAX),
+        ),
+        "job",
+        (target_kind::JOB, &job_id.to_string()),
+        published,
+    )
+    .await
+    .map_err(|e| sql(&e))?;
     Ok(Applied::rows(usize::try_from(rows).unwrap_or(0)))
 }
 
@@ -606,17 +588,13 @@ async fn erased(cx: &PgCx, record: &Record) -> Result<Applied, String> {
     if offsets.is_empty() {
         return Ok(Applied::rows(0));
     }
-    let rows = cx
-        .conn()
-        .execute(
-            "DELETE FROM private.inbox WHERE partition = $1 AND \"offset\" = ANY($2)",
-            &[
-                &triplespace_db::ids::partition_to_db(record.header().partition),
-                &offsets,
-            ],
-        )
-        .await
-        .map_err(|e| sql(&e))?;
+    let rows = inbox::forget_records(
+        cx.conn(),
+        triplespace_db::ids::partition_to_db(record.header().partition),
+        &offsets,
+    )
+    .await
+    .map_err(|e| sql(&e))?;
     Ok(Applied::rows(usize::try_from(rows).unwrap_or(0)))
 }
 
@@ -637,12 +615,7 @@ async fn purge(cx: &PgCx, tenant: &str, record: &Record) -> Result<Applied, Stri
         };
         let p = triplespace_db::ids::partition_to_db(p);
         if activity_hidden(cx, p, o).await? {
-            rows += cx
-                .conn()
-                .execute(
-                    "DELETE FROM private.inbox WHERE partition = $1 AND \"offset\" = $2",
-                    &[&p, &o],
-                )
+            rows += inbox::forget_records(cx.conn(), p, &[o])
                 .await
                 .map_err(|e| sql(&e))?;
         }
@@ -664,12 +637,7 @@ async fn purge(cx: &PgCx, tenant: &str, record: &Record) -> Result<Applied, Stri
             .collect();
         for holder in holders {
             if !may_read(cx, tenant, &holder, page).await? {
-                rows += cx
-                    .conn()
-                    .execute(
-                        "DELETE FROM private.inbox WHERE actor_key = $1 AND target_kind = $2 AND target_id = $3",
-                        &[&holder, &target_kind::PAGE, &id],
-                    )
+                rows += inbox::forget_target(cx.conn(), &holder, target_kind::PAGE, &id)
                     .await
                     .map_err(|e| sql(&e))?;
             }

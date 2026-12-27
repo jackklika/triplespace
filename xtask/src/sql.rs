@@ -427,6 +427,7 @@ pub fn run(root: &Path, mut args: impl Iterator<Item = String>) -> Result<()> {
             }
         }
     }
+    problems.extend(crate::owners::check(root)?);
     if !problems.is_empty() {
         bail!("{}", problems.join("\n"));
     }

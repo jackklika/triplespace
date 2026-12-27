@@ -31,8 +31,10 @@ strike what stops being true. Implementation status is not kept here (24 §15: `
   one after another. Ten at a time was no faster (78 in 31 minutes, each waiting three minutes
   or more), and a `cargo clippy` running beside them lengthened the waits. `cargo test` runs one
   binary after another; `cargo nextest`, which CI uses, runs them side by side and is on the
-  Mac since 2026-12-26 (`cargo install cargo-nextest --locked`; a full run with it is not
-  timed yet). Without it: `cargo test --no-run --message-format=json` builds the binaries and
+  Mac since 2026-12-26 (`cargo install cargo-nextest --locked`; a full run of 2,000 tests took 34 minutes
+  after the build on 2026-12-26, and after a build that changed many binaries it prints
+  nothing for several minutes between `Finished` and its first test, while it lists each new
+  binary and macOS checks it). Without it: `cargo test --no-run --message-format=json` builds the binaries and
   names each executable and its package's manifest, and each executable is then started from
   its package's directory, several at once, with `--test-threads=2`. A database test names its
   own database (next entry), so the binaries do not collide. Doc tests are not run this way,

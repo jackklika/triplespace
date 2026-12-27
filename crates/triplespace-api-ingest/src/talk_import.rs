@@ -838,6 +838,35 @@ pub fn observe_accounts(into: &mut BTreeMap<String, u64>, page: &Page) {
 mod tests {
     use super::*;
 
+    /// 0129 §2 (A3): the talk parser's reading of a signature's user and `UserName` are one
+    /// normal form, so a signature matches its account however its spaces are written.
+    #[test]
+    fn a_signatures_user_and_an_accounts_name_normalize_alike() {
+        for name in [
+            "example user",
+            "Example  User",
+            "example__user",
+            " _example _ user_ ",
+            "élan  vital",
+            "ǆemal",
+            "ßtraße",
+            "",
+            "   ",
+            "A",
+            "tab\tname",
+        ] {
+            assert_eq!(
+                scatter_talk::normalize_user(name),
+                scatter_actors::UserName::normalize(name).as_str(),
+                "{name:?}"
+            );
+        }
+        assert_eq!(
+            scatter_talk::normalize_user("example  user"),
+            "Example user"
+        );
+    }
+
     /// 0090 §4: every fallback is counted in the job's report by reason, a section's and
     /// a page's alike, and a report with none says nothing of them.
     #[test]

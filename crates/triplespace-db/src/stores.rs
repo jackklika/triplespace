@@ -176,6 +176,9 @@ pub fn outputs() -> Result<Vec<Output>, StoreError> {
 pub struct Table {
     /// The table, without its schema.
     pub name: String,
+    /// The one module that writes it, as `crate::module` (22 §1.2 rule 13; 0129 §1), which
+    /// `cargo xtask sql` holds every write to; absent for a table nothing writes yet.
+    pub owner: Option<String>,
     /// The parts it can hold.
     pub holds: Vec<Part>,
     /// How an erasure reaches it; present exactly where `holds` is not empty.

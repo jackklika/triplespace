@@ -853,18 +853,8 @@ async fn fill(
     let (at, start, shared) = if let (Some(at), Some(start)) = (at, start) {
         (at, start, shared)
     } else {
-        for table in [
-            "view.rdf_delta",
-            "view.rdf_shown",
-            "view.rdf_node",
-            "view.rdf_overlay",
-        ] {
-            cx.execute(
-                &format!("DELETE FROM {table} WHERE tenant = $1"),
-                &[&tenant],
-            )
-            .await
-            .map_err(e)?;
+        for statement in CLEAR {
+            cx.execute(statement, &[&tenant]).await.map_err(e)?;
         }
         (String::new(), next_seq(cx).await?, false)
     };
@@ -1268,23 +1258,21 @@ pub async fn set_enabled<C: PgClient>(client: &C, tenant: &str, on: bool) -> Res
             )
             .await
             .map_err(e)?;
-        for table in [
-            "view.rdf_delta",
-            "view.rdf_shown",
-            "view.rdf_node",
-            "view.rdf_overlay",
-        ] {
-            client
-                .execute(
-                    &format!("DELETE FROM {table} WHERE tenant = $1"),
-                    &[&tenant],
-                )
-                .await
-                .map_err(e)?;
+        for statement in CLEAR {
+            client.execute(statement, &[&tenant]).await.map_err(e)?;
         }
     }
     Ok(())
 }
+
+/// The statements that empty a tenant's stream: its deltas, what it was shown, its nodes
+/// and its overlays.
+const CLEAR: [&str; 4] = [
+    "DELETE FROM view.rdf_delta WHERE tenant = $1",
+    "DELETE FROM view.rdf_shown WHERE tenant = $1",
+    "DELETE FROM view.rdf_node WHERE tenant = $1",
+    "DELETE FROM view.rdf_overlay WHERE tenant = $1",
+];
 
 /// The retention sweep (03 §4.11): deletes each stream's deltas older than its tenant's
 /// `updates.retention` (the instance's default for the shared stream; thirty days where

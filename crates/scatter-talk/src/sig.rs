@@ -40,11 +40,22 @@ struct UserLink {
     user: String,
 }
 
-/// A username as MediaWiki stores it: underscores as spaces, the first letter capitalized.
+/// A username as MediaWiki stores it: underscores as spaces, runs of spaces as one, trimmed,
+/// the first letter capitalized.
+///
+/// It is `scatter_actors::UserName`'s normalizer, written again because this crate does not
+/// depend on that one (22 §1.2 rule 14; 0129 A3, A4): the two give the same text for every
+/// name, so a signature written with two spaces names its account, and
+/// `triplespace-api-ingest`, which has both, tests that they agree.
 pub fn normalize_user(name: &str) -> String {
-    let name = name.replace('_', " ");
-    let name = name.trim();
-    let mut chars = name.chars();
+    let mut out = String::with_capacity(name.len());
+    for part in name.split([' ', '_']).filter(|p| !p.is_empty()) {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(part);
+    }
+    let mut chars = out.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => String::new(),

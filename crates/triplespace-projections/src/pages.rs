@@ -491,12 +491,7 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for PageProjection {
             ] {
                 cx.execute(q, &[&info.tenant]).await.map_err(|e| sql(&e))?;
             }
-            cx.execute(
-                "DELETE FROM view.entity_revision e WHERE e.tenant = $1 AND e.partition = $2",
-                &[&info.tenant, &p],
-            )
-            .await
-            .map_err(|e| sql(&e))?;
+            crate::revision_state::forget_partition(cx, &info.tenant, p).await?;
             Ok(())
         })
     }
@@ -604,22 +599,14 @@ async fn apply_record(cx: &PgCx, record: &Record) -> Result<Applied, String> {
         (_, t) => t,
     };
     if let (Some(text), Some(revid)) = (&text, revid) {
-        rows += cx
-            .execute(
-                "INSERT INTO view.entity_revision (tenant, revid, entity_id, partition, \"offset\", state)
-                 VALUES ($1, $2, $3, $4, $5, $6)
-                 ON CONFLICT (tenant, revid) DO NOTHING",
-                &[
-                    &tenant,
-                    &revid,
-                    &page_id.to_string(),
-                    &scatter_log_postgres::ids::partition_to_db(h.partition),
-                    &offset,
-                    &text.as_bytes(),
-                ],
-            )
-            .await
-            .map_err(|e| sql(&e))?;
+        rows += crate::revision_state::put_texts(
+            cx,
+            tenant,
+            &page_id.to_string(),
+            scatter_log_postgres::ids::partition_to_db(h.partition),
+            (&[revid], &[offset], &[text.as_bytes()]),
+        )
+        .await?;
     }
 
     // A page that now holds a title resolves the redirects that name it.
@@ -806,23 +793,14 @@ async fn apply_run(cx: &PgCx, records: &[Record]) -> Result<Applied, String> {
         }
     }
     if !revids.is_empty() {
-        rows += cx
-            .execute(
-                "INSERT INTO view.entity_revision (tenant, revid, entity_id, partition, \"offset\", state)
-                 SELECT $1, t.revid, $2, $3, t.o, t.state
-                 FROM unnest($4::bigint[], $5::bigint[], $6::bytea[]) AS t(revid, o, state)
-                 ON CONFLICT (tenant, revid) DO NOTHING",
-                &[
-                    &tenant,
-                    &page_id.to_string(),
-                    &scatter_log_postgres::ids::partition_to_db(first.header().partition),
-                    &revids,
-                    &offsets,
-                    &texts,
-                ],
-            )
-            .await
-            .map_err(|e| sql(&e))?;
+        rows += crate::revision_state::put_texts(
+            cx,
+            tenant,
+            &page_id.to_string(),
+            scatter_log_postgres::ids::partition_to_db(first.header().partition),
+            (&revids, &offsets, &texts),
+        )
+        .await?;
     }
 
     // A page that now holds a title resolves the redirects that name it.
@@ -873,12 +851,7 @@ pub(crate) async fn clear(cx: &PgCx, tenant: &str, page_id: u64) -> Result<(), S
     ] {
         cx.execute(q, &[&tenant, &id]).await.map_err(|e| sql(&e))?;
     }
-    cx.execute(
-        "DELETE FROM view.entity_revision WHERE tenant = $1 AND entity_id = $2",
-        &[&tenant, &page_id.to_string()],
-    )
-    .await
-    .map_err(|e| sql(&e))?;
+    crate::revision_state::forget_entity(cx, tenant, &page_id.to_string()).await?;
     crate::reports::recompute(cx, tenant, &reported).await
 }
 
@@ -1234,6 +1207,332 @@ async fn index_categories(
             .map_err(|e| sql(&e))?;
     }
     Ok(rows)
+}
+
+// What other modules change of `view.page` and `view.page_link`. This module owns both
+// (22 §1.2 rule 13; 0129 §1), so the moderation, thread, file and generation code call
+// these and write neither table themselves.
+
+/// Where a page's newest revision is: its offset, its revision ID and its time.
+pub(crate) type Latest = (i64, i64, std::time::SystemTime);
+
+/// Marks a page deleted or not, for the moderation projection (09 §4).
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn set_deleted(
+    cx: &PgCx,
+    tenant: &str,
+    page: i64,
+    deleted: bool,
+) -> Result<u64, String> {
+    cx.execute(
+        "UPDATE view.page SET deleted = $3 WHERE tenant = $1 AND page_id = $2",
+        &[&tenant, &page, &deleted],
+    )
+    .await
+    .map_err(|e| sql(&e))
+}
+
+/// Marks a page deleted or not, and says whether that changed it.
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn change_deleted(
+    cx: &PgCx,
+    tenant: &str,
+    page: i64,
+    deleted: bool,
+) -> Result<bool, String> {
+    cx.query_opt(
+        "UPDATE view.page SET deleted = $3
+          WHERE tenant = $1 AND page_id = $2 AND deleted IS DISTINCT FROM $3
+         RETURNING page_id",
+        &[&tenant, &page, &deleted],
+    )
+    .await
+    .map(|r| r.is_some())
+    .map_err(|e| sql(&e))
+}
+
+/// Holds a reserved title (09 §4.8) with a row no revision has filled. A row that exists
+/// already, the page itself once created, is left alone.
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn reserve(
+    cx: &PgCx,
+    tenant: &str,
+    page: i64,
+    ns: i32,
+    title: &str,
+) -> Result<u64, String> {
+    cx.execute(
+        concat!(
+            "INSERT INTO view.page (tenant, page_id, ns, title, content_model, reserved, random)
+             VALUES ($1, $2, $3, $4, '', true, ",
+            crate::page_random_sql!(),
+            ")
+             ON CONFLICT DO NOTHING"
+        ),
+        &[&tenant, &page, &ns, &title],
+    )
+    .await
+    .map_err(|e| sql(&e))
+}
+
+/// Frees a reserved title that no revision has filled.
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn unreserve(cx: &PgCx, tenant: &str, page: i64) -> Result<u64, String> {
+    cx.execute(
+        "DELETE FROM view.page
+         WHERE tenant = $1 AND page_id = $2 AND reserved AND latest_offset IS NULL",
+        &[&tenant, &page],
+    )
+    .await
+    .map_err(|e| sql(&e))
+}
+
+/// Bumps the generation of a tenant's pages: the statement behind
+/// [`crate::generation::bump`].
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn bump_generation(cx: &PgCx, tenant: &str, pages: &[i64]) -> Result<u64, String> {
+    cx.execute(
+        "UPDATE view.page SET generation = generation + 1
+          WHERE tenant = $1 AND page_id = ANY($2)",
+        &[&tenant, &pages],
+    )
+    .await
+    .map_err(|e| sql(&e))
+}
+
+/// Moves a page's newest revision forward to a record that is not a text revision, an
+/// upload or a thread's record, and counts `revisions` more. A record behind the newest
+/// changes nothing.
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn advance(
+    cx: &PgCx,
+    tenant: &str,
+    page: i64,
+    latest: (i64, Option<i64>, std::time::SystemTime),
+    revisions: i32,
+) -> Result<u64, String> {
+    let (offset, revid, at) = latest;
+    cx.execute(
+        "UPDATE view.page SET latest_offset = $3, latest_revid = $4, latest_at = $5,
+                revisions = revisions + $6
+          WHERE tenant = $1 AND page_id = $2 AND (latest_offset IS NULL OR latest_offset < $3)",
+        &[&tenant, &page, &offset, &revid, &at, &revisions],
+    )
+    .await
+    .map_err(|e| sql(&e))
+}
+
+/// Moves forward the newest revision of every talk page a thread is attached to (14 §1.3).
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn advance_talk_of(
+    cx: &PgCx,
+    tenant: &str,
+    thread: i64,
+    latest: Latest,
+) -> Result<u64, String> {
+    let (offset, revid, at) = latest;
+    cx.execute(
+        "UPDATE view.page p SET latest_revid = $3, latest_at = $4, latest_offset = $5
+         FROM view.thread_attachment a
+         WHERE a.tenant = $1 AND a.thread_id = $2 AND p.tenant = a.tenant
+           AND p.page_id = a.talk_page_id AND p.content_model = 'triplespace-talk'
+           AND (p.latest_offset IS NULL OR p.latest_offset < $5)",
+        &[&tenant, &thread, &revid, &at, &offset],
+    )
+    .await
+    .map_err(|e| sql(&e))
+}
+
+/// Sets a talk page's newest revision to the newest of the threads left on it, when one
+/// of them went.
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn set_talk_latest(
+    cx: &PgCx,
+    tenant: &str,
+    talk: i64,
+    latest: Latest,
+) -> Result<u64, String> {
+    let (offset, revid, at) = latest;
+    cx.execute(
+        "UPDATE view.page SET latest_offset = $3, latest_revid = $4, latest_at = $5
+         WHERE tenant = $1 AND page_id = $2 AND content_model = 'triplespace-talk'",
+        &[&tenant, &talk, &offset, &revid, &at],
+    )
+    .await
+    .map_err(|e| sql(&e))
+}
+
+/// Deletes a talk page's row when its last thread went, unless its title is reserved.
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn drop_talk(cx: &PgCx, tenant: &str, talk: i64) -> Result<u64, String> {
+    cx.execute(
+        "DELETE FROM view.page WHERE tenant = $1 AND page_id = $2
+           AND content_model = 'triplespace-talk' AND NOT reserved",
+        &[&tenant, &talk],
+    )
+    .await
+    .map_err(|e| sql(&e))
+}
+
+/// Writes a thread's page, or writes it again when its record is applied again.
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn put_thread(
+    cx: &PgCx,
+    tenant: &str,
+    thread: i64,
+    named: (i32, &str),
+    latest: Latest,
+) -> Result<u64, String> {
+    let ((ns, title), (offset, revid, at)) = (named, latest);
+    cx.execute(
+        concat!(
+            "INSERT INTO view.page (tenant, page_id, ns, title, content_model, latest_offset,
+               latest_revid, latest_at, revisions, reserved, random)
+             VALUES ($1, $2, $3, $4, 'triplespace-thread', $5, $6, $7, 1, false, ",
+            crate::page_random_sql!(),
+            ")
+             ON CONFLICT (tenant, page_id) DO UPDATE SET ns = EXCLUDED.ns, title = EXCLUDED.title,
+               content_model = EXCLUDED.content_model, latest_offset = EXCLUDED.latest_offset,
+               latest_revid = EXCLUDED.latest_revid, latest_at = EXCLUDED.latest_at,
+               revisions = 1, reserved = false"
+        ),
+        &[&tenant, &thread, &ns, &title, &offset, &revid, &at],
+    )
+    .await
+    .map_err(|e| sql(&e))
+}
+
+/// Writes a talk page's row when its first thread is attached; one that exists is left.
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn put_talk(
+    cx: &PgCx,
+    tenant: &str,
+    talk: i64,
+    named: (i32, &str),
+    latest: Latest,
+) -> Result<u64, String> {
+    let ((ns, title), (offset, revid, at)) = (named, latest);
+    cx.execute(
+        "INSERT INTO view.page (tenant, page_id, ns, title, content_model, latest_offset,
+           latest_revid, latest_at, revisions, reserved)
+         VALUES ($1, $2, $3, $4, 'triplespace-talk', $5, $6, $7, 0, false)
+         ON CONFLICT DO NOTHING",
+        &[&tenant, &talk, &ns, &title, &offset, &revid, &at],
+    )
+    .await
+    .map_err(|e| sql(&e))
+}
+
+/// Sets a page's title, for a thread whose record names a new one.
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn retitle(
+    cx: &PgCx,
+    tenant: &str,
+    page: i64,
+    title: &str,
+) -> Result<u64, String> {
+    cx.execute(
+        "UPDATE view.page SET title = $3 WHERE tenant = $1 AND page_id = $2",
+        &[&tenant, &page, &title],
+    )
+    .await
+    .map_err(|e| sql(&e))
+}
+
+/// Writes a link a page's text makes, as opposed to one its rendering does.
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn link(
+    cx: &PgCx,
+    tenant: &str,
+    from: i64,
+    kind: i16,
+    target: &str,
+) -> Result<u64, String> {
+    cx.execute(
+        "INSERT INTO view.page_link (tenant, from_page, target_kind, target_id, from_render)
+         VALUES ($1, $2, $3, $4, false) ON CONFLICT DO NOTHING",
+        &[&tenant, &from, &kind, &target],
+    )
+    .await
+    .map_err(|e| sql(&e))
+}
+
+/// Deletes the links a page's text made, and returns the kind and target of each.
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn unlink(
+    cx: &PgCx,
+    tenant: &str,
+    from: i64,
+) -> Result<Vec<(i16, String)>, String> {
+    Ok(cx
+        .query(
+            "DELETE FROM view.page_link WHERE tenant = $1 AND from_page = $2 AND NOT from_render
+             RETURNING target_kind, target_id",
+            &[&tenant, &from],
+        )
+        .await
+        .map_err(|e| sql(&e))?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect())
+}
+
+/// Deletes the links every thread of a tenant made, for a reset of the thread projection.
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn unlink_threads(cx: &PgCx, tenant: &str) -> Result<u64, String> {
+    cx.execute(
+        "DELETE FROM view.page_link l USING view.thread t
+         WHERE l.tenant = $1 AND t.tenant = $1 AND l.from_page = t.page_id
+           AND NOT l.from_render",
+        &[&tenant],
+    )
+    .await
+    .map_err(|e| sql(&e))
 }
 
 #[cfg(test)]

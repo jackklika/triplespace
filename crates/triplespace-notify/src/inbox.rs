@@ -189,3 +189,88 @@ pub async fn mark_seen<C: GenericClient>(
     );
     Ok(client.query_one(&q, &[&actor_key]).await?.get(0))
 }
+
+// The writes the notification projection makes. This module owns `private.inbox`
+// (22 §1.2 rule 13; 0129 §1).
+
+/// Writes a notification into an account's inbox: the record it is about, why, and what
+/// it points at (a target's kind and ID). `published` is the record's time, in
+/// microseconds. One a record already wrote for the same reason is left.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn put<C: GenericClient>(
+    client: &C,
+    actor_key: &str,
+    record: (i64, i64),
+    reason: &str,
+    target: (i16, &str),
+    published: i64,
+) -> Result<u64, tokio_postgres::Error> {
+    client
+        .execute(
+            "INSERT INTO private.inbox
+               (actor_key, partition, \"offset\", reason, target_kind, target_id, published)
+             VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7::bigint::double precision / 1e6))
+             ON CONFLICT (actor_key, partition, \"offset\", reason) DO NOTHING",
+            &[
+                &actor_key, &record.0, &record.1, &reason, &target.0, &target.1, &published,
+            ],
+        )
+        .await
+}
+
+/// Deletes every notification a partition's records wrote, for a reset of the projection.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn forget_partition<C: GenericClient>(
+    client: &C,
+    partition: i64,
+) -> Result<u64, tokio_postgres::Error> {
+    client
+        .execute(
+            "DELETE FROM private.inbox WHERE partition = $1",
+            &[&partition],
+        )
+        .await
+}
+
+/// Deletes the notifications about records that were erased or hidden.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn forget_records<C: GenericClient>(
+    client: &C,
+    partition: i64,
+    offsets: &[i64],
+) -> Result<u64, tokio_postgres::Error> {
+    client
+        .execute(
+            "DELETE FROM private.inbox WHERE partition = $1 AND \"offset\" = ANY($2)",
+            &[&partition, &offsets],
+        )
+        .await
+}
+
+/// Deletes an account's notifications that point at a target it may no longer read.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn forget_target<C: GenericClient>(
+    client: &C,
+    actor_key: &str,
+    kind: i16,
+    id: &str,
+) -> Result<u64, tokio_postgres::Error> {
+    client
+        .execute(
+            "DELETE FROM private.inbox WHERE actor_key = $1 AND target_kind = $2 AND target_id = $3",
+            &[&actor_key, &kind, &id],
+        )
+        .await
+}

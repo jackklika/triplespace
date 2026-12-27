@@ -552,12 +552,7 @@ pub async fn rederive(
                 refold.push(id);
             }
         } else if content_gone {
-            cx.execute(
-                "DELETE FROM view.entity_revision WHERE partition = $1 AND \"offset\" = $2",
-                &[&p, &o],
-            )
-            .await
-            .map_err(|e| crate::common::describe(&e))?;
+            crate::revision_state::forget_at(cx, p, o).await?;
         }
         // Whatever part went, the page or entity is bumped and every subject's tags are
         // queued, the record's own among them: L1 deletes the record's `d:` keys by it,
@@ -758,12 +753,7 @@ pub async fn rederive_mirror(
                 // The row's `first_seen` is the earliest of its sources' and only ever
                 // moves back, so the mirror's, now erased, would stay: the composition
                 // sets it again from the sources that are left, as a rebuild does.
-                cx.execute(
-                    "UPDATE view.entity SET first_seen = 'infinity' WHERE tenant = $1 AND id = $2",
-                    &[&tenant, &key],
-                )
-                .await
-                .map_err(|e| crate::common::describe(&e))?;
+                crate::entities::forget_first_seen(cx, &tenant, &key).await?;
             }
             compose(cx, &tenant, &entity).await?;
             crate::rdf_work::queue(cx, &tenant, &[sid.as_str()]).await?;

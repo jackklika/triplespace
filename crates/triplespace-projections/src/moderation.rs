@@ -138,13 +138,7 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for ModerationProjection {
                 }
                 Target::Entity(id) => {
                     let deleted = acl.as_ref().is_some_and(deletes);
-                    let n = cx
-                        .execute(
-                            "UPDATE view.entity SET deleted = $3 WHERE tenant = $1 AND id = $2",
-                            &[&tenant, id, &deleted],
-                        )
-                        .await
-                        .map_err(|e| sql(&e))?;
+                    let n = crate::entities::set_deleted(cx, &tenant, id, deleted).await?;
                     // A read restriction changes what the public form holds, with or
                     // without a deletion: the stream removes or restores it (02 §6.3).
                     crate::rdf_work::queue(cx, &tenant, &[id.as_str()]).await?;
@@ -156,13 +150,7 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for ModerationProjection {
                     let v = own | acl.as_ref().map_or(0, |a| visibility_bits(a, suppressed));
                     let p = scatter_log_postgres::ids::partition_to_db(*partition);
                     let o = i64::try_from(*offset).map_err(|e| e.to_string())?;
-                    cx.execute(
-                        "UPDATE view.activity SET visibility = $4
-                         WHERE tenant = $1 AND partition = $2 AND \"offset\" = $3",
-                        &[&tenant, &p, &o, &v],
-                    )
-                    .await
-                    .map_err(|e| sql(&e))?
+                    crate::activity::set_visibility(cx, &tenant, p, o, v).await?
                         // The same bits on the record's file version, where it is one.
                         + crate::files::set_visibility(
                             cx,
@@ -429,13 +417,7 @@ async fn page(
     let page = i64::try_from(id).map_err(|e| e.to_string())?;
     let mut rows = reserve(cx, tenant, page, acl).await?;
     let deleted = acl.is_some_and(deletes);
-    rows += cx
-        .execute(
-            "UPDATE view.page SET deleted = $3 WHERE tenant = $1 AND page_id = $2",
-            &[&tenant, &page, &deleted],
-        )
-        .await
-        .map_err(|e| sql(&e))?;
+    rows += crate::pages::set_deleted(cx, tenant, page, deleted).await?;
     // The talk page goes with it, or comes back unless its own ACL deletes it.
     let talk = cx
         .query_opt(
@@ -461,16 +443,7 @@ async fn page(
         if deleted && !talk_deleted {
             return Ok((rows, None));
         }
-        let changed = cx
-            .query_opt(
-                "UPDATE view.page SET deleted = $3
-                  WHERE tenant = $1 AND page_id = $2 AND deleted IS DISTINCT FROM $3
-                 RETURNING page_id",
-                &[&tenant, &t, &talk_deleted],
-            )
-            .await
-            .map_err(|e| sql(&e))?;
-        if changed.is_some() {
+        if crate::pages::change_deleted(cx, tenant, t, talk_deleted).await? {
             rows += 1;
             return Ok((rows, Some(t)));
         }
@@ -485,26 +458,8 @@ async fn reserve(cx: &PgCx, tenant: &str, page: i64, acl: Option<&Acl>) -> Resul
     match acl.and_then(|a| a.reserved.as_ref()) {
         Some(r) => {
             let ns = i32::try_from(r.namespace).map_err(|e| e.to_string())?;
-            cx.execute(
-                concat!(
-                    "INSERT INTO view.page (tenant, page_id, ns, title, content_model, reserved, random)
-                 VALUES ($1, $2, $3, $4, '', true, ",
-                    crate::page_random_sql!(),
-                    ")
-                 ON CONFLICT DO NOTHING"
-                ),
-                &[&tenant, &page, &ns, &r.title],
-            )
-            .await
-            .map_err(|e| sql(&e))
+            crate::pages::reserve(cx, tenant, page, ns, &r.title).await
         }
-        None => cx
-            .execute(
-                "DELETE FROM view.page
-                 WHERE tenant = $1 AND page_id = $2 AND reserved AND latest_offset IS NULL",
-                &[&tenant, &page],
-            )
-            .await
-            .map_err(|e| sql(&e)),
+        None => crate::pages::unreserve(cx, tenant, page).await,
     }
 }

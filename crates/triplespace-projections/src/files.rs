@@ -266,21 +266,14 @@ async fn apply_record(cx: &PgCx, record: &Record) -> Result<Applied, String> {
     .map_err(|e| sql(&e))?;
 
     // An upload is the page's revision: no null text revision is written beside it.
-    cx.execute(
-        "UPDATE view.page SET latest_offset = $3, latest_revid = $4, latest_at = $5,
-                revisions = revisions + $6
-          WHERE tenant = $1 AND page_id = $2 AND (latest_offset IS NULL OR latest_offset < $3)",
-        &[
-            &tenant,
-            &page_id,
-            &offset,
-            &revid,
-            &at,
-            &i32::from(inserted),
-        ],
+    crate::pages::advance(
+        cx,
+        tenant,
+        page_id,
+        (offset, revid, at),
+        i32::from(inserted),
     )
-    .await
-    .map_err(|e| sql(&e))?;
+    .await?;
 
     let now = upload.map(|u| u.sha256);
     for sha256 in [&before, &now].into_iter().flatten() {

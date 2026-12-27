@@ -146,22 +146,7 @@ pub(crate) async fn relink(
         if before == links {
             continue;
         }
-        cx.execute(
-            "DELETE FROM view.link WHERE tenant = '' AND tier = 3 AND source = $1",
-            &[&source],
-        )
-        .await
-        .map_err(|e| sql(&e))?;
-        for (a, b) in &links {
-            cx.execute(
-                "INSERT INTO view.link (tenant, a, b, tier, source, status, \"partition\", \"offset\")
-                 VALUES ('', $1, $2, 3, $3, 'applied', $4, $5)
-                 ON CONFLICT (tenant, a, b, tier, source) DO NOTHING",
-                &[a, b, &source, &partition, &offset],
-            )
-            .await
-            .map_err(|e| sql(&e))?;
-        }
+        crate::identity::replace_inferred(cx, &source, &links, partition, offset).await?;
         seeds.extend(before.into_iter().chain(links).flat_map(|(a, b)| [a, b]));
     }
     Ok(seeds)

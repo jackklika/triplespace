@@ -19,6 +19,7 @@ use serde::Deserialize;
 
 mod cache;
 mod manifest;
+mod owners;
 mod parity;
 mod sql;
 

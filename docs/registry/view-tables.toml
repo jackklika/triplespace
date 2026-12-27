@@ -7,6 +7,9 @@
 #
 # An entry:
 #   name   the table, without its schema.
+#   owner  the one module that writes it, as `crate::module` (22 §1.2 rule 13; 0129 §1):
+#          `cargo xtask sql` fails for an INSERT, UPDATE, DELETE or TRUNCATE on the table
+#          anywhere else. Absent only for a table nothing writes yet.
 #   holds  the parts of a record it can keep a copy of, or something derived from one:
 #          "content", "comment", "attestation" (what an erasure takes, 01 §5.3) and
 #          "name", an actor's name (what hiding takes, 09 §6.3). `[]` with `why` for a
@@ -30,6 +33,7 @@ undeclared = [
 
 [[table]]
 name = "activity"
+owner = "triplespace-projections::activity"
 holds = ["content", "comment", "attestation", "name"]
 erase = { rederive = "activity" }
 hide = { flag = "moderation" }
@@ -37,11 +41,13 @@ why = "A row per record: its summary, comment, actor and what it changed. An era
 
 [[table]]
 name = "site_stats"
+owner = "triplespace-projections::site_stats"
 holds = []
 why = "Counts of a tenant's pages, edits, files, users and entities, from a scan of the views; no text of any record."
 
 [[table]]
 name = "entity_revision"
+owner = "triplespace-projections::revision_state"
 holds = ["content"]
 erase = { rederive = "revision_state" }
 hide = "read-time"
@@ -49,6 +55,7 @@ why = "The local graph's state after each local revision of an entity. An erasur
 
 [[table]]
 name = "page"
+owner = "triplespace-projections::pages"
 holds = ["content"]
 erase = { rederive = "pages" }
 hide = { flag = "moderation" }
@@ -56,6 +63,7 @@ why = "A page's namespace, title and content model, from its records' operations
 
 [[table]]
 name = "page_text"
+owner = "triplespace-projections::pages"
 holds = ["content"]
 erase = { rederive = "pages" }
 hide = "read-time"
@@ -63,6 +71,7 @@ why = "The search vector of a page's latest text. It goes with the page (`pages:
 
 [[table]]
 name = "page_link"
+owner = "triplespace-projections::pages"
 holds = ["content"]
 erase = { rederive = "pages" }
 hide = "read-time"
@@ -70,6 +79,7 @@ why = "The links a page's latest text makes. They go with the page (`pages::clea
 
 [[table]]
 name = "page_category"
+owner = "triplespace-projections::pages"
 holds = ["content"]
 erase = { rederive = "pages" }
 hide = "read-time"
@@ -77,6 +87,7 @@ why = "The categories a page's latest text puts it in, with their sort keys. The
 
 [[table]]
 name = "redirect"
+owner = "triplespace-projections::pages"
 holds = ["content"]
 erase = { rederive = "pages" }
 hide = "read-time"
@@ -84,6 +95,7 @@ why = "Where a redirect's latest text points. The row goes with the page, and a 
 
 [[table]]
 name = "thread"
+owner = "triplespace-projections::threads"
 holds = ["content"]
 erase = { rederive = "threads" }
 hide = "read-time"
@@ -91,6 +103,7 @@ why = "A thread's subject, status and counts, from its records. An erasure of ev
 
 [[table]]
 name = "post"
+owner = "triplespace-projections::threads"
 holds = ["content", "attestation", "name"]
 erase = { rederive = "threads" }
 hide = { flag = "moderation" }
@@ -98,6 +111,7 @@ why = "A post's author, times and where its current text is, and an imported pos
 
 [[table]]
 name = "thread_attachment"
+owner = "triplespace-projections::threads"
 holds = ["content"]
 erase = { rederive = "threads" }
 hide = "read-time"
@@ -105,6 +119,7 @@ why = "The talk pages a thread is on, from its `attach` operations. The rows go 
 
 [[table]]
 name = "talk_page"
+owner = "triplespace-projections::threads"
 holds = ["content"]
 erase = { rederive = "threads" }
 hide = "read-time"
@@ -112,6 +127,7 @@ why = "The target each talk page is for, minted by the first thread there. A tal
 
 [[table]]
 name = "talk_page_thread"
+owner = "triplespace-projections::threads"
 holds = ["content"]
 erase = { rederive = "threads" }
 hide = "read-time"
@@ -119,6 +135,7 @@ why = "The newest record of each thread on each talk page it has been on. The ro
 
 [[table]]
 name = "graph_state"
+owner = "triplespace-projections::revision_state"
 holds = ["content"]
 erase = { rederive = "revision_state" }
 hide = "read-time"
@@ -126,6 +143,7 @@ why = "An entity's local graph as its change sets fold. An erasure of a change s
 
 [[table]]
 name = "entity_source"
+owner = "triplespace-projections::sources"
 holds = ["content"]
 erase = { rederive = "sources" }
 hide = "read-time"
@@ -133,6 +151,7 @@ why = "Which graphs hold an entity, and each graph's version cursor: the offset,
 
 [[table]]
 name = "entity"
+owner = "triplespace-projections::entities"
 holds = ["content"]
 erase = { rederive = "entities" }
 hide = { flag = "moderation" }
@@ -140,6 +159,7 @@ why = "An entity's resolved row: its type, page, cluster and canonical ID, from 
 
 [[table]]
 name = "term"
+owner = "triplespace-projections::entities"
 holds = ["content"]
 erase = { rederive = "entities" }
 hide = "read-time"
@@ -147,6 +167,7 @@ why = "An entity's labels, descriptions and aliases, from its composition, which
 
 [[table]]
 name = "identifier"
+owner = "triplespace-projections::entities"
 holds = ["content"]
 erase = { rederive = "entities" }
 hide = "read-time"
@@ -154,6 +175,7 @@ why = "The external identifiers an entity's statements give, from its compositio
 
 [[table]]
 name = "entity_ref"
+owner = "triplespace-projections::refs"
 holds = ["content"]
 erase = { rederive = "refs" }
 hide = "read-time"
@@ -161,6 +183,7 @@ why = "Which entities an entity's resolved statements refer to. Composition repl
 
 [[table]]
 name = "entity_ref_delta"
+owner = "triplespace-projections::refs"
 holds = ["content"]
 erase = { rederive = "refs" }
 hide = "read-time"
@@ -168,6 +191,7 @@ why = "Changes to the count of entities that refer to a target, not folded yet: 
 
 [[table]]
 name = "entity_ref_count"
+owner = "triplespace-projections::refs"
 holds = ["content"]
 erase = { rederive = "refs" }
 hide = "read-time"
@@ -175,6 +199,7 @@ why = "How many entities of a tenant refer to a target, folded from the deltas b
 
 [[table]]
 name = "file"
+owner = "triplespace-projections::files"
 holds = ["content"]
 erase = { rederive = "files" }
 hide = "read-time"
@@ -182,6 +207,7 @@ why = "A file page's current version: where its upload record is. An erasure wri
 
 [[table]]
 name = "file_version"
+owner = "triplespace-projections::files"
 holds = ["content", "comment", "attestation"]
 erase = { rederive = "files" }
 hide = { flag = "moderation" }
@@ -189,6 +215,7 @@ why = "A version of a file: its hash, size, media type, uploader and comment, fr
 
 [[table]]
 name = "blob"
+owner = "triplespace-projections::files"
 holds = ["content"]
 erase = { rederive = "files" }
 hide = "read-time"
@@ -196,6 +223,7 @@ why = "A hash a tenant's versions name, with how many readable versions name it.
 
 [[table]]
 name = "report_entry"
+owner = "triplespace-projections::reports"
 holds = ["content"]
 erase = { rederive = "reports" }
 hide = { flag = "reports" }
@@ -203,11 +231,13 @@ why = "A stored report's rows: a title or a category that pages' latest texts na
 
 [[table]]
 name = "report_state"
+owner = "triplespace-projections::reports"
 holds = []
 why = "A report's mode in a tenant, when it was last built and how many rows it has; its presence is what turns the tenant's reports on."
 
 [[table]]
 name = "account_link"
+owner = "triplespace-projections::actors"
 holds = ["content"]
 erase = { rederive = "actors" }
 hide = "read-time"
@@ -215,6 +245,7 @@ why = "An account's public links: the foreign account's key, or the issuer and u
 
 [[table]]
 name = "rdf_delta"
+owner = "triplespace-rdf::updates"
 holds = ["content"]
 erase = { rederive = "updates" }
 hide = { flag = "updates" }
@@ -222,6 +253,7 @@ why = "The update stream's deltas: the triples an entity's public form gained an
 
 [[table]]
 name = "rdf_shown"
+owner = "triplespace-rdf::updates"
 holds = ["content"]
 erase = { rederive = "updates" }
 hide = { flag = "updates" }
@@ -229,16 +261,19 @@ why = "What the stream last showed of an entity: its public form's triples, the 
 
 [[table]]
 name = "rdf_node"
+owner = "triplespace-rdf::updates"
 holds = []
 why = "How many entities show a reference or value node, by the node's IRI, which holds a hash of the value and none of its text."
 
 [[table]]
 name = "rdf_overlay"
+owner = "triplespace-rdf::updates"
 holds = []
 why = "The spans of the stream's sequence over which a tenant overlays a shared entity: an ID and two positions."
 
 [[table]]
 name = "link"
+owner = "triplespace-projections::identity"
 holds = ["content"]
 erase = { rederive = "identity" }
 hide = { flag = "identity" }
@@ -246,6 +281,7 @@ why = "A same-as link between two IDs, with the record or the statement it comes
 
 [[table]]
 name = "different_from"
+owner = "triplespace-projections::identity"
 holds = ["content"]
 erase = { rederive = "identity" }
 hide = "read-time"
@@ -253,6 +289,7 @@ why = "A block between two IDs, from a different-from change set. An erasure del
 
 [[table]]
 name = "retired"
+owner = "triplespace-projections::identity"
 holds = ["content"]
 erase = { rederive = "identity" }
 hide = "read-time"
@@ -260,6 +297,7 @@ why = "An ID retired as an alias of another, or as deleted upstream, from a redi
 
 [[table]]
 name = "cluster"
+owner = "triplespace-projections::identity"
 holds = ["content"]
 erase = { rederive = "identity" }
 hide = { flag = "identity" }
@@ -267,6 +305,7 @@ why = "An identity cluster and its canonical member, worked out from the links. 
 
 [[table]]
 name = "cluster_member"
+owner = "triplespace-projections::identity"
 holds = ["content"]
 erase = { rederive = "identity" }
 hide = { flag = "identity" }
@@ -274,6 +313,7 @@ why = "An entity's place in a cluster. Written with `cluster`, and reached by an
 
 [[table]]
 name = "projected_statement"
+owner = "triplespace-projections::inverse"
 holds = ["content"]
 erase = { rederive = "entities" }
 hide = { flag = "inverse" }
@@ -281,11 +321,13 @@ why = "A statement an inverse rule projects from one entity onto another, in the
 
 [[table]]
 name = "projection_rule"
+owner = "triplespace-projections::inverse"
 holds = []
 why = "The pairs of properties a tenant's inverse rules are read from: property IDs and nothing a record's part holds."
 
 [[table]]
 name = "actor"
+owner = "triplespace-projections::actors"
 holds = ["content", "name"]
 erase = { rederive = "actors" }
 hide = "read-time"
@@ -293,6 +335,7 @@ why = "An account's row: its name, its raw value (an address, an imported name, 
 
 [[table]]
 name = "group"
+owner = "triplespace-projections::actors"
 holds = ["content"]
 erase = { rederive = "actors" }
 hide = "read-time"
@@ -300,6 +343,7 @@ why = "A permission group's current definition: its permissions and scope, from 
 
 [[table]]
 name = "membership"
+owner = "triplespace-projections::actors"
 holds = ["content"]
 erase = { rederive = "actors" }
 hide = "read-time"
@@ -307,6 +351,7 @@ why = "An account's current memberships, by layer, with their expiry. No entry p
 
 [[table]]
 name = "block"
+owner = "triplespace-projections::actors"
 holds = ["content"]
 erase = { rederive = "actors" }
 hide = "read-time"
@@ -314,6 +359,7 @@ why = "An account's current blocks, by layer: what each removes and when it laps
 
 [[table]]
 name = "acl"
+owner = "triplespace-projections::actors"
 holds = ["content"]
 erase = { rederive = "actors" }
 hide = "read-time"
@@ -321,6 +367,7 @@ why = "The current ACL of a target: its restrictions, the kind of a read restric
 
 [[table]]
 name = "set_member"
+owner = "triplespace-projections::actors"
 holds = ["content"]
 erase = { rederive = "actors" }
 hide = "read-time"
@@ -328,6 +375,7 @@ why = "The pages and entities a set's ACL record lists, by ID, rewritten whole f
 
 [[table]]
 name = "signing_key"
+owner = "triplespace-projections::actors"
 holds = ["content"]
 erase = { rederive = "actors" }
 hide = "read-time"
@@ -335,6 +383,7 @@ why = "An account's registered signing keys: the public key, its ID, its validit
 
 [[table]]
 name = "registry"
+owner = "triplespace-projections::registry"
 holds = ["content"]
 erase = { rederive = "registry" }
 hide = "read-time"
@@ -342,6 +391,7 @@ why = "The current configuration, an entry per kind and code, with who set it. N
 
 [[table]]
 name = "keyed_surrogate"
+owner = "triplespace-projections::sources"
 holds = ["content"]
 erase = { rederive = "sources" }
 hide = "read-time"
@@ -349,6 +399,7 @@ why = "A keyed entity's surrogate number and its key, from the mapping records o
 
 [[table]]
 name = "keyed_map"
+owner = "triplespace-projections::sources"
 holds = ["content"]
 erase = { rederive = "sources" }
 hide = "read-time"
@@ -356,6 +407,7 @@ why = "Which upstream item of a key-mapped provider is which keyed entity, from 
 
 [[table]]
 name = "mirror_hold"
+owner = "triplespace-projections::sources"
 holds = ["content"]
 erase = { rederive = "sources" }
 hide = "read-time"
@@ -363,6 +415,7 @@ why = "The keys of a mirror partition that no sync writes, each with the positio
 
 [[table]]
 name = "job"
+owner = "triplespace-projections::jobs"
 holds = ["content"]
 erase = { rederive = "jobs" }
 hide = "read-time"
@@ -370,6 +423,7 @@ why = "A job's row, from its events in the log: who ran it and for whom, its sou
 
 [[table]]
 name = "job_reject"
+owner = "triplespace-projections::jobs"
 holds = ["content"]
 erase = { rederive = "jobs" }
 hide = "read-time"

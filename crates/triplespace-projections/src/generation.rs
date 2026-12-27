@@ -7,13 +7,7 @@
 //! is applied to the shared rows themselves, never by one tenant's restriction, which would
 //! tell every other tenant reading the row that something about it was hidden.
 
-use scatter_log_postgres::PgClient;
-
 use crate::backend::PgCx;
-
-fn sql(e: &tokio_postgres::Error) -> String {
-    crate::common::describe(e)
-}
 
 /// Bumps the generation of `entities` and `pages` on `tenant`, and of any entity whose page
 /// is one of `pages`. Returns the rows bumped. implements 0014 §5 rule 1 (A37)
@@ -30,24 +24,11 @@ pub async fn bump(
     if entities.is_empty() && pages.is_empty() {
         return Ok(0);
     }
-    let e = cx
-        .execute(
-            "UPDATE view.entity SET generation = generation + 1
-              WHERE tenant = $1 AND (id = ANY($2) OR page_id = ANY($3))",
-            &[&tenant, &entities, &pages],
-        )
-        .await
-        .map_err(|e| sql(&e))?;
+    let e = crate::entities::bump_generation(cx, tenant, entities, pages).await?;
     let p = if pages.is_empty() {
         0
     } else {
-        cx.execute(
-            "UPDATE view.page SET generation = generation + 1
-              WHERE tenant = $1 AND page_id = ANY($2)",
-            &[&tenant, &pages],
-        )
-        .await
-        .map_err(|e| sql(&e))?
+        crate::pages::bump_generation(cx, tenant, pages).await?
     };
     Ok(e + p)
 }
@@ -60,15 +41,7 @@ pub async fn bump(
 ///
 /// The database's.
 pub async fn bump_users_of(cx: &PgCx, tenant: &str, property: &str) -> Result<u64, String> {
-    cx.execute(
-        "UPDATE view.entity e SET generation = e.generation + 1
-          WHERE e.tenant = $1
-            AND e.id IN (SELECT r.source_id FROM view.entity_ref r
-                          WHERE r.tenant IN ($1, '') AND r.target_id = $2)",
-        &[&tenant, &property],
-    )
-    .await
-    .map_err(|e| sql(&e))
+    crate::entities::bump_users_of(cx, tenant, property).await
 }
 
 /// The entity a statement GUID belongs to: the part before its `$`, upper-cased as an

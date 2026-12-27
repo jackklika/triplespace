@@ -1642,6 +1642,28 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for ActivityProjection {
     }
 }
 
+/// Sets a record's visibility bits on its row, for the moderation projection, which works
+/// them out from the record's ACL (09 §6).
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn set_visibility(
+    cx: &PgCx,
+    tenant: &str,
+    partition: i64,
+    offset: i64,
+    visibility: i16,
+) -> Result<u64, String> {
+    cx.execute(
+        "UPDATE view.activity SET visibility = $4
+         WHERE tenant = $1 AND partition = $2 AND \"offset\" = $3",
+        &[&tenant, &partition, &offset, &visibility],
+    )
+    .await
+    .map_err(|e| sql(&e))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

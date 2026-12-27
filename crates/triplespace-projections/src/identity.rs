@@ -599,18 +599,14 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for IdentityProjection {
         Box::pin(async move {
             let partition = scatter_log_postgres::ids::partition_to_db(partition);
             let mut touched: Vec<(String, String)> = Vec::new();
-            for (table, ends) in [
-                ("view.link", "a, b"),
-                ("view.different_from", "a, b"),
-                ("view.retired", "entity_id, COALESCE(target, entity_id)"),
+            for statement in [
+                "DELETE FROM view.link WHERE \"partition\" = $1 RETURNING tenant, a, b",
+                "DELETE FROM view.different_from WHERE \"partition\" = $1 RETURNING tenant, a, b",
+                "DELETE FROM view.retired WHERE \"partition\" = $1
+                 RETURNING tenant, entity_id, COALESCE(target, entity_id)",
             ] {
                 let rows = cx
-                    .query(
-                        &format!(
-                            "DELETE FROM {table} WHERE \"partition\" = $1 RETURNING tenant, {ends}"
-                        ),
-                        &[&partition],
-                    )
+                    .query(statement, &[&partition])
                     .await
                     .map_err(|e| sql(&e))?;
                 for r in &rows {
@@ -666,19 +662,16 @@ async fn withdrawn(
     // An inferred link is not the record's own: its row holds the position of whichever
     // record last changed who holds the value, and may join two other entities. It is
     // worked out again below, not deleted by the position (0126 A17).
-    for (table, ends, own) in [
-        ("view.link", "a, b", " AND tier <> 3"),
-        ("view.different_from", "a, b", ""),
-        ("view.retired", "entity_id, COALESCE(target, entity_id)", ""),
+    for statement in [
+        "DELETE FROM view.link WHERE tenant = $1 AND \"partition\" = $2
+           AND \"offset\" = $3 AND tier <> 3 RETURNING a, b",
+        "DELETE FROM view.different_from WHERE tenant = $1 AND \"partition\" = $2
+           AND \"offset\" = $3 RETURNING a, b",
+        "DELETE FROM view.retired WHERE tenant = $1 AND \"partition\" = $2
+           AND \"offset\" = $3 RETURNING entity_id, COALESCE(target, entity_id)",
     ] {
         let rows = cx
-            .query(
-                &format!(
-                    "DELETE FROM {table} WHERE tenant = $1 AND \"partition\" = $2
-                       AND \"offset\" = $3{own} RETURNING {ends}"
-                ),
-                &[&tenant, &partition, &offset],
-            )
+            .query(statement, &[&tenant, &partition, &offset])
             .await
             .map_err(|e| sql(&e))?;
         seeds.extend(rows.iter().flat_map(|r| [r.get::<_, String>(0), r.get(1)]));
@@ -2303,6 +2296,39 @@ pub async fn members<C: PgClient>(
     let mut others: Vec<String> = m.members.into_iter().filter(|x| x != id).collect();
     others.sort_by(|a, b| (*b == m.canonical).cmp(&(*a == m.canonical)).then(a.cmp(b)));
     Ok(others)
+}
+
+/// Replaces the links inferred from one shared value (tier 3) with `links`, for
+/// [`crate::inference`], which works them out; each row holds the position of the record
+/// that last changed who holds the value.
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn replace_inferred(
+    cx: &PgCx,
+    source: &str,
+    links: &[(String, String)],
+    partition: i64,
+    offset: i64,
+) -> Result<(), String> {
+    cx.execute(
+        "DELETE FROM view.link WHERE tenant = '' AND tier = 3 AND source = $1",
+        &[&source],
+    )
+    .await
+    .map_err(|e| sql(&e))?;
+    for (a, b) in links {
+        cx.execute(
+            "INSERT INTO view.link (tenant, a, b, tier, source, status, \"partition\", \"offset\")
+             VALUES ('', $1, $2, 3, $3, 'applied', $4, $5)
+             ON CONFLICT (tenant, a, b, tier, source) DO NOTHING",
+            &[a, b, &source, &partition, &offset],
+        )
+        .await
+        .map_err(|e| sql(&e))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
