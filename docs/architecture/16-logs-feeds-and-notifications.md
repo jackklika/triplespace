@@ -155,7 +155,7 @@ Most local actions already have a record elsewhere: an erase record in its targe
 
 ### 2.2 Jobs live in the local log
 
-*Sources: [0006](../decisions/0006-log-integrity-and-erasure.md) A36; [0011](../decisions/0011-logs.md) §6.3; [0035](../decisions/0035-adopting-a-wikibase.md) §6; [0104](../decisions/0104-batches-and-the-job-runner.md) §1, §2, §4; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A25, A32, A33.*
+*Sources: [0006](../decisions/0006-log-integrity-and-erasure.md) A36; [0011](../decisions/0011-logs.md) §6.3; [0035](../decisions/0035-adopting-a-wikibase.md) §6; [0104](../decisions/0104-batches-and-the-job-runner.md) §1, §2, §4; [0118](../decisions/0118-enforcement-below-the-handler.md) A32; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A25, A32, A33.*
 
 - **A job record is appended to the local log** when a job starts. It holds everything [0002](../decisions/0002-source-graphs-and-mass-ingest.md) §8.3 lists.
 - **The job ID is minted by the instance** in sequence and is the record's key.
@@ -165,6 +165,7 @@ Most local actions already have a record elsewhere: an erase record in its targe
   - The finish record carries the job's counts by outcome: created, merged, unchanged and rejected; and the count of upstream snak and reference hashes kept because the recomputation differed, by value type ([01](01-log-and-records.md)).
   - It also names the head of each partition the job wrote, unsigned (`heads`: the graph, the size and the root, and for a `hashed` partition its last sealed segment), which the signer's checkpoint or manifest later covers ([01](01-log-and-records.md) §4.2; [0006](../decisions/0006-log-integrity-and-erasure.md) A36).
   - **The first rejected lines are in a record of their own**, `job/rejected-lines`, written before the finish record where the job rejected any (0126 A32): each line's number, its match key and the reason. A match key is copied from the input, so this is the one job record whose content an erasure may take ([03](03-storage-caches-and-search.md) §9.10); the finish record, with the status and the counts, stands. A finish record written before 2026-12-26 holds the lines itself, and an erasure of its content leaves the job closed as `erased`, with no counts.
+- **The feed's row of a job's record holds its public parameters only** ([0118](../decisions/0118-enforcement-below-the-handler.md) A32): the counts, and who interrupted, rejected or reverted the job and why. The job's own parameters, its errors, its heads and its rejected lines are read from the job, by those [09](09-security-and-moderation.md) §9.5 allows, and `list=logevents` shows them to nobody.
 - **Records a job writes in other partitions** carry the job ID in their attestation ([01](01-log-and-records.md) §2.4).
 
 **Some jobs are the instance's.** A mirror sync is an instance action: its job record is appended to the instance `log`, keyed by job ID, so the instance's job history does not depend on which tenant is primary ([08](08-tenants-and-instances.md) §7.4). So is a job that writes instance acts into tenants, such as a reclamation run, an expunge's propagation, a deleted tenant's erasure or a cascade of renames; its job record is the authority its writes cite ([08](08-tenants-and-instances.md) §8.4). Tenant bulk jobs stay in the tenant's `log`.

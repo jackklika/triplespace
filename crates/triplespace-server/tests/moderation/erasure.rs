@@ -3202,6 +3202,29 @@ async fn a_jobs_rejected_lines_are_erased_and_its_finish_stands() {
     )
     .await;
     assert_eq!(job_row(&db, old_id).await, ("finished".into(), true, 1));
+    // 0118 §6 (A32): the feed is public, so its row of a job's event holds the counts and
+    // none of the job's parameters or rejected lines, erased or not.
+    let fed: Vec<(String, Option<Value>)> = db
+        .query(
+            "SELECT log_action, params FROM view.activity
+             WHERE tenant = $1 AND log_type = 'job' AND target_id = $2 ORDER BY \"offset\"",
+            &[&TENANT, &old_id.to_string()],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    assert_eq!(
+        fed,
+        vec![
+            ("start".to_string(), Some(json!({}))),
+            (
+                "finish".to_string(),
+                Some(json!({"counts": {"created": 1, "rejected": 1}}))
+            ),
+        ]
+    );
     let finish = job_event(&db, old_id, "finish").await;
     let start = job_event(&db, old_id, "start").await;
     let r = erase(&mut alice, start, body(json!(["content"]))).await;

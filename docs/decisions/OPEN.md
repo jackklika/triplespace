@@ -195,6 +195,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0118 A25](0118-enforcement-below-the-handler.md#a25-which-dumps-an-erasure-a-takedown-and-a-confidential-restriction-withdraw) | 2026-12-25 | Which dumps an erasure, a takedown and a confidential restriction withdraw |
 | [0118 A27](0118-enforcement-below-the-handler.md#a27-what-a-dump-says-it-saw-and-which-erasures-reach-a-dump) | 2026-12-25 | What a dump says it saw, and which erasures reach a dump |
 | [0118 A31](0118-enforcement-below-the-handler.md#a31-the-dump-writer-queues-a-withdrawn-dumps-purge-before-it-deletes-the-dump) | 2026-12-26 | The dump writer queues a withdrawn dump's purge before it deletes the dump |
+| [0118 A32](0118-enforcement-below-the-handler.md#a32-the-feed-holds-only-the-public-parameters-of-a-jobs-event) | 2026-12-27 | The feed holds only the public parameters of a job's event |
 | [0119 A2](0119-the-shared-cache-in-valkey.md#a2-a-composition-draws-one-version-however-many-records-it-folds) | 2026-12-13 | A composition draws one version, however many records it folds |
 | [0119 A3](0119-the-shared-cache-in-valkey.md#a3-how-the-counters-and-spent-challenges-fall-back-and-how-they-are-keyed) | 2026-12-13 | How the counters and spent challenges fall back, and how they are keyed |
 | [0119 A4](0119-the-shared-cache-in-valkey.md#a4-how-an-external-login-flow-is-kept-in-valkey) | 2026-12-13 | How an external-login flow is kept in Valkey |

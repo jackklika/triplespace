@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-08
-- **Updated:** 2026-12-26 (A31)
+- **Updated:** 2026-12-27 (A32)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0016](0016-permissions-and-access-control.md), [0023](0023-moderation.md), [0104](0104-batches-and-the-job-runner.md)
 
@@ -426,3 +426,11 @@ Replaced text: 09 §9.7, the last sentence of the paragraph on a suppression's d
 - **Change:** extends §8
 - **Summary:** The dump writer, which deletes the withdrawn dumps of its tenant when it has written a new one, first queues the tag of each, as the server's pass of A28 does, and records it in `ops.dump_withdrawn` so that it is queued once. The pass reads the dumps on disk, so a dump deleted between two passes was never queued, and a proxy kept its files for their whole life. A review of the branch found it. Chapter text: 09 §9.7.
 
+### A32. The feed holds only the public parameters of a job's event
+
+- **Date:** 2026-12-27
+- **Source:** Direct: Claude, while closing what 0126 A33 found, 2026-12-27; unconfirmed
+- **Change:** extends §6
+- **Summary:** The row `view.activity` keeps for a job's event holds, of the event's parameters, only those everyone may read: `counts`, `by`, `reason`, `revert`, `reverted_by`, `skipped` and `idle`. The job's own parameters (a start's source, graph, adapter and options), a failure's `error`, a finish's `heads` and `hash_mismatches`, and the rejected lines are not copied, so `list=logevents`, recent changes and the feeds show them to nobody; the job's actor and holders of `ts-viewrejects` read them from the job, as A5 says. 0126 A33 found that the feed copied the parameters whole and so gave everyone what A5 withholds. The list names what is shown, not what is withheld, so a parameter added to a job's event later is withheld until it is listed. The other choice was to keep the row whole and filter on read by the reader's right, which leaves the restricted text in a table every feed query reads and makes each reader of it apply the rule. A row written before this keeps its parameters until the tenant's `view` is rebuilt. James agreed on 2026-12-27 to close the leak; filtering at the write and the list of seven are Claude's. Chapter text: 09 §9.5; 16 §2.2.
+
+Replaced text: none.

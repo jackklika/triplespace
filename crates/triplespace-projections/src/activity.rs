@@ -821,11 +821,40 @@ fn logevent_columns(record: &Record) -> Result<Columns, String> {
             "log"
         },
         target,
+        params: if log_type.as_deref() == Some("job") {
+            job_params(event.get("params"))
+        } else {
+            event.get("params").map(to_jsonb)
+        },
         log_type,
         log_action,
-        params: event.get("params").map(to_jsonb),
         ..Columns::default()
     })
+}
+
+/// The parameters of a job's event that everyone may read (0118 A5): its counts, who
+/// interrupted, rejected or reverted it and why. The feed is public, so the row holds no
+/// others.
+const JOB_PARAMS_SHOWN: [&str; 7] = [
+    "counts",
+    "by",
+    "reason",
+    "revert",
+    "reverted_by",
+    "skipped",
+    "idle",
+];
+
+/// A job event's parameters as the feed holds them.
+///
+/// 0118 §6 (A32): the job's own parameters, its errors and its rejected lines are
+/// not copied into `view.activity`; they are read from the job, by whom 09 §9.5 allows.
+fn job_params(params: Option<&Value>) -> Option<serde_json::Value> {
+    let mut shown = to_jsonb(params?);
+    if let Some(m) = shown.as_object_mut() {
+        m.retain(|k, _| JOB_PARAMS_SHOWN.contains(&k.as_str()));
+    }
+    Some(shown)
 }
 
 /// A `scatter:v0/reclaim` record as `reclaim/reclaim` on the reclaimed account, with its
