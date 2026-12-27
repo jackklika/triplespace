@@ -878,6 +878,10 @@ pub async fn restore_with(args: &Restore, migrator: &Migrator) -> Result<Restore
 
     // The grants of every partition the restore made.
     migrator.apply(&mut client).await.context("grants")?;
+    // A tenant that was frozen, or deleted and in its grace period, is frozen here too.
+    crate::lifecycle::freeze_as_recorded(&client)
+        .await
+        .context("freeze the tenants that were frozen")?;
     // The files' bytes, last: the database is whole without them, and the step can be
     // run again alone.
     restored.files = restore_files(&args.bundle, args.blob_dir.as_deref())

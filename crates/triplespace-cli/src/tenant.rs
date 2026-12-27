@@ -42,6 +42,7 @@ use scatter_log::tree::Segments;
 use scatter_log_postgres::{PartitionInfo, log, sequences};
 use scatter_projection::Backend as _;
 use tokio_postgres::Client;
+use triplespace_api_ingest::instance_act::{check_key, hold_key};
 use triplespace_projections::Farm;
 use triplespace_projections::actors::payload;
 use triplespace_projections::tenants::{self, TenantEntry};
@@ -394,6 +395,9 @@ pub async fn create(
     attester: &Attester,
     t: u64,
 ) -> Result<Created> {
+    // The key signs the founding record, which opens the tenant's key chain: with one the
+    // instance has left, the tenant's chain would never verify (0006 A70).
+    hold_key(client, key).await?;
     let registry = GraphRegistry::embedded();
 
     // 1–2. The founding record, then the issuer code from its leaf.
@@ -850,17 +854,9 @@ pub async fn current_key(client: &Client, path: &std::path::Path) -> Result<Sign
         bail!("no key file at {}", path.display());
     }
     let key = signing_key(path)?;
-    let key_id = scatter_log::registry::key_id(&key.verifying_key().to_bytes());
-    let current = client
-        .query_opt(
-            "SELECT code FROM view.registry WHERE tenant = '' AND kind = 'key' ORDER BY \"offset\" DESC LIMIT 1",
-            &[],
-        )
-        .await?
-        .map(|r| r.get::<_, String>(0));
-    if current.as_deref() != Some(key_id.as_str()) {
-        bail!("{} is not the instance's current key", path.display());
-    }
+    check_key(client, &key)
+        .await
+        .with_context(|| format!("{} is not the instance's current key", path.display()))?;
     Ok(key)
 }
 

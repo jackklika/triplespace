@@ -9,14 +9,22 @@
 //! names the operator and no authority is attested by the instance
 //! ([`InstanceAct::attest`]), so the shared write paths need not know they are part of
 //! one (0040 A10, A11). The act ends with the unit of work.
+//!
+//! **Every record the instance key signs is written under [`hold_key`]** (01 §4.3; 0006
+//! A70): the unit of work locks the instance `config` and checks, from the log, that the
+//! key is still the current one, so that a process that outlived a rotation is refused
+//! rather than signing with the key it started with. [`file()`] does it for its act.
 
 use ed25519_dalek::SigningKey;
 use scatter_ingest::write::append_projected;
 use scatter_ingest::{IngestError, IngestStore as _, Sequence};
 use scatter_integrity::attest::{Authority, instance_attestation};
+use scatter_integrity::keys::KeyChain;
 use scatter_log::body::Body;
 use scatter_log::cbor::Value;
+use scatter_log::header::CONFIG_PARTITION;
 use scatter_log::store::Draft;
+use scatter_log_postgres::PgClient;
 use scatter_projection::{Budget, Pipeline};
 use triplespace_projections::PgCx;
 use triplespace_projections::common::PAYLOAD_LOGEVENT;
@@ -27,6 +35,56 @@ use crate::PgIngest;
 pub const AUTHORITY_TYPE: &str = "instance";
 /// See [`AUTHORITY_TYPE`].
 pub const AUTHORITY_ACTION: &str = "act";
+
+/// The key chain of a `config` partition, read from the log and verified (01 §4.3).
+///
+/// # Errors
+///
+/// The store's, or a chain that does not verify.
+pub async fn key_chain<C: PgClient>(client: &C, partition: u64) -> Result<KeyChain, IngestError> {
+    let records = scatter_log_postgres::reads::by_key_prefix(client, partition, "key:").await?;
+    KeyChain::from_records(records.iter().map(|(_, r, _)| r))
+        .map_err(|e| IngestError::Store(e.to_string()))
+}
+
+/// Checks that `key` is the instance's current key: the last its chain in the instance
+/// `config` names. It reads the log, not `view`, which a rotation is projected into only
+/// after it commits. Without [`hold_key`]'s lock the answer may be old by the time a
+/// record is signed: for a check before work, never in place of that one.
+///
+/// # Errors
+///
+/// `ts-instance-key-rotated` for any other key; the store's, or a chain that does not
+/// verify.
+pub async fn check_key<C: PgClient>(client: &C, key: &SigningKey) -> Result<(), IngestError> {
+    let public = key.verifying_key().to_bytes();
+    let chain = key_chain(client, CONFIG_PARTITION).await?;
+    match chain.current() {
+        Some(current) if current.public_key() == Some(public) => Ok(()),
+        current => Err(IngestError::Store(format!(
+            "ts-instance-key-rotated: the key this process signs with, `{}`, is not the \
+             instance's current key, `{}`; start it again with TRIPLESPACE_KEY_FILE naming \
+             the current key's file (01 §4.3)",
+            scatter_log::registry::key_id(&public),
+            current.map_or("none", |k| k.entry.key_id.as_str()),
+        ))),
+    }
+}
+
+/// Holds `key` as the instance's current key until the unit of work ends: locks the
+/// instance `config`, as a rotation does, then checks the key ([`check_key`]). A rotation
+/// has either committed, and the key it replaced is refused here, or waits for the records
+/// signed in this unit of work. Called before anything else is locked or written, so that
+/// a rotation, which locks the instance `config` and then every tenant's, never meets it
+/// half-way.
+///
+/// # Errors
+///
+/// As [`check_key`].
+pub async fn hold_key<C: PgClient>(client: &C, key: &SigningKey) -> Result<(), IngestError> {
+    scatter_log_postgres::log::lock_partition(client, CONFIG_PARTITION).await?;
+    check_key(client, key).await
+}
 
 /// An open instance act: the key that signs it, the operator it is attributed to, and
 /// its authority record.
@@ -132,11 +190,12 @@ impl InstanceAct {
 /// event in the instance `log`, attested by `operator`, its params the tenant and
 /// `command`, and the public reason its comment (08 §8.4; 0040 A10, A11). Returns the act,
 /// for [`InstanceAct::open`]. An empty `tenant` is an act on every tenant it writes to.
+/// `key` is held as the current one for the rest of the unit of work ([`hold_key`]).
 ///
 /// # Errors
 ///
-/// The store's or a projection's, or [`IngestError::Store`] when the instance has no
-/// `log`.
+/// The store's or a projection's, [`hold_key`]'s, or [`IngestError::Store`] when the
+/// instance has no `log`.
 #[allow(clippy::too_many_arguments)]
 pub async fn file(
     store: &PgIngest,
@@ -149,6 +208,7 @@ pub async fn file(
     reason: &str,
     now: u64,
 ) -> Result<InstanceAct, IngestError> {
+    hold_key(&*cx, key).await?;
     let partition = store
         .partition(cx, "", "log")
         .await?

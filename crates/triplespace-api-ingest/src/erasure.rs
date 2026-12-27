@@ -476,7 +476,9 @@ const KEPT_STANDING: [&str; 2] = ["comment", "attestation"];
 /// each, so that the entity or page is gone as a rebuild would leave it; or only their
 /// comments, attestations or both, which leave it standing. Appends one `erase` record,
 /// naming an entity by its key and a page's revisions by offset, erases the targets, and
-/// brings the views to what a rebuild would derive, in the caller's unit of work.
+/// brings the views to what a rebuild would derive, in the caller's unit of work. The
+/// partition is locked before the targets are read (0006 A71), so that every revision
+/// before the `erase` record is one of them.
 ///
 /// # Errors
 ///
@@ -502,6 +504,11 @@ pub async fn erase_subject(
         names?;
         return Err(EraseError::NoSubject);
     };
+    // Every other append waits: an edit in progress either committed before this, and its
+    // record is read and erased here, or is written after the `erase` record.
+    scatter_log_postgres::log::lock_partition(cx, partition)
+        .await
+        .map_err(store_error)?;
     if let Subject::Page(page) = subject {
         let records = thread_records(cx, partition, *page).await?;
         if !records.is_empty() {

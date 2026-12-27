@@ -6,7 +6,7 @@
 
 use serde_json::json;
 use tokio_postgres::{Config, NoTls};
-use triplespace_cli::{compact, instance, sync};
+use triplespace_cli::{compact, instance, log_bundle, sync};
 
 const DB: &str = "tscompactcli_test";
 const HOST: &str = "librarybase.org";
@@ -43,15 +43,25 @@ async fn fresh_database() -> String {
 
 /// An internetdomains-shaped dump: Q9 at `revid` with `label`, and P1.
 fn dump(revid: u64, label: &str) -> String {
-    let entities = [
-        json!({"type": "item", "id": "Q9", "labels": {"en": {"language": "en", "value": label}},
-            "descriptions": {}, "aliases": {}, "claims": {}, "sitelinks": {},
-            "lastrevid": revid, "modified": "2026-10-01T00:00:00Z"}),
-        json!({"type": "property", "id": "P1", "datatype": "string",
-            "labels": {"en": {"language": "en", "value": "domain name"}},
-            "descriptions": {}, "aliases": {}, "claims": {},
-            "lastrevid": 3, "modified": "2026-10-01T00:00:00Z"}),
-    ];
+    let q9 = json!({"type": "item", "id": "Q9", "labels": {"en": {"language": "en", "value": label}},
+        "descriptions": {}, "aliases": {}, "claims": {}, "sitelinks": {},
+        "lastrevid": revid, "modified": "2026-10-01T00:00:00Z"});
+    lines(&[q9, p1()])
+}
+
+/// The same with Q9 gone.
+fn dump_without_q9() -> String {
+    lines(&[p1()])
+}
+
+fn p1() -> serde_json::Value {
+    json!({"type": "property", "id": "P1", "datatype": "string",
+        "labels": {"en": {"language": "en", "value": "domain name"}},
+        "descriptions": {}, "aliases": {}, "claims": {},
+        "lastrevid": 3, "modified": "2026-10-01T00:00:00Z"})
+}
+
+fn lines(entities: &[serde_json::Value]) -> String {
     let lines: Vec<String> = entities.iter().map(ToString::to_string).collect();
     format!("[\n{}\n]\n", lines.join(",\n"))
 }
@@ -100,6 +110,7 @@ async fn present(database: &str) -> Vec<(String, i64)> {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn compact_from_the_command_line() {
     if admin_config().is_none() {
         eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
@@ -196,6 +207,46 @@ async fn compact_from_the_command_line() {
     // Again: nothing more is removed.
     compact::run(args("internetdomains")).await.unwrap();
     assert_eq!(present(&database).await, after);
+
+    // 01 §6, §8.3; 0006 A72: Q9 is gone upstream, so the next compaction keeps its newest
+    // record for the revision ID alone, every part erased and no `erase` record with it.
+    // `verify` takes it for what it is, and says how many there are.
+    let path = dir.join("dump-gone.json");
+    std::fs::write(&path, dump_without_q9()).unwrap();
+    sync::run(sync::Sync {
+        snapshot: true,
+        ..sync_args(&database, path, "20261003")
+    })
+    .await
+    .expect("sync");
+    compact::run(args("internetdomains")).await.unwrap();
+    let bundle = dir.join("bundle");
+    log_bundle::export(&log_bundle::Export {
+        database: database.clone(),
+        scope: log_bundle::Scope::Backup,
+        tenant: None,
+        out: bundle.clone(),
+        without_private: true,
+        blobs: None,
+        blob_dir: None,
+    })
+    .await
+    .unwrap();
+    let reports = log_bundle::verify(&log_bundle::Verify {
+        bundle,
+        level: log_bundle::VerifyLevel::Bodies,
+        records: false,
+        keys: None,
+        blobs: triplespace_cli::blobs::Depth::Presence,
+        blob_dir: None,
+    })
+    .await
+    .unwrap();
+    for (p, r) in &reports {
+        assert!(r.is_clean(), "{}: {:?}", p.origin, r.problems);
+        let claims = u64::from(p.name == "mirror/internetdomains");
+        assert_eq!((r.claims, r.erased), (claims, 0), "{}", p.origin);
+    }
 
     // A provider the instance does not mirror is refused.
     let refused = compact::run(args("wikidata")).await.unwrap_err();

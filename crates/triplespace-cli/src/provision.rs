@@ -38,6 +38,7 @@ use scatter_log::header::CONFIG_PARTITION;
 use scatter_log_postgres::{log, sequences};
 use scatter_projection::Backend as _;
 use tokio_postgres::Client;
+use triplespace_api_ingest::instance_act::{check_key, hold_key};
 use triplespace_api_ingest::tenant_requests;
 use triplespace_projections::Farm;
 use triplespace_projections::common::PAYLOAD_LOGEVENT;
@@ -92,7 +93,8 @@ pub struct Provisioner {
     pub database: String,
     /// The URL of the accounts service's login, for the owner's binding.
     pub accounts_database: String,
-    /// The instance key.
+    /// The instance key, held as the current one by every unit of work that signs with it
+    /// (`instance_act::hold_key`; 01 §4.3).
     pub key: SigningKey,
     /// The auth base, `server.auth_base`.
     pub auth_base: Option<String>,
@@ -171,6 +173,10 @@ impl Provisioner {
         }
         let mut out = Vec::new();
         let result = async {
+            // A provisioner that outlived a rotation of the key stops before it does
+            // anything, its requests still pending (0006 A70); each unit of work below
+            // checks again under the lock.
+            check_key(&client, &self.key).await?;
             for request in pending(&client).await? {
                 let outcome = self.carry_out(&client, &request).await?;
                 out.push((request.ask.slug.clone(), outcome));
@@ -373,6 +379,7 @@ impl Provisioner {
             t,
         );
         transaction(client, async {
+            hold_key(client, &self.key).await?;
             let mut d = draft_attested(
                 PAYLOAD_LOGEVENT,
                 &tenant_requests::key(&request.ask.slug),

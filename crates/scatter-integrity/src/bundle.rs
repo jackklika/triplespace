@@ -33,7 +33,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use scatter_log::cbor::{self, Value};
-use scatter_log::hash::Hash;
+use scatter_log::hash::{Hash, hex};
 use scatter_log::record::Record;
 use scatter_log::segments::SegmentStore;
 use scatter_log::store::{LogStore, Slot, StoreError};
@@ -310,6 +310,22 @@ pub enum BundleError {
         /// The size the files give; the stated one where only the root differs.
         found: u64,
     },
+    /// What was read from the log does not fold to the root the log keeps: a header, a leaf
+    /// or a tree node is damaged there (01 §8.2; 0103 A19). The bundle is not finished.
+    #[error(
+        "bundle: partition {partition:#018x} is damaged in the log: its {size} records fold \
+         to {read}, and its tree's root is {kept}; the bundle was not finished"
+    )]
+    Damaged {
+        /// The partition.
+        partition: u64,
+        /// Its size.
+        size: u64,
+        /// The root of the records read, in hex.
+        read: String,
+        /// The root the log keeps, in hex.
+        kept: String,
+    },
     /// The destination exists and is not empty.
     #[error("bundle: {0} is not empty")]
     NotEmpty(PathBuf),
@@ -417,6 +433,17 @@ pub async fn export_scoped<S: LogStore, C: CheckpointStore>(
             cps.put_manifest(p.partition, n, &m).await?;
         }
         let wrote = out.head(p.partition).await?;
+        // The files fold the headers read; the log's root comes from the tree it kept as
+        // each was appended. The bundle's own checks compare it with itself, so this is
+        // where damage that no checkpoint covers yet shows.
+        if (wrote.size, wrote.root) != (head.size, head.root) {
+            return Err(BundleError::Damaged {
+                partition: p.partition,
+                size: head.size,
+                read: hex(&wrote.root),
+                kept: hex(&head.root),
+            });
+        }
         w.head = Some((wrote.size, wrote.root));
     }
     let mut keys = Vec::new();
@@ -626,6 +653,7 @@ impl Bundle {
                 part_names,
                 is_config: p.name == "config",
                 withheld: self.withheld.get(&p.partition),
+                compacts: p.registry.as_ref().is_some_and(|r| r.history == "latest"),
             };
             reports.push(verify(&self.store, &self.checkpoints, &what).await);
         }

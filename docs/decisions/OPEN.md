@@ -27,6 +27,8 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0006 A46](0006-log-integrity-and-erasure.md#a46-how-the-base-check-is-held-and-refused) | 2026-12-13 | How the base check is held and refused |
 | [0006 A49](0006-log-integrity-and-erasure.md#a49-how-the-guards-fail-mode-and-total-are-built) | 2026-12-13 | How the guard's fail mode and total are built |
 | [0006 A67](0006-log-integrity-and-erasure.md#a67-how-the-takedown-of-a-mirrored-entity-and-its-hold-are-built) | 2026-12-18 | How the takedown of a mirrored entity and its hold are built |
+| [0006 A70](0006-log-integrity-and-erasure.md#a70-the-instance-key-is-held-while-it-signs-and-a-rotation-checks-every-chain) | 2026-12-27 | The instance key is held while it signs, and a rotation checks every chain |
+| [0006 A71](0006-log-integrity-and-erasure.md#a71-an-erasure-by-subject-waits-for-the-edits-in-progress-and-a-page-erased-whole-takes-no-more-records) | 2026-12-27 | An erasure by subject waits for the edits in progress, and a page erased whole takes no more records |
 | [0008 A55](0008-namespaces-and-document-pages.md#a55-the-site-is-told-the-wikis-names-for-registered-namespaces) | 2026-12-06 | The site is told the wiki's names for registered namespaces |
 | [0009 A17](0009-keyed-entity-types-and-domain.md#a17-only-same-as-with-a-keyword-or-notation-is-refused) | 2026-11-20 | Only `same-as` with a keyword or notation is refused |
 | [0010 A49](0010-site-ui.md#a49-the-compare-form-and-the-diff-views-the-calls-made-building-them) | 2026-11-04 | The compare form and the diff views: the calls made building them |
@@ -71,6 +73,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0014 A42](0014-caches-and-search.md#a42-an-entitys-etag-is-not-shared-across-preferences) | 2026-12-12 | An entity's `ETag` is not shared across preferences |
 | [0014 A43](0014-caches-and-search.md#a43-a-configurable-s-maxage) | 2026-12-12 | A configurable `s-maxage` |
 | [0015 A70](0015-record-format-and-partition-registry.md#a70-the-instances-page-range) | 2026-12-08 | The instance's page range |
+| [0015 A78](0015-record-format-and-partition-registry.md#a78-revision-and-page-ids-are-taken-under-the-partitions-lock) | 2026-12-27 | Revision and page IDs are taken under the partition's lock |
 | [0018 A33](0018-tenants.md#a33-multi-tenant-round-1-the-assumptions-the-implementation-made) | 2026-10-30 | Multi-tenant round 1: the assumptions the implementation made |
 | [0018 A36](0018-tenants.md#a36-instances-and-tenants-created-by-question-and-answer) | 2026-11-12 | Instances and tenants created by question and answer |
 | [0018 A41](0018-tenants.md#a41-viewpartition-joins-the-registry-to-the-view-tables) | 2026-12-05 | `view.partition` joins the registry to the `view` tables |
@@ -170,6 +173,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0103 A11](0103-export-transfer-and-backup.md#a11-a-backup-of-an-older-schema-is-migrated-forward) | 2026-11-12 | A backup of an older schema is migrated forward |
 | [0103 A12](0103-export-transfer-and-backup.md#a12-what-a-restore-refuses-before-it-starts) | 2026-11-12 | What a restore refuses before it starts |
 | [0103 A13](0103-export-transfer-and-backup.md#a13-a-bundle-says-what-it-holds-and-no-table-is-held-whole) | 2026-11-13 | A bundle says what it holds, and no table is held whole |
+| [0103 A19](0103-export-transfer-and-backup.md#a19-an-export-is-held-to-the-logs-root-and-a-restore-freezes-what-was-frozen) | 2026-12-27 | An export is held to the log's root, and a restore freezes what was frozen |
 | [0106 A5](0106-create-entities-grid-and-drafts.md#a5-what-a-draft-needed-to-hold-the-tables-text-found-while-building) | 2026-11-10 | What a draft needed to hold the table's text, found while building |
 | [0106 A6](0106-create-entities-grid-and-drafts.md#a6-how-the-grid-and-the-mapping-step-are-built-found-while-building) | 2026-11-10 | How the grid and the mapping step are built, found while building |
 | [0106 A7](0106-create-entities-grid-and-drafts.md#a7-a-quantitys-unit-in-the-text-found-while-building) | 2026-11-10 | A quantity's unit in the text, found while building |

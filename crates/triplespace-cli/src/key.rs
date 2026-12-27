@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use scatter_integrity::attest::{Authority, instance_attestation};
+use scatter_integrity::keys::ChainKey;
 use scatter_log::body::Body;
 use scatter_log::cbor::Value;
 use scatter_log::header::CONFIG_PARTITION;
@@ -26,6 +27,7 @@ use scatter_log::registry::{KeyEntry, PAYLOAD_CONFIG};
 use scatter_log::store::Draft;
 use scatter_log_postgres::log;
 use tokio_postgres::Client;
+use triplespace_api_ingest::instance_act::{hold_key, key_chain};
 use triplespace_projections::Farm;
 use triplespace_rdf::bundle::partition_rows;
 
@@ -87,10 +89,18 @@ pub async fn run(command: Key) -> Result<()> {
 
 /// Rotates the instance key to a new one, written to `new_key_file`.
 ///
+/// The instance `config` is locked first and every chain is then read from the log, so
+/// that a rotation follows the one before it: each `key:` record is signed by the key it
+/// replaces, and one that is not breaks its chain for good, since nothing in the log is
+/// ever rewritten (01 §4.3; 0006 A70). What the instance key signs elsewhere takes the
+/// same lock (`instance_act::hold_key`).
+///
 /// # Errors
 ///
-/// A new key file that exists already, an old key that is not the chain's current one, or
-/// a database failure, in which case nothing is written but the new key's file.
+/// A new key file that exists already, an old key that is not the chain's current one, a
+/// tenant whose chain does not end at that key, or a database failure. Nothing is written
+/// then but, for a failure after the checks, the new key's file; a failure to project
+/// comes after the rotation is committed, and says so.
 pub async fn rotate(args: &Rotate) -> Result<Rotated> {
     if args.new_key_file.exists() {
         bail!(
@@ -101,14 +111,39 @@ pub async fn rotate(args: &Rotate) -> Result<Rotated> {
     let mut client = connect(&args.database).await?;
     let farm = farm_of(&client).await?;
     let old = current_key(&client, &args.key_file).await?;
+    let founding = instance_founding(&client).await?;
+    let tx = client.transaction().await?;
+    hold_key(&tx, &old).await?;
+    let configs: Vec<_> = partition_rows(&tx, None)
+        .await
+        .map_err(anyhow::Error::msg)?
+        .into_iter()
+        .filter(|r| r.name == "config" && !r.tenant.is_empty())
+        .collect();
+    let public = old.verifying_key().to_bytes();
+    for row in &configs {
+        let chain = key_chain(&tx, row.partition)
+            .await
+            .with_context(|| format!("the key chain of `{}`", row.tenant))?;
+        let current = chain.current();
+        if current.and_then(ChainKey::public_key) != Some(public) {
+            bail!(
+                "the key chain of `{}` ends at `{}`, not at the instance's current key: a \
+                 rotation signed by the current key would break it for good (01 §4.3). \
+                 Nothing was written",
+                row.tenant,
+                current.map_or("none", |k| k.entry.key_id.as_str())
+            );
+        }
+    }
     let new = signing_key(&args.new_key_file).context("the new key")?;
     let entry = KeyEntry::ed25519(new.verifying_key().to_bytes());
-    if entry.key_id == scatter_log::registry::key_id(&old.verifying_key().to_bytes()) {
+    if entry.key_id == scatter_log::registry::key_id(&public) {
         bail!("the new key is the current one");
     }
-    let founding = instance_founding(&client).await?;
+    // After the lock: whatever the old key signed was dated before it, and `verify` dates a
+    // signature against the key current then.
     let t = now();
-    let tx = client.transaction().await?;
     // The instance's own record, an instance act on the instance's founding authority.
     let sign = |authority: &Authority, content: &Value, comment: &Value| {
         instance_attestation(
@@ -134,12 +169,7 @@ pub async fn rotate(args: &Rotate) -> Result<Rotated> {
     let authority = authority_of(CONFIG_PARTITION, &own);
     let mut tenants = Vec::new();
     let mut partitions = vec![CONFIG_PARTITION];
-    for row in partition_rows(&tx, None)
-        .await
-        .map_err(anyhow::Error::msg)?
-        .into_iter()
-        .filter(|r| r.name == "config" && !r.tenant.is_empty())
-    {
+    for row in configs {
         log::append(
             &tx,
             row.partition,
@@ -182,7 +212,8 @@ fn key_draft(
 }
 
 async fn project_after(database: &str, farm: &Farm, client: Client, first: &[u64]) -> Result<()> {
-    project(database, farm, client, first)
-        .await
-        .context("projecting the rotation")
+    project(database, farm, client, first).await.context(
+        "the rotation is written and the new key is the instance's now; projecting it failed \
+         (`triplespace rebuild` does it again)",
+    )
 }

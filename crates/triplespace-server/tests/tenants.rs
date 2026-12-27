@@ -436,6 +436,7 @@ async fn two_tenants_on_one_instance() {
                 part_names: None,
                 is_config,
                 withheld: None,
+                compacts: false,
             },
         )
         .await;

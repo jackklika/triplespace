@@ -31,9 +31,10 @@ use scatter_log_postgres::log;
 use scatter_projection::Backend as _;
 use triplespace_accounts::{bindings, logins, password};
 use triplespace_api_ingest::accounts::{bind_account, bind_external, create_login, erase_binding};
+use triplespace_api_ingest::instance_act::hold_key;
 
 use crate::common::{connect, draft_attested, farm_of, now, open_instance_act, signing_key, store};
-use crate::tenant::{instance_founding, open_partition, project, provision};
+use crate::tenant::{instance_founding, open_partition, project, provision, transaction};
 
 /// `logins …`.
 #[derive(Debug, Subcommand)]
@@ -227,23 +228,28 @@ pub async fn run_migration(database: &str, key_file: &std::path::Path) -> Result
         let key = signing_key(key_file)?;
         let founding = instance_founding(&client).await?;
         let provide = provision(&key, &farm, &founding);
-        let (_, entry) = open_partition(
-            &client,
-            &GraphRegistry::embedded(),
-            "logins",
-            None,
-            &farm.base,
-        )
+        transaction(&client, async {
+            hold_key(&client, &key).await?;
+            let (_, entry) = open_partition(
+                &client,
+                &GraphRegistry::embedded(),
+                "logins",
+                None,
+                &farm.base,
+            )
+            .await?;
+            let d = draft_attested(
+                PAYLOAD_CONFIG,
+                &entry.key(),
+                &serde_json::to_value(&entry)?,
+                Some("logins migrate"),
+                t,
+                &provide,
+            )?;
+            log::append(&client, CONFIG_PARTITION, d, &*crate::common::rules()).await?;
+            Ok(())
+        })
         .await?;
-        let d = draft_attested(
-            PAYLOAD_CONFIG,
-            &entry.key(),
-            &serde_json::to_value(&entry)?,
-            Some("logins migrate"),
-            t,
-            &provide,
-        )?;
-        log::append(&client, CONFIG_PARTITION, d, &*crate::common::rules()).await?;
         project(database, &farm, client, &[CONFIG_PARTITION]).await?;
         done.partition_opened = true;
     }

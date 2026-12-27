@@ -336,6 +336,18 @@ pub trait IngestStore: Backend {
         key: &str,
     ) -> impl Future<Output = Result<Option<(u64, Header)>, IngestError>> + Send;
 
+    /// The offset of the newest record under `key` in `partition` when the page it names
+    /// was erased whole (0006 A39, A71): that record is a page's and has lost its content,
+    /// which no erasure of a single revision takes. The default erases nothing.
+    fn erased_page(
+        &self,
+        _cx: &mut Self::Cx,
+        _partition: u64,
+        _key: &str,
+    ) -> impl Future<Output = Result<Option<u64>, IngestError>> + Send {
+        async move { Ok(None) }
+    }
+
     /// The page ID a key already has, in any partition the tenant reads (its own and the
     /// shared ones), since every record for a key repeats it (0015 §2).
     fn page_id_of(

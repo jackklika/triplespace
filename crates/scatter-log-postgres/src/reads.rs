@@ -154,6 +154,33 @@ pub async fn latest_header<C: PgClient>(
     }
 }
 
+/// The offset and payload type of the newest record under `key` in the partition, and the
+/// mask of its erased parts ([`crate::log::erased_mask`]).
+///
+/// # Errors
+///
+/// The database's, or a hash function this release does not compute.
+pub async fn latest_erased<C: PgClient>(
+    client: &C,
+    partition: u64,
+    key: &str,
+) -> Result<Option<(u64, String, i16)>, StoreError> {
+    let rows = query(
+        client,
+        "SELECT p.name, p.hash, r.\"offset\", r.payload_type, r.erased FROM log.partition p
+           LEFT JOIN LATERAL (SELECT \"offset\", payload_type, erased FROM log.record
+                               WHERE partition = $1 AND key = $2
+                               ORDER BY \"offset\" DESC LIMIT 1) r ON true
+          WHERE p.partition = $1",
+        &[&partition_to_db(partition), &key],
+    )
+    .await?;
+    match checked(rows, int(2))?.first() {
+        Some(r) => Ok(Some((from_db(r.get(2))?, r.get(3), r.get(4)))),
+        None => Ok(None),
+    }
+}
+
 /// The keys of the records at offsets `from` up to `to`, each once.
 ///
 /// # Errors

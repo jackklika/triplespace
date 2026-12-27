@@ -251,6 +251,17 @@ pub fn part_index(name: &str) -> Option<usize> {
     }
 }
 
+/// The names of the parts a payload type adds after the three every record has, in order
+/// (payloads.md §9.1): what `verify` needs to match an `erase` record that names one with
+/// the part it erased (01 §8.3).
+#[must_use]
+pub fn added_parts(payload_type: &str) -> Vec<String> {
+    match payload_type {
+        scatter_pages::PAYLOAD_PAGE | scatter_threads::PAYLOAD_THREAD => vec!["text".into()],
+        _ => Vec::new(),
+    }
+}
+
 /// Whether a record's text is gone: its content part, or a part its type adds, such as a
 /// page record's `text`, which hold what the revision said (01 §5.3).
 #[must_use]
@@ -606,6 +617,17 @@ mod tests {
         assert_eq!(part_index("comment"), Some(COMMENT));
         assert_eq!(part_index("text"), Some(scatter_pages::TEXT_PART));
         assert_eq!(part_index("body"), None);
+        // 01 §8.3: what `verify` matches by name is what the erasure erased by index.
+        for payload in [
+            scatter_pages::PAYLOAD_PAGE,
+            scatter_threads::PAYLOAD_THREAD,
+            "scatter:v0/changeset",
+        ] {
+            for (i, name) in added_parts(payload).iter().enumerate() {
+                assert_eq!(part_index(name), Some(ATTESTATION + 1 + i), "{payload}");
+            }
+        }
+        assert_eq!(scatter_threads::TEXT_PART, scatter_pages::TEXT_PART);
         assert!(reached("local") && reached("pages") && !reached("actors"));
     }
 }

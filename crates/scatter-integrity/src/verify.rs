@@ -71,6 +71,10 @@ pub struct Verify<'a> {
     /// accounted for, as an erased part is by an `erase` record; anything missing that is
     /// not listed is still a problem.
     pub withheld: Option<&'a std::collections::BTreeMap<u64, Option<Vec<usize>>>>,
+    /// Whether the partition's history policy is `latest`, so that it is compacted by key
+    /// (01 §6): a record there that carries a key and a revision ID and has lost every part
+    /// is one compaction kept for its ID, and needs no `erase` record.
+    pub compacts: bool,
 }
 
 /// One thing wrong.
@@ -189,8 +193,12 @@ pub struct Report {
     pub records: u64,
     /// Compacted offsets.
     pub compacted: u64,
-    /// Records with at least one erased part.
+    /// Records with at least one erased part, but for those counted in `claims`.
     pub erased: u64,
+    /// Records of a compacted partition kept with every part erased and no `erase` record,
+    /// for the revision ID in their header (01 §6, §8.3). Not a problem: compaction may
+    /// drop such a record whole, and says no more when it keeps its ID.
+    pub claims: u64,
     /// Records the bundle withheld in whole or in part, as its withheld list says.
     pub withheld: u64,
     /// Checkpoints checked.
@@ -213,6 +221,17 @@ impl Report {
     pub fn is_clean(&self) -> bool {
         self.problems.is_empty()
     }
+}
+
+/// A record with erased parts, for [`check_erasures`].
+struct ErasedRecord {
+    offset: u64,
+    payload_type: String,
+    key: Option<String>,
+    /// The parts that are erased and not withheld.
+    parts: Vec<usize>,
+    /// Whether it can be one compaction kept for its revision ID ([`Verify::compacts`]).
+    claim: bool,
 }
 
 /// Which parts an `erase` record covers, by offset or by key.
@@ -283,7 +302,7 @@ pub async fn verify<S: LogStore, C: CheckpointStore>(
     let mut frontier = Frontier::new();
     let mut key_records: Vec<Record> = Vec::new();
     let mut erasures: Vec<Erasure> = Vec::new();
-    let mut erased_parts: Vec<(u64, String, Option<String>, Vec<usize>)> = Vec::new();
+    let mut erased_parts: Vec<ErasedRecord> = Vec::new();
     for offset in 0..head.size {
         let slot = match store.read(partition, offset).await {
             Ok(s) => s,
@@ -337,8 +356,16 @@ pub async fn verify<S: LogStore, C: CheckpointStore>(
             .map(|(i, _)| i)
             .collect();
         if !erased.is_empty() {
-            report.erased += 1;
-            erased_parts.push((offset, h.payload_type.clone(), h.key.clone(), erased));
+            erased_parts.push(ErasedRecord {
+                offset,
+                payload_type: h.payload_type.clone(),
+                key: h.key.clone(),
+                claim: what.compacts
+                    && h.key.is_some()
+                    && h.revid.is_some()
+                    && erased.len() == record.body().parts().len(),
+                parts: erased,
+            });
         }
         if h.payload_type == PAYLOAD_ERASE {
             match erasure_of(&record) {
@@ -600,11 +627,18 @@ fn part_index(name: &str, payload_type: &str, what: &Verify<'_>) -> Option<usize
 
 fn check_erasures(
     what: &Verify<'_>,
-    erased_parts: &[(u64, String, Option<String>, Vec<usize>)],
+    erased_parts: &[ErasedRecord],
     erasures: &[Erasure],
     report: &mut Report,
 ) {
-    for (offset, payload_type, key, parts) in erased_parts {
+    for ErasedRecord {
+        offset,
+        payload_type,
+        key,
+        parts,
+        claim,
+    } in erased_parts
+    {
         // What the erase records covering this record account for; `None` is all parts.
         let mut covered: Option<BTreeSet<usize>> = Some(BTreeSet::new());
         for e in erasures {
@@ -627,16 +661,20 @@ fn check_erasures(
                 (Some(_), None) => {}
             }
         }
-        let Some(set) = covered else {
-            continue;
+        let missing: Vec<usize> = match covered {
+            None => Vec::new(),
+            Some(set) => parts.iter().copied().filter(|p| !set.contains(p)).collect(),
         };
-        for &part in parts {
-            if !set.contains(&part) {
-                report.problems.push(Problem::Erasure {
-                    offset: *offset,
-                    part,
-                });
-            }
+        if *claim && !missing.is_empty() {
+            report.claims += 1;
+            continue;
+        }
+        report.erased += 1;
+        for part in missing {
+            report.problems.push(Problem::Erasure {
+                offset: *offset,
+                part,
+            });
         }
     }
 }
@@ -651,7 +689,7 @@ impl From<CheckpointStoreError> for Problem {
 mod tests {
     use super::*;
     use ed25519_dalek::SigningKey;
-    use scatter_log::body::{ATTESTATION, Body, COMMENT};
+    use scatter_log::body::{ATTESTATION, Body, COMMENT, CONTENT};
     use scatter_log::cbor;
     use scatter_log::conformance::draft;
     use scatter_log::genesis::Genesis;
@@ -787,6 +825,7 @@ mod tests {
             part_names: None,
             is_config: false,
             withheld: None,
+            compacts: false,
         }
     }
 
@@ -1098,6 +1137,45 @@ mod tests {
                     .await
                     .is_clean()
             );
+        });
+    }
+
+    /// 01 §6, §8.3; 0006 A72: in a compacted partition a record that has lost every part
+    /// and kept its key and revision ID is counted, with no `erase` record; one that has
+    /// lost only some, or carries no revision ID, is still a problem, and so is either in
+    /// any other partition.
+    #[test]
+    fn compacted_claims_need_no_erase_record() {
+        pollster::block_on(async {
+            let mut f = fixture().await;
+            f.store.append(7, draft(30)).await.unwrap();
+            f.store.append(7, draft(31)).await.unwrap();
+            let mut unnumbered = draft(32);
+            unnumbered.revid = None;
+            f.store.append(7, unnumbered).await.unwrap();
+            let head = f.store.head(7).await.unwrap().size;
+            let all = [CONTENT, COMMENT, ATTESTATION];
+            f.store.erase_parts(7, head - 3, &all).await.unwrap();
+            f.store.erase_parts(7, head - 2, &[COMMENT]).await.unwrap();
+            f.store.erase_parts(7, head - 1, &all).await.unwrap();
+            let problems = |offset, parts: &[usize]| -> Vec<Problem> {
+                parts
+                    .iter()
+                    .map(|&part| Problem::Erasure { offset, part })
+                    .collect()
+            };
+            let mut w = what(&f.chain, Level::Bodies);
+            w.compacts = true;
+            let report = verify(&f.store, &f.cps, &w).await;
+            assert_eq!(
+                report.problems,
+                [problems(head - 2, &[COMMENT]), problems(head - 1, &all)].concat()
+            );
+            assert_eq!((report.claims, report.erased), (1, 2));
+            w.compacts = false;
+            let report = verify(&f.store, &f.cps, &w).await;
+            assert_eq!(report.problems.len(), 7);
+            assert_eq!((report.claims, report.erased), (0, 3));
         });
     }
 
