@@ -1254,7 +1254,7 @@ fn note_set(sets: &mut BTreeMap<u64, ReadKind>, id: u64, kind: ReadKind) {
 
 /// A hidden user's own user and user-talk pages carry the name (09 §6.3): absent for
 /// those outside the actor ACL's group, with their subpages ([`as_users_page`]; the
-/// chain's leg is [`users_acls`]).
+/// chain's leg is [`users_acls`], which says whose name a page's is).
 async fn users_pages<C: PgClient>(
     client: &C,
     tenant: &str,
@@ -1269,7 +1269,9 @@ async fn users_pages<C: PgClient>(
             "SELECT p.page_id FROM view.page p
              JOIN view.actor a ON a.tenant = p.tenant AND a.actor_key = ANY($2) AND a.name IS NOT NULL
              WHERE p.tenant = $1 AND p.ns IN (2, 3)
-               AND (p.title = a.name OR left(p.title, length(a.name) + 1) = a.name || '/')",
+               AND (p.title = a.name OR left(p.title, length(a.name) + 1) = a.name || '/')
+               AND (a.local OR NOT EXISTS (SELECT 1 FROM view.actor o
+                                           WHERE o.tenant = $1 AND o.name = a.name AND o.local))",
             &[&tenant, &actors],
         )
         .await
@@ -1548,7 +1550,8 @@ enum Leg {
 /// The `actor` ACLs of the user whose page a title is: in the User and User talk
 /// namespaces, the account named by the title up to its first `/` (09 §6.3). For the page
 /// itself they make it absent ([`as_users_page`]); for a thread homed there they stand as
-/// they are, and remove it.
+/// they are, and remove it. The account is the tenant's own; a name only actors of other
+/// issuers have is theirs, so that hiding one of them still hides a page under its name.
 async fn users_acls<C: Partitions>(
     client: &C,
     tenant: &str,
@@ -1562,7 +1565,9 @@ async fn users_acls<C: Partitions>(
     let name = title.split_once('/').map_or(title, |(root, _)| root);
     let targets: Vec<AclTarget> = client
         .query(
-            "SELECT actor_key FROM view.actor WHERE tenant = $1 AND name = $2",
+            "SELECT actor_key FROM view.actor a WHERE tenant = $1 AND name = $2
+               AND (local OR NOT EXISTS (SELECT 1 FROM view.actor o
+                                         WHERE o.tenant = $1 AND o.name = $2 AND o.local))",
             &[&tenant, &name],
         )
         .await

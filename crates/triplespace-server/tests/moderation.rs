@@ -33,6 +33,8 @@ mod integrity;
 mod l1;
 #[path = "moderation/marker.rs"]
 mod marker;
+#[path = "moderation/names.rs"]
+mod names;
 #[path = "moderation/viewer.rs"]
 mod viewer;
 
@@ -360,7 +362,7 @@ async fn grant(app: &App, name: &str, group: &str) {
     let key: String = cx
         .conn()
         .query_one(
-            "SELECT actor_key FROM view.actor WHERE tenant = $1 AND name = $2",
+            "SELECT actor_key FROM view.actor WHERE tenant = $1 AND name = $2 AND local",
             &[&TENANT, &name],
         )
         .await

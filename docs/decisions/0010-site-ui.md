@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-26
-- **Updated:** 2026-12-13 (A59)
+- **Updated:** 2026-12-28 (A60)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0000](0000-init.md), [0002](0002-source-graphs-and-mass-ingest.md), [0003](0003-statement-ui.md), [0004](0004-identity-clusters-and-equivalence.md), [0006](0006-log-integrity-and-erasure.md), [0007](0007-actor-identity.md), [0008](0008-namespaces-and-document-pages.md), [MediaWiki API contract](../api/mediawiki-compat.md)
 
@@ -643,3 +643,12 @@ Replaced text: 19 §3.10.
 - **Summary:** The Discussion tab of an entity or document page leads to the subject's Discussion section on its first tab, not to a talk page of its own, and the tabs table's thread row covers user talk pages rather than talk pages. A thread page's header carries its home subject's identity line and title above its own. A subject's history has scopes: Page, Discussion and Both, with Thread and Post inside Discussion, drawn as a trail the reader widens; **what changed** keeps, beside the page's rows, the threads anchored to the parts it selects; a Both history's discussion rows have no compare buttons, so a comparison is always of one kind. Chapter text: 19 §1.3, §3.3, §3.7.
 
 Replaced text: 19 §1.3, §3.7.
+
+### A60. Whose names a new name is compared with
+
+- **Date:** 2026-12-28
+- **Source:** 0013 A129
+- **Change:** amends §10
+- **Summary:** A name is unique among the tenant's own accounts, without regard to case, and that is checked where it is chosen. A name only an imported page's author has is free. The index holds the exact name. Chapter text: 19 §2.3.
+
+Replaced text: 19 §2.3.

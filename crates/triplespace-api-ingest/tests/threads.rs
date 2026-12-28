@@ -266,9 +266,9 @@ async fn project_config(store: &PgIngest, p: &Pipeline<PgIngest>, client: Client
 async fn add_editor(client: &Client) {
     client
         .execute(
-            "INSERT INTO view.actor (tenant, actor_key, issuer, subject, kind, name, status, iri, \"offset\")
+            "INSERT INTO view.actor (tenant, actor_key, issuer, subject, kind, name, status, iri, \"offset\", local)
              VALUES ('librarybase', 'librarybase:7', 'librarybase', '7', 'registered', 'Editor', 'active',
-                     'https://librarybase.org/actor/7', 0)",
+                     'https://librarybase.org/actor/7', 0, true)",
             &[],
         )
         .await

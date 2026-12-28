@@ -391,6 +391,10 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0087_activity_job_params",
         sql: include_str!("../migrations/0087_activity_job_params.sql"),
     },
+    Migration {
+        name: "0088_actor_local",
+        sql: include_str!("../migrations/0088_actor_local.sql"),
+    },
 ];
 
 /// The crate name migrations are recorded under.
