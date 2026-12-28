@@ -164,13 +164,20 @@ pub(crate) async fn erased(cx: &PgCx, record: &Record) -> Result<u64, String> {
         .rev()
         .map(|(_, r)| r)
         .find(|r| !r.body().content().is_erased());
-    if let Some(r) = newest {
-        return put(cx, r).await;
-    }
-    let (kind, code) = kind_code(key);
     let tenant = tenant_of(cx, h.partition).await?;
-    let rows = remove(cx, &tenant, kind, code).await?;
-    changed(cx, &tenant, kind, code).await?;
+    let rows = if let Some(r) = newest {
+        put(cx, r).await?
+    } else {
+        let (kind, code) = kind_code(key);
+        let rows = remove(cx, &tenant, kind, code).await?;
+        changed(cx, &tenant, kind, code).await?;
+        rows
+    };
+    // The reconcile policy decides the tenant's clusters: they follow the entry that
+    // stands now, as they follow a record that sets it (04 §4.3; 0126 A29).
+    if key == crate::identity::POLICY_KEY {
+        crate::identity::policy_changed(cx, &tenant).await?;
+    }
     Ok(rows)
 }
 

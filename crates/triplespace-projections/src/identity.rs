@@ -513,7 +513,7 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for IdentityProjection {
         header.payload_type == PAYLOAD_CHANGESET
             || header.payload_type == crate::actors::payload::ACL
             || (header.payload_type == scatter_log::registry::PAYLOAD_CONFIG
-                && header.key.as_deref() == Some("reconcile:default"))
+                && header.key.as_deref() == Some(POLICY_KEY))
     }
 
     /// Each record's rows depend only on the links before it, applied in order.
@@ -1397,11 +1397,14 @@ async fn shared_change(cx: &PgCx, seeds: Vec<String>, resolve: bool) -> Result<A
     Ok(Applied::rows(rows))
 }
 
-/// A `reconcile:default` record landed. A tenant's may have turned inferred links off or
+/// The key of the record that holds a reconcile policy.
+pub(crate) const POLICY_KEY: &str = "reconcile:default";
+
+/// A `reconcile:default` record landed, or the newest one was erased (0126 A29). A tenant's may have turned inferred links off or
 /// on for itself: its view of every shared cluster an inferred link joins is recomputed,
 /// and the members resolved again in it. The instance's record applies to each entity's
 /// next state, or to all at a rebuild (0004 A28).
-async fn policy_changed(cx: &PgCx, tenant: &str) -> Result<Applied, String> {
+pub(crate) async fn policy_changed(cx: &PgCx, tenant: &str) -> Result<Applied, String> {
     if tenant.is_empty() {
         return Ok(Applied::rows(0));
     }

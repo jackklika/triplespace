@@ -2219,6 +2219,47 @@ async fn inferred_links_join_entities_that_share_a_unique_value() {
         ["WDQ42"]
     );
 
+    // 0126 §2 (A29); 03 §9.10: the record that took them again is erased. The policy
+    // falls back to the one before it, which declined them, and the tenant's clusters
+    // follow in the erasure's unit of work, as a rebuild derives them (checked below).
+    let taken: i64 = client
+        .query_one(
+            "SELECT max(\"offset\") FROM log.record WHERE partition = $1",
+            &[&scatter_log_postgres::ids::partition_to_db(TENANT_CONFIG)],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let taken = u64::try_from(taken).unwrap();
+    let mut store = PgLog::new(client);
+    store
+        .erase_parts(TENANT_CONFIG, taken, &[scatter_log::body::CONTENT])
+        .await
+        .unwrap();
+    let mut cx = scatter_projection::Backend::begin(&backend).await.unwrap();
+    triplespace_projections::erasure::rederive(&mut cx, TENANT, TENANT_CONFIG, &[taken], taken + 1)
+        .await
+        .unwrap();
+    scatter_projection::Backend::commit(&backend, cx)
+        .await
+        .unwrap();
+    let client = store.into_inner();
+    assert!(
+        triplespace_projections::identity::members(&client, TENANT, "XDQ10")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        sorted(
+            &client,
+            "SELECT id || '|' || canonical_id FROM view.entity
+              WHERE tenant = 'librarybase' AND id IN ('WDQ42', 'XDQ10')"
+        )
+        .await,
+        ["WDQ42|WDQ42", "XDQ10|XDQ10"]
+    );
+
     // A second Wikidata item with the value: it is unique in no namespace but the other's,
     // so nothing is linked. The item loses it, and the link is back.
     let client = append_to(

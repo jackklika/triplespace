@@ -126,7 +126,6 @@ pub async fn delete<C: GenericClient>(client: &C, id: &str) -> Result<(), Accoun
     Ok(())
 }
 
-/// Ends every session of a login, on every host: **Log out everywhere** (0089 §9).
 /// Deletes the sessions a bot-password login opened with an API key, when the key is
 /// revoked.
 ///
@@ -142,7 +141,7 @@ pub async fn delete_of_key<C: GenericClient>(
         .await?)
 }
 
-/// Deletes every session of an instance login.
+/// Ends every session of a login, on every host: **Log out everywhere** (0089 §9).
 ///
 /// # Errors
 ///
