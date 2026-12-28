@@ -13,18 +13,17 @@
 //! Two phases, so that a refusal (`413` for a selection over `export.sync_revisions`)
 //! comes before any byte of the body: [`plan`] reads the metadata of the revisions the
 //! caps keep, the database cutting each target's history and stopping one row past the
-//! limit, and decides what is withheld; [`write()`] then reads each revision's content and
-//! streams the document into any `Write`, and [`write_chunks`] hands it on chunk by chunk,
-//! waiting for each to be taken. [`build`] does both phases into memory.
+//! limit, and decides what is withheld; [`crate::portable::write_chunks`] then reads each
+//! revision's content and hands the document on chunk by chunk, waiting for each to be taken,
+//! in the form a stock MediaWiki can import.
 //!
 //! **Not yet:** mirrored pages from `pages/{repo}` (13 §2.6), since no such partition is
 //! projected yet; `templates`, which waits for `view.transclusion` (0047 A33) and is
 //! answered with a notice; files as `<upload>` elements (out of scope).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
 
-use mwdump::{Namespace, PageHeader, Revision, SiteInfo, Writer};
+use mwdump::{Namespace, PageHeader, Revision, SiteInfo};
 use scatter_integrity::bundle::Withhold;
 use scatter_log::body::{ATTESTATION, COMMENT, CONTENT};
 use scatter_log_postgres::{PgClient, ids, log};
@@ -50,6 +49,9 @@ pub struct Selection {
     pub pages: Vec<(u64, String)>,
     /// Local entity IDs, each as asked.
     pub entities: Vec<(String, String)>,
+    /// Talk pages, each with its title and the threads attached to it, for an export that
+    /// writes them as wikitext ([`crate::portable`]).
+    pub talk: Vec<(u64, String, Vec<u64>)>,
     /// Every revision, up to the caps, rather than the current one.
     pub history: bool,
     /// Revisions per page, at most (`export.max_history`).
@@ -109,7 +111,7 @@ fn namespace(key: i64, case: &str, name: &str) -> Namespace {
 }
 
 /// A page's header: its ID, namespace, title and redirect.
-fn page_header(id: u64, ns: i64, title: String, redirect: Option<String>) -> PageHeader {
+pub(crate) fn page_header(id: u64, ns: i64, title: String, redirect: Option<String>) -> PageHeader {
     let mut h = PageHeader::default();
     h.id = id;
     h.ns = ns;
@@ -119,7 +121,7 @@ fn page_header(id: u64, ns: i64, title: String, redirect: Option<String>) -> Pag
 }
 
 /// A title with its namespace's local name, `Project:Scope`.
-fn prefixed(site: &SiteInfo, ns: i64, title: &str) -> String {
+pub(crate) fn prefixed(site: &SiteInfo, ns: i64, title: &str) -> String {
     match site.namespaces.iter().find(|n| n.key == ns) {
         Some(n) if !n.name.is_empty() => format!("{}:{title}", n.name),
         _ if ns == 0 => title.to_string(),
@@ -129,7 +131,7 @@ fn prefixed(site: &SiteInfo, ns: i64, title: &str) -> String {
 
 /// Who made a revision, as the dump names them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Contributor {
+pub(crate) enum Contributor {
     /// A registered account, by user ID and name; an `imported>Name` has ID 0, as the
     /// source wrote it.
     User(u64, String),
@@ -141,39 +143,41 @@ enum Contributor {
 
 /// One revision to write.
 #[derive(Debug, Clone)]
-struct RevisionPlan {
-    partition: u64,
-    offset: u64,
-    revid: u64,
-    parent: u64,
-    time: u64,
-    contributor: Contributor,
-    comment: Option<String>,
-    minor: bool,
-    withhold: Option<Withhold>,
+pub(crate) struct RevisionPlan {
+    pub(crate) partition: u64,
+    pub(crate) offset: u64,
+    pub(crate) revid: u64,
+    pub(crate) parent: u64,
+    pub(crate) time: u64,
+    pub(crate) contributor: Contributor,
+    pub(crate) comment: Option<String>,
+    pub(crate) minor: bool,
+    pub(crate) withhold: Option<Withhold>,
 }
 
-/// What a page is: a document page, or a local entity.
+/// What a page is: a document page, a local entity, or a talk page made of threads.
 #[derive(Debug, Clone)]
-enum Kind {
+pub(crate) enum Kind {
     Page,
     Entity(EntityId),
+    /// A talk page, whose revisions are its threads' (0019 §2). Only [`crate::portable`] plans one.
+    Talk,
 }
 
 /// One page to write, with its revisions oldest first.
 #[derive(Debug, Clone)]
-struct PagePlan {
-    head: PageHeader,
-    kind: Kind,
-    model: String,
-    revisions: Vec<RevisionPlan>,
+pub(crate) struct PagePlan {
+    pub(crate) head: PageHeader,
+    pub(crate) kind: Kind,
+    pub(crate) model: String,
+    pub(crate) revisions: Vec<RevisionPlan>,
 }
 
-/// An export planned: what [`write()`] streams.
+/// An export planned: what [`crate::portable::write_chunks`] writes.
 #[derive(Debug, Clone)]
 pub struct Plan {
-    site: SiteInfo,
-    pages: Vec<PagePlan>,
+    pub(crate) site: SiteInfo,
+    pub(crate) pages: Vec<PagePlan>,
     /// The titles asked for that the export does not hold: absent, deleted, or nothing
     /// of them readable.
     pub missing: Vec<String>,
@@ -195,13 +199,13 @@ impl Plan {
     }
 }
 
-fn db(e: impl std::fmt::Display) -> BuildError {
+pub(crate) fn db(e: impl std::fmt::Display) -> BuildError {
     BuildError::Database(e.to_string())
 }
 
 /// The content model of an entity's page, by its type (namespaces.toml; 0041 §3), and
 /// the namespace that holds it.
-fn entity_page(id: &EntityId, entity_type: &str) -> (i64, &'static str) {
+pub(crate) fn entity_page(id: &EntityId, entity_type: &str) -> (i64, &'static str) {
     if let Some((t, _)) = id.keyed_parts() {
         return match t {
             "domain" => (210, "triplespace-domain"),
@@ -218,7 +222,7 @@ fn entity_page(id: &EntityId, entity_type: &str) -> (i64, &'static str) {
 }
 
 /// The `format` of a content model, from the registry.
-fn format_of(model: &str) -> String {
+pub(crate) fn format_of(model: &str) -> String {
     scatter_pages::ContentModels::embedded()
         .get(model)
         .and_then(|m| m.format.clone())
@@ -399,6 +403,35 @@ async fn revision_rows<C: Partitions + GenericClient>(
     Ok(by_target)
 }
 
+/// Gives each talk page the revisions of its threads, in the order they were made, each
+/// one's parent the one before it: a talk page's history is composite (16 §6.1).
+fn gather_talk(by_target: &mut BTreeMap<(i16, String), Vec<RevisionPlan>>, selection: &Selection) {
+    let most = if selection.history {
+        selection.max_page_history.max(1)
+    } else {
+        1
+    };
+    for (page, _, threads) in &selection.talk {
+        let mut all: Vec<RevisionPlan> = threads
+            .iter()
+            .filter_map(|t| by_target.get(&(target_kind::PAGE, t.to_string())))
+            .flatten()
+            .cloned()
+            .collect();
+        all.sort_by_key(|r| (r.partition, r.offset));
+        let mut parent = 0;
+        for r in &mut all {
+            r.parent = parent;
+            parent = r.revid;
+        }
+        // Each thread was held to the limit by itself; the page is one page.
+        all.drain(..all.len().saturating_sub(most));
+        if !all.is_empty() {
+            by_target.insert((target_kind::PAGE, page.to_string()), all);
+        }
+    }
+}
+
 /// Plans the export of `selection` on `tenant` for `reader`, refusing more than `limit`
 /// revisions.
 ///
@@ -430,7 +463,14 @@ pub async fn plan<C: Partitions + GenericClient>(
     let page_ids: Vec<String> = selection
         .pages
         .iter()
-        .map(|(id, _)| id.to_string())
+        .map(|(id, _)| *id)
+        .chain(
+            selection
+                .talk
+                .iter()
+                .flat_map(|(_, _, t)| t.iter().copied()),
+        )
+        .map(|id| id.to_string())
         .collect();
     let entity_ids: Vec<String> = selection
         .entities
@@ -474,13 +514,17 @@ pub async fn plan<C: Partitions + GenericClient>(
         revisions.retain(|r| !matches!(r.withhold, Some(Withhold::Record)));
     }
     by_target.retain(|_, revisions| !revisions.is_empty());
+    gather_talk(&mut by_target, selection);
 
     // The pages' rows: title, namespace, model, redirect.
     let page_ids_db: Vec<i64> = selection
         .pages
         .iter()
-        .filter_map(|(id, _)| i64::try_from(*id).ok())
+        .map(|(id, _)| *id)
+        .chain(selection.talk.iter().map(|(id, _, _)| *id))
+        .filter_map(|id| i64::try_from(id).ok())
         .collect();
+    let talk_ids: BTreeSet<u64> = selection.talk.iter().map(|(id, _, _)| *id).collect();
     let page_rows = PgClient::query(
         client,
         concat!(
@@ -507,7 +551,11 @@ pub async fn plan<C: Partitions + GenericClient>(
             (target_kind::PAGE, page_id.to_string()),
             PagePlan {
                 head: page_header(page_id, ns, prefixed(&site, ns, r.get(2)), redirect),
-                kind: Kind::Page,
+                kind: if talk_ids.contains(&page_id) {
+                    Kind::Talk
+                } else {
+                    Kind::Page
+                },
                 model,
                 revisions: Vec::new(),
             },
@@ -558,6 +606,12 @@ pub async fn plan<C: Partitions + GenericClient>(
                 .entities
                 .iter()
                 .map(|(id, t)| ((target_kind::ENTITY, id.clone()), t.clone())),
+        )
+        .chain(
+            selection
+                .talk
+                .iter()
+                .map(|(id, t, _)| ((target_kind::PAGE, id.to_string()), t.clone())),
         );
     let mut seen = BTreeSet::new();
     for (key, title) in asked {
@@ -588,7 +642,7 @@ pub async fn plan<C: Partitions + GenericClient>(
 }
 
 /// The content of a revision after redaction: the text, or `None` where it is hidden.
-async fn content<C: PgClient>(
+pub(crate) async fn content<C: PgClient>(
     client: &C,
     page: &PagePlan,
     r: &RevisionPlan,
@@ -608,7 +662,7 @@ async fn content<C: PgClient>(
     };
     let bytes: Vec<u8> = row.get(0);
     Ok(Some(match &page.kind {
-        Kind::Page => String::from_utf8_lossy(&bytes).into_owned(),
+        Kind::Page | Kind::Talk => String::from_utf8_lossy(&bytes).into_owned(),
         Kind::Entity(id) => {
             let state = revision_state::decode(&bytes).map_err(db)?;
             match (&state.entity, &state.redirect_to) {
@@ -624,167 +678,86 @@ async fn content<C: PgClient>(
     }))
 }
 
-/// Writes a planned export into `out`, reading each revision's record and content as
-/// it goes, and hands the sink back.
-///
-/// # Errors
-///
-/// A database or write failure.
-pub async fn write<C: PgClient, W: Write>(
-    client: &C,
-    plan: &Plan,
-    mut out: W,
-) -> Result<W, BuildError> {
-    write_chunks(client, plan, CHUNK, |bytes| {
-        std::future::ready(
-            out.write_all(&bytes)
-                .map_err(|e| BuildError::Io(e.to_string())),
-        )
-    })
-    .await?;
-    out.flush().map_err(|e| BuildError::Io(e.to_string()))?;
-    Ok(out)
+/// Which parts of a revision the reader may not read.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HiddenParts {
+    pub(crate) text: bool,
+    comment: bool,
+    user: bool,
 }
 
-/// The size [`write()`] gathers before it writes on: a chunk of a streamed export.
-pub const CHUNK: usize = 64 * 1024;
-
-/// Writes a planned export chunk by chunk: `emit` is given the document's next bytes
-/// once `chunk` of them are gathered (a revision is never split, so a chunk is as much
-/// larger as its last revision), and is awaited before anything more is read. A slow
-/// reader of the export therefore holds the writing back, and no more than one chunk
-/// and one revision is in memory at a time.
-///
-/// # Errors
-///
-/// A database failure, or `emit`'s: the document then ends without its closing tag.
-pub async fn write_chunks<C, F, Fut>(
+/// Reads a revision's record as the reader may see it: which parts are hidden, with
+/// `model` set to the content model a document page has from this revision on (0047 A37).
+/// `None` where only the record's leaf may be shown.
+pub(crate) async fn read_parts<C: PgClient>(
     client: &C,
-    plan: &Plan,
-    chunk: usize,
-    mut emit: F,
-) -> Result<(), BuildError>
-where
-    C: PgClient,
-    F: FnMut(Vec<u8>) -> Fut,
-    Fut: Future<Output = Result<(), BuildError>>,
-{
-    let io = |e: mwdump::DumpError| BuildError::Io(e.to_string());
-    let mut w = Writer::new(Vec::new());
-    w.start(&plan.site).map_err(io)?;
-    for note in &plan.notices {
-        w.comment(note).map_err(io)?;
-    }
-    for page in &plan.pages {
-        w.open_page(&page.head).map_err(io)?;
-        // A page's revisions carry the model each had (0047 A37): the `create`'s, then
-        // each `edit`'s change, walked in order; the page's current model where the
-        // records that set it are withheld. An entity's is its type's.
-        let mut model = page.model.clone();
-        for r in &page.revisions {
-            let slot = log::read(client, r.partition, r.offset).await.map_err(db)?;
-            let (text_hidden, comment_hidden, user_hidden) =
-                match redact(slot, r.withhold.as_ref()).map_err(db)? {
-                    Shown::Leaf(_) => continue,
-                    Shown::Record { record, .. } => {
-                        if matches!(page.kind, Kind::Page)
-                            && let Ok(Some(v)) = record.body().content().value()
-                            && let Ok(j) = v.to_json()
-                            && let Ok(op) = scatter_pages::PageOp::from_json(j)
-                        {
-                            match op {
-                                scatter_pages::PageOp::Create { model: m, .. }
-                                | scatter_pages::PageOp::Edit { model: Some(m), .. } => model = m,
-                                _ => {}
-                            }
-                        }
-                        let parts = record.body().parts();
-                        let erased =
-                            |i: usize| parts.get(i).is_none_or(scatter_log::body::Part::is_erased);
-                        (erased(CONTENT), erased(COMMENT), erased(ATTESTATION))
-                    }
-                };
-            let text = if text_hidden {
-                None
-            } else {
-                content(client, page, r).await?
-            };
-            let mut rev = Revision::default();
-            rev.id = r.revid;
-            rev.parent_id = (r.parent != 0).then_some(r.parent);
-            rev.timestamp = iso8601(r.time);
-            match &r.contributor {
-                Contributor::User(id, name) => {
-                    rev.user_id = Some(*id);
-                    rev.user_name = Some(name.clone());
-                }
-                Contributor::Ip(ip) => rev.ip = Some(ip.clone()),
-                Contributor::Hidden => {}
-            }
-            rev.user_hidden = user_hidden || r.contributor == Contributor::Hidden;
-            rev.comment_hidden = comment_hidden;
-            rev.text_hidden = text.is_none();
-            rev.minor = r.minor;
-            rev.comment = if comment_hidden {
-                None
-            } else {
-                r.comment.clone()
-            };
-            rev.origin = Some(r.revid);
-            rev.model = Some(model.clone());
-            rev.format = Some(format_of(&model));
-            rev.text = text.unwrap_or_default();
-            w.revision(&rev).map_err(io)?;
-            if w.get_mut().len() >= chunk {
-                emit(std::mem::take(w.get_mut())).await?;
-            }
+    page: &PagePlan,
+    r: &RevisionPlan,
+    model: &mut String,
+) -> Result<Option<HiddenParts>, BuildError> {
+    let slot = log::read(client, r.partition, r.offset).await.map_err(db)?;
+    let record = match redact(slot, r.withhold.as_ref()).map_err(db)? {
+        Shown::Leaf(_) => return Ok(None),
+        Shown::Record { record, .. } => record,
+    };
+    if matches!(page.kind, Kind::Page)
+        && let Ok(Some(v)) = record.body().content().value()
+        && let Ok(j) = v.to_json()
+        && let Ok(op) = scatter_pages::PageOp::from_json(j)
+    {
+        match op {
+            scatter_pages::PageOp::Create { model: m, .. }
+            | scatter_pages::PageOp::Edit { model: Some(m), .. } => *model = m,
+            _ => {}
         }
-        w.close_page().map_err(io)?;
     }
-    let rest = w.finish().map_err(io)?;
-    if rest.is_empty() {
-        Ok(())
+    let parts = record.body().parts();
+    let erased = |i: usize| parts.get(i).is_none_or(scatter_log::body::Part::is_erased);
+    Ok(Some(HiddenParts {
+        text: erased(CONTENT),
+        comment: erased(COMMENT),
+        user: erased(ATTESTATION),
+    }))
+}
+
+/// A revision as the document writes it. `text` is `None` where it is hidden.
+pub(crate) fn revision_of(
+    r: &RevisionPlan,
+    hidden: HiddenParts,
+    text: Option<String>,
+    model: &str,
+) -> Revision {
+    let mut rev = Revision::default();
+    rev.id = r.revid;
+    rev.parent_id = (r.parent != 0).then_some(r.parent);
+    rev.timestamp = iso8601(r.time);
+    match &r.contributor {
+        Contributor::User(id, name) => {
+            rev.user_id = Some(*id);
+            rev.user_name = Some(name.clone());
+        }
+        Contributor::Ip(ip) => rev.ip = Some(ip.clone()),
+        Contributor::Hidden => {}
+    }
+    rev.user_hidden = hidden.user || r.contributor == Contributor::Hidden;
+    rev.comment_hidden = hidden.comment;
+    rev.text_hidden = text.is_none();
+    rev.minor = r.minor;
+    rev.comment = if hidden.comment {
+        None
     } else {
-        emit(rest).await
-    }
+        r.comment.clone()
+    };
+    rev.origin = Some(r.revid);
+    rev.model = Some(model.to_string());
+    rev.format = Some(format_of(model));
+    rev.text = text.unwrap_or_default();
+    rev
 }
 
-/// A whole export in memory: [`plan`], then [`write()`] into a `Vec`.
-#[derive(Debug, Clone)]
-pub struct Export {
-    /// The document.
-    pub xml: Vec<u8>,
-    /// What was asked for and not exported.
-    pub missing: Vec<String>,
-    /// What the export says about itself.
-    pub notices: Vec<String>,
-    /// Revisions written.
-    pub revisions: usize,
-}
-
-/// Plans and writes the export of `selection` in memory.
-///
-/// # Errors
-///
-/// A selection over `limit`, or a database failure.
-pub async fn build<C: Partitions + GenericClient>(
-    client: &C,
-    tenant: &str,
-    reader: &Reader,
-    selection: &Selection,
-    site: SiteInfo,
-    limit: usize,
-) -> Result<Export, BuildError> {
-    let planned = plan(client, tenant, reader, selection, site, limit).await?;
-    let xml = write(client, &planned, Vec::new()).await?;
-    let revisions = planned.revisions();
-    Ok(Export {
-        xml,
-        missing: planned.missing,
-        notices: planned.notices,
-        revisions,
-    })
-}
+/// The size [`crate::portable::write_chunks`] gathers before it writes on: a chunk of a
+/// streamed export.
+pub const CHUNK: usize = 64 * 1024;
 
 /// The pages of a namespace, up to [`PAGELIST_LIMIT`]: what `addns` adds (21 §4.2).
 ///
@@ -800,7 +773,8 @@ pub async fn pages_in_namespace<C: GenericClient>(
         .query(
             concat!(
                 "SELECT page_id, ns, title FROM view.page
-             WHERE tenant = $1 AND ns = $2 AND NOT deleted AND latest_offset IS NOT NULL
+             WHERE tenant = $1 AND ns = $2 AND NOT deleted
+               AND (latest_offset IS NOT NULL OR content_model = 'triplespace-talk')
                AND ",
                 triplespace_projections::home_stands!("view.page"),
                 " ORDER BY title LIMIT $3"

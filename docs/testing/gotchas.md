@@ -30,12 +30,11 @@ strike what stops being true. Implementation status is not kept here (24 §15: `
   same way, and a test that builds a database's URL itself must use the same name. A run that
   is killed leaves its databases; the next run of the same test drops those whose process is
   gone. The scripts in `tools/` that make a database (`client_compat.sh`, `acl_check.sh`,
-  `shallow_check.sh`, `skin_corpus.sh`, `mw_import_check.sh`, `inverse_bench.sh`) and
+  `shallow_check.sh`, `skin_corpus.sh`, `mw_roundtrip.sh`, `inverse_bench.sh`) and
   `ui/e2e/run.sh` name theirs the same way (`tscompat_p41877`) unless `DB` (`E2E_DB`) names
   one. Their ports are still fixed, so a second copy of one refuses to start while its port is
   taken, where it would otherwise have talked to the first copy's server: move it with `PORT`
-  (`E2E_PORT`). `mw_import_check.sh`'s containers have fixed names too, so only one copy of it
-  runs at a time. A script that is killed outright (`kill -9`) leaves its database; nothing
+  (`E2E_PORT`). A script that is killed outright (`kill -9`) leaves its database; nothing
   sweeps those.
 - A test that creates a database registers it with
   `triplespace_db::scratch::drop_at_thread_end` right after `CREATE DATABASE`, and the database
@@ -142,9 +141,12 @@ strike what stops being true. Implementation status is not kept here (24 §15: `
   second `adopt` fails on `activity_revid`, or refuses the accounts (0035 §5). A test that
   needs both pages and entities uses two scratch databases, as `triplespace-server/tests/pages.rs`'s
   XML export tests do (2026-11-08).
-- `tools/mw_import_check.sh` needs a container daemon: on the Mac the `docker` CLI is
-  installed but Docker Desktop is not running by default (`docker info` fails), and the script
-  then exits 3 without running. Start Docker Desktop first.
+- The two Librarybase dumps, `librarybase-sample.xml.gz` and `librarybase-wikitext.xml.gz`, share
+  nine revision IDs, so one tenant cannot adopt both: the second stops at `activity_revid`. Adopt
+  the first and `triplespace import` the second, as `tools/mw_roundtrip.sh` does (2026-12-27).
+- MediaWiki's release vendor set (`mediawiki-vendor`, REL1_43) lacks the libraries Wikibase needs, and
+  Composer's `repo.packagist.org` may be out of reach. The commit that branch was cut from has them;
+  `tools/mw_target.sh` loads them from there (2026-12-27).
 
 ## Wikidata dumps
 

@@ -1,6 +1,7 @@
 //! `action=query&export` and `exportnowrap` (0047 §8.1, §11; 21 §4.2; compat §5.4): the
 //! current revisions of the page set (`titles=`, `pageids=`, `revids=`) as `Special:Export`
-//! writes them, in MediaWiki XML, export schema 0.11. With `export` alone the XML is the
+//! writes them, in MediaWiki XML, export schema 0.11, with what only Triplespace has written
+//! as what MediaWiki has in its place ([`crate::mediawiki_xml`]). With `export` alone the XML is the
 //! `query.export` string (under `*` in `formatversion=1`, as MediaWiki writes it); with
 //! `exportnowrap` it is the whole response, as `text/xml`. `exportschema` is accepted;
 //! 0.11 is the one written, and asking for 0.10 draws a warning. Export needs only
@@ -16,14 +17,17 @@
 use serde_json::{Map, Value, json};
 use triplespace_projections::pages::TenantNames;
 use triplespace_rdf::bundle::Reader;
+use triplespace_rdf::portable;
 use triplespace_rdf::records::BuildError;
 use triplespace_rdf::xml;
 
 use crate::api::Ctx;
+use crate::mediawiki_xml::Planned;
 use crate::modules::pageset;
 use crate::response::{ApiError, ApiResponse};
 
 /// `export`: the XML of the page set's current revisions.
+#[allow(clippy::too_many_lines)]
 pub async fn export(
     ctx: &mut Ctx,
     query: &mut Map<String, Value>,
@@ -90,7 +94,15 @@ pub async fn export(
         &base,
         &ctx.app.config().generator,
     );
-    let export = match xml::build(
+    portable::select_talk(
+        ctx.db(),
+        &ctx.tenant.slug,
+        &reader.viewer.hidden,
+        &mut selection,
+    )
+    .await
+    .map_err(ApiError::internal)?;
+    let plan = match xml::plan(
         ctx.db(),
         &ctx.tenant.slug,
         &reader,
@@ -106,7 +118,22 @@ pub async fn export(
         }
         Err(e) => return Err(ApiError::internal(e)),
     };
-    let xml = String::from_utf8_lossy(&export.xml).into_owned();
+    let planned = Planned {
+        plan,
+        reader,
+        registry: ctx
+            .app
+            .registry_for(ctx.db(), &ctx.tenant.slug)
+            .await
+            .map_err(ApiError::internal)?,
+        base: ctx.tenant.public_base.clone(),
+        now: crate::edit::now_micros(),
+    };
+    let document = planned
+        .document(ctx.db(), ctx.app.order())
+        .await
+        .map_err(ApiError::internal)?;
+    let xml = String::from_utf8_lossy(&document).into_owned();
     ctx.cache_class = crate::http_cache::Class::Private;
     if ctx.params.flag("exportnowrap") {
         response.raw = Some(("text/xml; charset=utf-8", xml));

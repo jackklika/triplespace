@@ -52,10 +52,11 @@ use serde_json::{Value, json};
 use triplespace_api_action::App;
 use triplespace_api_action::auth::Caller;
 use triplespace_api_action::forwarded::Origin;
+use triplespace_api_action::mediawiki_xml::Planned;
 use triplespace_api_action::tenant::Tenant;
 use triplespace_api_ingest::jobs::{self, Claimed, Kind, Outcome, Submission, Work, WorkFuture};
+use triplespace_projections::EntityProjection;
 use triplespace_rdf::records::{BuildError, MEDIA_TYPE};
-use triplespace_rdf::xml;
 
 use crate::entity_route::{error, internal};
 use crate::export::{For, Prepared, format_of, prepare, setting_usize, too_large};
@@ -298,14 +299,16 @@ async fn store_xml(
     blobs: &BlobStore,
     key: &Key,
     client: &tokio_postgres::Client,
-    plan: &xml::Plan,
+    order: &EntityProjection,
+    planned: &Planned,
 ) -> Result<u64, IngestError> {
     store_stream(blobs, key, |tx| async move {
-        xml::write_chunks(client, plan, xml::CHUNK, |chunk| {
-            let tx = tx.clone();
-            async move { send_chunk(&tx, chunk).await }
-        })
-        .await
+        planned
+            .write_chunks(client, order, |chunk| {
+                let tx = tx.clone();
+                async move { send_chunk(&tx, chunk).await }
+            })
+            .await
     })
     .await
 }
@@ -395,8 +398,8 @@ async fn run(app: &App, job: &Claimed, now: fn() -> u64) -> Result<Outcome, Inge
     let key = Key::job(scope, job.job_id, file).map_err(failed)?;
     let (bytes, missing, notices) = match prepared {
         Prepared::Xml { plan, missing } => {
-            let bytes = Box::pin(store_xml(blobs, &key, client, &plan)).await?;
-            (bytes, missing.len(), plan.notices)
+            let bytes = Box::pin(store_xml(blobs, &key, client, app.order(), &plan)).await?;
+            (bytes, missing.len(), plan.plan.notices)
         }
         Prepared::Records(export) => {
             let encoded = export.encode();

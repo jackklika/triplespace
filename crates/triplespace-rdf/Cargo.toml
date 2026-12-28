@@ -13,6 +13,7 @@ publish = false
 triplespace-projections.workspace = true
 scatter-wikibase-rdf.workspace = true
 scatter-wikibase-model.workspace = true
+scatter-wikibase-changeset.workspace = true
 scatter-wikibase-ids = { workspace = true, features = ["providers", "rdf"] }
 scatter-providers.workspace = true
 scatter-normalize.workspace = true

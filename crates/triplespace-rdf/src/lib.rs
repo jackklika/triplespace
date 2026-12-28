@@ -30,6 +30,7 @@
 //! About 0013 §8 (02 §4.1) and 0022 §1 (17 §1.1).
 
 pub mod bundle;
+pub mod portable;
 pub mod records;
 pub mod updates;
 pub mod xml;

@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-30
-- **Updated:** 2026-11-15 (A18)
+- **Updated:** 2026-12-28 (A19)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0035](0035-adopting-a-wikibase.md), [0043](0043-lua-modules.md), [0045](0045-table-content-model.md), [0048](0048-notation.md), [0049](0049-boards.md), [MediaWiki API contract](../api/mediawiki-compat.md)
 
@@ -252,3 +252,10 @@ Replaced text: 10 §4.3 and §4.4.
 - **Source:** 0110 §6
 - **Change:** extends §3
 - **Summary:** `triplespace-remote` is the entity model of the `remote` keyed type, default in namespace 314. Chapter text: 10 §4.4.
+
+### A19. Each model names its form in MediaWiki
+
+- **Date:** 2026-12-28
+- **Source:** 0130 §2
+- **Change:** extends §3
+- **Summary:** A registry entry whose model no MediaWiki extension provides gains `mediawiki`, the core model its content is written as when a tenant leaves for MediaWiki, and an implemented model without one does not pass the registry's test. Chapter text: 08 §6.10, 10 §4.4.

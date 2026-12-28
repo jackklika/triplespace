@@ -16,6 +16,10 @@
 # slot            The slot role: "main", or "mediainfo" on File pages (0041 §6)
 # entity_type     For "entity" and "statements" models, the Wikibase entity type
 # format          MediaWiki's `contentformat` for the serialization; absent where there is none
+# mediawiki       What a revision is written as for a wiki that has MediaWiki and its extensions but not
+#                 Triplespace (0130 §2): the ID of a MediaWiki core model. Required of every implemented model
+#                 that no MediaWiki extension provides (origin "generic" or "triplespace"), absent elsewhere,
+#                 since a model of MediaWiki's or an extension's is written as itself.
 # direct_editing  Whether action=edit can change it. True only for "text" models (0041 §5)
 #
 # Naming (0041 §2): MediaWiki's and Wikibase extensions' IDs keep their meaning and are reserved;
@@ -42,6 +46,7 @@ status = "implemented"
 source = "text"
 slot = "main"
 format = "text/markdown"         # RFC 7763
+mediawiki = "text"
 direct_editing = true
 defined_in = "0008 §5"
 
@@ -62,6 +67,7 @@ status = "implemented"
 source = "text"
 slot = "main"
 format = "application/yaml"      # RFC 9512
+mediawiki = "text"
 direct_editing = true
 defined_in = "0008 §5"
 
@@ -117,6 +123,7 @@ source = "entity"
 slot = "main"
 entity_type = "domain"
 format = "application/json"
+mediawiki = "json"       # the entity, as canonical JSON: stock Wikibase has no such entity type
 direct_editing = false
 defined_in = "0009, 0041 §3"
 
@@ -128,6 +135,7 @@ source = "entity"
 slot = "main"
 entity_type = "keyword"
 format = "application/json"
+mediawiki = "json"
 direct_editing = false
 defined_in = "0017 §5, 0041 §3"
 
@@ -139,6 +147,7 @@ source = "entity"
 slot = "main"
 entity_type = "notation"
 format = "application/json"
+mediawiki = "json"
 direct_editing = false
 defined_in = "0036 §3, 0041 §3, 0048 §7"
 
@@ -151,6 +160,7 @@ source = "entity"
 slot = "main"
 entity_type = "remote"
 format = "application/json"
+mediawiki = "json"
 direct_editing = false
 defined_in = "0110 §6"
 
@@ -162,6 +172,7 @@ status = "implemented"
 source = "thread"
 slot = "main"
 format = "application/json"      # the GET /thread/{page ID} body as of a revision (0041 §5)
+mediawiki = "wikitext"   # with the talk page it is attached to, or as a page of its own
 direct_editing = false
 defined_in = "0019, 0041 §3"
 
@@ -172,6 +183,7 @@ status = "implemented"
 source = "composite"
 slot = "main"
 format = "text/x-wiki"            # a read-only wikitext rendering of its threads as of a revision (0019 A29)
+mediawiki = "wikitext"
 direct_editing = false
 defined_in = "0019 §2, 0041 §3"
 
@@ -185,6 +197,7 @@ status = "implemented"
 source = "text"
 slot = "main"
 format = "application/json"
+mediawiki = "json"
 direct_editing = true
 defined_in = "0045 §3–4"
 
@@ -195,6 +208,7 @@ status = "implemented"
 source = "text"
 slot = "main"
 format = "application/json"
+mediawiki = "json"
 direct_editing = true
 defined_in = "0049 §3–4"
 
@@ -206,6 +220,7 @@ status = "implemented"
 source = "text"
 slot = "main"
 format = "application/json"
+mediawiki = "json"
 direct_editing = true
 defined_in = "0060 §3"
 
@@ -217,6 +232,7 @@ status = "implemented"
 source = "text"
 slot = "main"
 format = "application/json"
+mediawiki = "json"
 direct_editing = true
 defined_in = "0061 §3"
 
@@ -228,6 +244,7 @@ status = "implemented"
 source = "text"
 slot = "main"
 format = "application/json"
+mediawiki = "json"
 direct_editing = true
 defined_in = "0063 §3"
 

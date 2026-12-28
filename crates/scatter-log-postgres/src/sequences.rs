@@ -224,6 +224,27 @@ pub async fn next_n<C: PgClient>(
     rows.iter().map(|r| from_db(r.get(0))).collect()
 }
 
+/// The last value given out of `seq` on `tenant`, by [`next`] or below a [`floor`]; `None`
+/// where none has been, or the tenant has no such sequence. What an export for other software
+/// sets that software's counters to (0130 §5).
+pub async fn last<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    seq: &Sequence,
+) -> Result<Option<u64>, StoreError> {
+    let row = client
+        .query_opt(
+            // The one sequence, by name: a role that may not use every schema asks this too.
+            "SELECT pg_sequence_last_value(to_regclass($1))",
+            &[&sequence_name(tenant, seq)?],
+        )
+        .await
+        .map_err(|e| storage_error(&e))?;
+    Ok(row
+        .and_then(|r| r.get::<_, Option<i64>>(0))
+        .and_then(|v| u64::try_from(v).ok()))
+}
+
 /// How far ahead a floor may be and still be reached by drawing values ([`floor`]).
 const DRAWN: u64 = 10_000;
 

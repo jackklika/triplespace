@@ -1748,9 +1748,9 @@ async fn a_truncated_file_fails_the_import() {
     assert_eq!(refused["error"]["code"], "import-unreadable", "{refused}");
 }
 
-/// The XML export writes the model each revision had (0047 A37): a page imported as
-/// wikitext and then edited to markdown exports with `wikitext` on its first revision and
-/// `markdown` on its second, and imports back the same.
+/// The XML export writes each revision by the model it had (0047 A37), as MediaWiki has that
+/// model (0047 A45; 0130 §2): a page imported as wikitext and then edited to markdown exports
+/// with `wikitext` on its first revision, and its second as `text` holding the Markdown source.
 #[tokio::test]
 async fn an_export_walks_a_pages_model_changes() {
     let Some((database, key_file)) = setup("tsimport_model_test").await else {
@@ -1829,7 +1829,8 @@ async fn an_export_walks_a_pages_model_changes() {
         models,
         [
             (Some("wikitext".into()), Some("text/x-wiki".into())),
-            (Some("markdown".into()), Some("text/markdown".into())),
+            (Some("text".into()), Some("text/plain".into())),
         ]
     );
+    assert_eq!(exported[0].revisions[1].text, "## Notes");
 }

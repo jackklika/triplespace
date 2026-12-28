@@ -2715,5 +2715,8 @@ async fn an_xml_export_of_librarybase_items_round_trips() {
         current.iter().all(|p| p.revisions.len() == 1),
         "{current:?}"
     );
-    assert_eq!(current[0].revisions[0].id, q1.latest().unwrap().id);
+    // The property first, which an importer needs before the item that uses it (0130 §7).
+    let titles: Vec<&str> = current.iter().map(|p| p.header.title.as_str()).collect();
+    assert_eq!(titles, ["Property:P1", "Item:Q1"]);
+    assert_eq!(current[1].revisions[0].id, q1.latest().unwrap().id);
 }

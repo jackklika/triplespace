@@ -44,6 +44,7 @@ scatter-threads.workspace = true
 triplespace-db.workspace = true
 triplespace-projections.workspace = true
 triplespace-rdf.workspace = true
+triplespace-api-action.workspace = true
 triplespace-api-ingest.workspace = true
 triplespace-client.workspace = true
 triplespace-credentials.workspace = true
