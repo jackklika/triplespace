@@ -32,6 +32,8 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0006 A73](0006-log-integrity-and-erasure.md#a73-key-repair-gives-a-tenants-key-chain-the-rotations-it-missed) | 2026-12-27 | `key repair` gives a tenant's key chain the rotations it missed |
 | [0006 A74](0006-log-integrity-and-erasure.md#a74-the-server-signs-checkpoints-and-segment-manifests-by-itself) | 2026-12-27 | The server signs checkpoints and segment manifests by itself |
 | [0006 A75](0006-log-integrity-and-erasure.md#a75-the-log-names-the-one-database-it-is-signed-in-and-only-two-commands-make-a-key) | 2026-12-27 | The log names the one database it is signed in, and only two commands make a key |
+| [0006 A76](0006-log-integrity-and-erasure.md#a76-a-bundle-carries-the-records-its-own-rest-on-and-verify-checks-against-them) | 2026-12-28 | A bundle carries the records its own rest on, and `verify` checks against them |
+| [0006 A77](0006-log-integrity-and-erasure.md#a77-chapter-01-says-that-an-erased-uploads-bytes-are-destroyed) | 2026-12-28 | Chapter 01 says that an erased upload's bytes are destroyed |
 | [0008 A55](0008-namespaces-and-document-pages.md#a55-the-site-is-told-the-wikis-names-for-registered-namespaces) | 2026-12-06 | The site is told the wiki's names for registered namespaces |
 | [0009 A17](0009-keyed-entity-types-and-domain.md#a17-only-same-as-with-a-keyword-or-notation-is-refused) | 2026-11-20 | Only `same-as` with a keyword or notation is refused |
 | [0010 A49](0010-site-ui.md#a49-the-compare-form-and-the-diff-views-the-calls-made-building-them) | 2026-11-04 | The compare form and the diff views: the calls made building them |
@@ -105,6 +107,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0024 A31](0024-subsidiary-accounts.md#a31-signing-keys-and-signed-entity-writes-as-built) | 2026-12-17 | Signing keys and signed entity writes as built |
 | [0024 A35](0024-subsidiary-accounts.md#a35-what-building-the-reservation-settled) | 2026-12-18 | What building the reservation settled |
 | [0024 A37](0024-subsidiary-accounts.md#a37-grants-for-uploading) | 2026-12-18 | Grants for uploading |
+| [0024 A38](0024-subsidiary-accounts.md#a38-a-change-to-a-signing-key-waits-for-the-writes-it-signs) | 2026-12-28 | A change to a signing key waits for the writes it signs |
 | [0026 A8](0026-sitelinks.md#a8-a-stray-does-not-gain-an-escape-from-a-decoded-digit) | 2026-11-06 | A stray `%` does not gain an escape from a decoded digit |
 | [0029 A11](0029-resolver-namespaces.md#a11-a-doi-is-percent-decoded-only-when-written-as-a-uri) | 2026-11-06 | A DOI is percent-decoded only when written as a URI |
 | [0029 A12](0029-resolver-namespaces.md#a12-resolver-pages-and-get-resolve-as-built) | 2026-11-22 | Resolver pages and `GET /resolve`, as built |
@@ -129,11 +132,12 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0039 A28](0039-files-and-media.md#a28-hiding-or-erasing-a-version-queues-all-of-its-tags) | 2026-12-23 | Hiding or erasing a version queues all of its tags |
 | [0040 A11](0040-instance-prerogatives.md#a11-one-instanceact-event-and-acts-opened-on-the-unit-of-work) | 2026-12-13 | One `instance/act` event, and acts opened on the unit of work |
 | [0040 A13](0040-instance-prerogatives.md#a13-a-tenants-surrogates-are-its-actors-and-strict-names-needs-the-instance-key) | 2026-12-14 | A tenant's surrogates are its actors, and strict names needs the instance key |
+| [0040 A15](0040-instance-prerogatives.md#a15-what-a-public-export-shows-of-an-authority) | 2026-12-28 | What a public export shows of an authority |
 | [0042 A22](0042-template-expansion-and-parsoid.md#a22-which-template-drew-a-block) | 2026-11-04 | Which template drew a block |
 | [0042 A24](0042-template-expansion-and-parsoid.md#a24-arguments-and-calls-inside-references) | 2026-12-17 | Arguments, and calls inside references |
 | [0046 A14](0046-primary-tenant.md#a14-how-a-load-names-its-account) | 2026-12-13 | How a load names its account |
 | [0046 A16](0046-primary-tenant.md#a16-how-the-append-checks-its-attestor) | 2026-12-14 | How the append checks its attestor |
-| [0047 A45](0047-special-pages.md#a45-an-erasure-recomputes-the-reports-entries-in-its-own-unit-of-work) | 2026-12-23 | An erasure recomputes the reports' entries in its own unit of work |
+| [0047 A46](0047-special-pages.md#a46-an-erasure-recomputes-the-reports-entries-in-its-own-unit-of-work) | 2026-12-23 | An erasure recomputes the reports' entries in its own unit of work |
 | [0048 A7](0048-notation.md#a7-a-notation-propertys-only-scheme-is-filled-in) | 2026-11-30 | A notation property's only scheme is filled in |
 | [0051 A8](0051-page-redirects.md#a8-actionmove-the-calls-made-building-it) | 2026-10-30 | `action=move`: the calls made building it |
 | [0051 A10](0051-page-redirects.md#a10-a-move-over-a-redirect-is-logged-as-movemoveredir-and-its-record-names-what-it-displaced) | 2026-12-06 | A move over a redirect is logged as `move/move_redir`, and its record names what it displaced |
@@ -680,6 +684,11 @@ Every unsettled question in every ADR (24 §8), with its first sentence. Settle 
 | [0125 Q5](0125-hybrid-signatures.md) | The default for `--classical-until` | §6 leaves it unset. |
 | [0125 Q6](0125-hybrid-signatures.md) | Federation | ActivityPub's HTTP Signatures are RSA and outside this project's control; §6 says what a kept one is worth. |
 | [0125 Q7](0125-hybrid-signatures.md) | The instance's own recovery | 0081 Q4 asks whether the instance `config` chain should have recovery keys. |
+| [0130 Q1](0130-leaving-for-mediawiki.md) | The item of a page's statements | §8 keeps the numbers and the namespace; what ties the item to its page is to be settled when page statements are built (0038 §2). |
+| [0130 Q2](0130-leaving-for-mediawiki.md) | Federated Items | Whether, once Triplespace's reference version is 1.47 or later, a value that names an item of Wikidata's is written by its URL instead of a stand-in. |
+| [0130 Q3](0130-leaving-for-mediawiki.md) | Files | The dump carries File pages and counts the files, but not their bytes. |
+| [0130 Q4](0130-leaving-for-mediawiki.md) | Accounts | Authors arrive as names (`imported>Alice`). |
+| [0130 Q5](0130-leaving-for-mediawiki.md) | Logs | Protections, blocks and the deletion and move logs are not carried. |
 
 ## Pending registry allocations
 
