@@ -22,8 +22,7 @@
 #
 # There is no `owner`: one owning module per table is asked of `view` and `private`
 # (22 §1.2 rule 13), and several of these are queues that many modules add to. There is no
-# reading field: the reader role reads no table of `ops`. There is no `undeclared` list:
-# every table was declared when the file was written.
+# reading field: the reader role reads no table of `ops`.
 
 [[table]]
 name = "job_queue"
@@ -58,7 +57,7 @@ name = "blob_delete"
 holds = ["content"]
 erase = { expires = "the object's deletion" }
 hide = { expires = "the object's deletion" }
-why = "Objects of the blob store waiting to be destroyed, by scope and hash of their bytes. The row is how an erasure reaches the bytes: the blob worker deletes it once the object is gone, and tries again until it is (03 §4.9; 0039 A19)."
+why = "Objects of the blob store waiting to be destroyed, by scope and hash of their bytes. The row is how an erasure reaches the bytes: the blob worker deletes it once the object is gone, and tries again until it is (03 §4.9; 0039 A19). It has no ceiling and can have none, since dropping it would forget the deletion; one the store keeps refusing is counted as failed in the queue report of `GET /version` (`blob-delete`; 0126 A39)."
 
 [[table]]
 name = "upload_stash"

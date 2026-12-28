@@ -6,8 +6,9 @@
 //! against a migrated database, so that a table added with no decision about erasure
 //! fails, as one added with no portability class does ([`crate::private`]).
 //!
-//! The tables that have no entry yet are each file's `undeclared` list (0126 A1), which
-//! only shrinks.
+//! Every table has an entry (0126 A39): the list of tables with none yet, which each file
+//! opened with (0126 A1), is gone with its last name, and a file that names one does not
+//! parse. A table nothing writes yet is declared with no owner, and holds nothing.
 //!
 //! The outputs, what holds or sends content other than an answer built for the viewer
 //! who asked, are declared the same way in `outputs.toml`, which [`outputs`] reads (0126
@@ -186,7 +187,8 @@ pub struct Table {
     /// The table, without its schema.
     pub name: String,
     /// The one module that writes it, as `crate::module` (22 §1.2 rule 13; 0129 §1), which
-    /// `cargo xtask sql` holds every write to; absent for a table nothing writes yet.
+    /// `cargo xtask sql` holds every write to; absent for a table nothing writes yet, which
+    /// therefore holds nothing, and for a table of `ops`, which names none (0126 A37).
     pub owner: Option<String>,
     /// The parts it can hold.
     pub holds: Vec<Part>,
@@ -202,8 +204,6 @@ pub struct Table {
 #[serde(deny_unknown_fields)]
 struct File {
     #[serde(default)]
-    undeclared: Vec<String>,
-    #[serde(default)]
     table: Vec<Table>,
 }
 
@@ -214,8 +214,6 @@ pub struct Declared {
     pub schema: &'static str,
     /// Its declared tables.
     pub tables: Vec<Table>,
-    /// Its tables with no entry yet.
-    pub undeclared: Vec<String>,
 }
 
 /// Why the declarations are wrong, or disagree with the live schema.
@@ -244,7 +242,11 @@ pub enum StoreError {
     /// A table outside `ops` that waits for its rows to expire, or an empty value.
     #[error("{0}: only a table of `ops` says `expires`, and it says until what")]
     Expires(String),
-    /// A table named twice: by two entries, or by an entry and `undeclared`.
+    /// A table of `view` or `private` that names no owner and holds a part of a record:
+    /// nothing may write a table with no owner, so it has no row to hold one in.
+    #[error("{0} names no owner, so nothing writes it: it holds nothing")]
+    Unowned(String),
+    /// A table named by two entries.
     #[error("{0} is named twice")]
     Twice(String),
     /// A table in the database with no entry.
@@ -269,7 +271,7 @@ pub fn parse(schema: &'static str, toml: &str) -> Result<Declared, StoreError> {
         why: e.to_string(),
     })?;
     let mut seen = std::collections::HashSet::new();
-    for name in file.table.iter().map(|t| &t.name).chain(&file.undeclared) {
+    for name in file.table.iter().map(|t| &t.name) {
         if !seen.insert(name.as_str()) {
             return Err(StoreError::Twice(format!("{schema}.{name}")));
         }
@@ -300,11 +302,15 @@ pub fn parse(schema: &'static str, toml: &str) -> Result<Declared, StoreError> {
                 return Err(StoreError::Expires(name()));
             }
         }
+        // `cargo xtask sql` refuses a write to a table of `view` or `private` with no owner
+        // (22 §1.2 rule 13), so the entry of one says what is true of a table with no row.
+        if schema != "ops" && table.owner.is_none() && !table.holds.is_empty() {
+            return Err(StoreError::Unowned(name()));
+        }
     }
     Ok(Declared {
         schema,
         tables: file.table,
-        undeclared: file.undeclared,
     })
 }
 
@@ -321,8 +327,8 @@ pub fn declared() -> Result<[Declared; 3], StoreError> {
     ])
 }
 
-/// Checks that every table of `view`, `private` and `ops` in a migrated database is declared or
-/// listed as not yet declared, and that every name in the registry is a table.
+/// Checks that every table of `view`, `private` and `ops` in a migrated database is declared,
+/// and that every name in the registry is a table.
 ///
 /// # Errors
 ///
@@ -353,12 +359,7 @@ pub async fn check_schema<C: GenericClient>(
         .await
         .map_err(|e| StoreError::Sql(e.to_string()))?;
     let live: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
-    let known: Vec<&str> = declared
-        .tables
-        .iter()
-        .map(|t| t.name.as_str())
-        .chain(declared.undeclared.iter().map(String::as_str))
-        .collect();
+    let known: Vec<&str> = declared.tables.iter().map(|t| t.name.as_str()).collect();
     for table in &live {
         if !known.contains(&table.as_str()) {
             return Err(StoreError::Undeclared(format!(
@@ -389,8 +390,7 @@ mod tests {
         assert_eq!(activity.erase, Some(Erase::Rederive("activity".into())));
         assert_eq!(activity.hide, Some(Hide::Flag("moderation".into())));
         // 0126 §2 (A9, A10): of `private`, the indexes of bindings and of logins alone
-        // hold a part of a record, their handlers are the accounts service's, and no
-        // table of `private` is left undeclared.
+        // hold a part of a record, and their handlers are the accounts service's.
         let holding: Vec<_> = private
             .tables
             .iter()
@@ -404,7 +404,19 @@ mod tests {
                 ("binding", Some(Erase::Rederive("bindings".into()))),
             ]
         );
-        assert!(private.undeclared.is_empty());
+        // 0126 §1 (A39): every table of `view` is declared, the one nothing writes yet
+        // with no owner and no part of a record; a table of `view` or `private` that
+        // names no owner holds nothing.
+        let match_key = view.tables.iter().find(|t| t.name == "match_key").unwrap();
+        assert!(match_key.owner.is_none() && match_key.holds.is_empty());
+        for schema in [&view, &private] {
+            assert!(
+                schema
+                    .tables
+                    .iter()
+                    .all(|t| t.owner.is_some() || t.holds.is_empty())
+            );
+        }
         // 0126 §1 (A29, A37): every table of `ops` is declared; the six that can hold a
         // part of a record wait for their rows to go, and name no handler.
         let holding: Vec<_> = ops
@@ -429,7 +441,7 @@ mod tests {
             (Some(Erase::Expires(_)), Some(Hide::Expires(_))) => true,
             _ => false,
         }));
-        assert!(ops.undeclared.is_empty() && ops.tables.iter().all(|t| t.owner.is_none()));
+        assert!(ops.tables.iter().all(|t| t.owner.is_none()));
         // Only a table of `ops` waits for its rows to expire, and it says until what.
         let entry = |until: &str| {
             format!(
@@ -533,7 +545,7 @@ mod tests {
         let entry = |rest: &str| format!("[[table]]\nname = \"t\"\n{rest}\n");
         assert!(
             parse(&entry(
-                "holds = [\"content\"]\nerase = { rederive = \"h\" }\nhide = \"read-time\""
+                "owner = \"a::b\"\nholds = [\"content\"]\nerase = { rederive = \"h\" }\nhide = \"read-time\""
             ))
             .is_ok()
         );
@@ -559,8 +571,21 @@ mod tests {
             );
         }
         assert!(parse(&entry("holds = []\nwhy = \"a counter\"")).is_ok());
-        let twice = format!("undeclared = [\"t\"]\n{}", entry("holds = []\nwhy = \"x\""));
+        let nothing = entry("holds = []\nwhy = \"x\"");
+        let twice = format!("{nothing}{nothing}");
         assert_eq!(parse(&twice), Err(StoreError::Twice("view.t".into())));
+        // 0126 §1 (A39): no file lists a table as having no entry yet, and a table of
+        // `view` with no owner holds nothing, since nothing may write it.
+        assert!(matches!(
+            parse(&format!("undeclared = [\"u\"]\n{nothing}")),
+            Err(StoreError::Parse { .. })
+        ));
+        let held = "holds = [\"content\"]\nerase = { rederive = \"h\" }\nhide = \"read-time\"";
+        assert_eq!(
+            parse(&entry(held)),
+            Err(StoreError::Unowned("view.t".into()))
+        );
+        assert!(parse(&entry(&format!("owner = \"a::b\"\n{held}"))).is_ok());
         for unknown in [
             "holds = [\"body\"]\nerase = { rederive = \"h\" }\nhide = \"read-time\"",
             "holds = []\nwhy = \"x\"\nread = \"public\"",

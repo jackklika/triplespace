@@ -15409,7 +15409,7 @@
         "properties": {
           "consumer": {
             "type": "string",
-            "description": "The queue: a projection's name, or a tier-3 consumer's (`report`)."
+            "description": "The queue: a projection's name, a tier-3 consumer's (`report`), or `blob-delete`, the objects waiting to be destroyed (chapter 12 §5.3)."
           },
           "tenant": {
             "type": "string",
@@ -15421,7 +15421,7 @@
           },
           "failed": {
             "type": "integer",
-            "description": "Items that have failed the worker's attempt limit and wait for an operator."
+            "description": "Items that have failed the worker's attempt limit and wait for an operator. For `blob-delete`: objects the blob store has refused to delete that many times; they are still tried."
           },
           "oldest_seconds": {
             "type": "integer",

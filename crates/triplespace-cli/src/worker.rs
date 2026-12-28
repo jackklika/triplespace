@@ -135,7 +135,13 @@ pub async fn run(command: WorkerCommand) -> Result<()> {
             let mut cx = store.begin().await?;
             let lag = store.queue_lag(&mut cx, max).await;
             store.rollback(cx).await?;
-            let lag = lag?;
+            let mut lag = lag?;
+            // The objects waiting to be destroyed are a queue among them (0126 A39).
+            lag.extend(
+                triplespace_projections::files::delete_lag(&client, max)
+                    .await
+                    .map_err(anyhow::Error::msg)?,
+            );
             let stalled = triplespace_api_ingest::composition::stalled(&client).await?;
             if lag.is_empty() {
                 println!("every queue is empty");

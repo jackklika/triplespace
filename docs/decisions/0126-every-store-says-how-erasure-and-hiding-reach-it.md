@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-18
-- **Updated:** 2026-12-27 (A38)
+- **Updated:** 2026-12-28 (A39)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0013](0013-postgres-storage.md), [0023](0023-moderation.md), [0039](0039-files-and-media.md), [0119](0119-the-shared-cache-in-valkey.md)
 
@@ -364,3 +364,11 @@ Replaced text: 03 §9.11, that where the upload gave no `text` the page's first 
 - **Source:** Direct: Claude, while building 0126 A29, 2026-12-27; unconfirmed
 - **Change:** amends §1
 - **Summary:** An erasure empties, in its unit of work, the uploaded file of each job of its tenant that a runner has claimed, and a later claim of such a row fails the job in place of running it again. James asked for the gap A37 named in the job queue to be closed; how is Claude's call. A job whose runner died is run again from its file, and an import counts a revision as present by its time and hash, which an erased revision no longer has, so the second run would have written the erased text again. The run under way keeps the copy it read when it claimed the row and finishes as before. A job nobody has claimed has written nothing and keeps its file. The file is taken for any erasure in the tenant and not only for one of a record the job wrote, as an erasure takes every kept export file: which records a job has written is not kept in the queue, and the submitter can submit the file again. It is taken where the export epoch is moved, so an erasure in a partition no export reads takes none. The failed job says that its file went with an erasure. The summary in a job's parameters stays until the job ends: it is the comment the job's start record also holds, which an erasure of one of its revisions does not take. Replaced text: 03 §9.9.
+
+### A39. Every table is declared, and a deletion the blob store keeps refusing is seen
+
+- **Date:** 2026-12-28
+- **Source:** Direct: Claude, while building 0126 §1, 2026-12-28; unconfirmed
+- **Change:** amends §1
+- **Summary:** Two of the three things §1 still lacked are closed, and the third is put to James. `view.match_key`, the one table with no entry, is declared as holding nothing: nothing writes it yet, it names no owner, so `cargo xtask sql` refuses a statement that writes it, and whoever builds its writer names the owner and says what its rows hold. So that such an entry cannot come to be untrue unseen, an entry of `view` or `private` that names no owner and holds a part of a record does not parse. With it, the lists of tables with no entry yet that A1 opened each file with are gone: all three were empty, the parser no longer knows the field, and a table is declared or the check fails. Of the two tables of `ops` that A37 left with no ceiling, the deletion queue can have none: a row is the erasure's own work not yet done, the object it names is in the store for as long as the row stands, and dropping the row would forget the deletion. What it lacked is that a deletion the store keeps refusing be seen, where the worker said so once on its error output: the queue is now reported with the work queues, by `GET /version` and by `triplespace worker status`, as the consumer `blob-delete`, scope by scope, with how many objects wait, how many the store has refused as often as the worker's attempt limit, which are still tried, and how long the oldest of the others has waited. It is shown to whoever is shown the other queues' lag. The other table is not closed: a follower's open rejects stay in its row until its day closes, a running follower holds them in memory as well, and the ways to close that change how a follower keeps or writes its lines, which is James's to choose. Chapter text: 03 §9.9; 12 §5.3. Replaced text: 03 §9.9, what it said of the `undeclared` lists, of `match_key` and of the two tables with no ceiling.
+

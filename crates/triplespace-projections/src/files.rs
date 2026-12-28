@@ -356,6 +356,59 @@ pub async fn holds_bytes<C: PgClient>(cx: &C, tenant: &str, page_id: u64) -> Res
     .map_err(|e| sql(&e))
 }
 
+/// The name the queue report gives `ops.blob_delete` ([`delete_lag`]).
+pub const DELETE_QUEUE: &str = "blob-delete";
+
+/// What waits in `ops.blob_delete`, scope by scope, in the form the queue report gives a
+/// consumer's lag (03 §6.1, §9.9; 0126 A39): the objects waiting to be destroyed, those of
+/// them the store has refused `max_attempts` times or more, and how long the oldest of
+/// the others has waited. A refused object is tried again for as long as its row stands,
+/// so `failed` counts what an operator is owed a look at and not what has been given up.
+/// The instance's scope is the empty tenant.
+///
+/// A row has no ceiling and can have none: it is the erasure's own work not yet done,
+/// the object it names is in the store for as long as the row stands, and dropping the
+/// row would forget the deletion. What the queue owes is that a deletion the store keeps
+/// refusing is seen.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn delete_lag<C: PgClient>(
+    cx: &C,
+    max_attempts: u32,
+) -> Result<Vec<scatter_projection::QueueLag>, String> {
+    let max = i32::try_from(max_attempts).unwrap_or(i32::MAX);
+    let rows = cx
+        .query(
+            "SELECT scope,
+                    count(*) FILTER (WHERE attempts < $1),
+                    count(*) FILTER (WHERE attempts >= $1),
+                    coalesce(extract(epoch FROM now() - min(queued) FILTER (WHERE attempts < $1)), 0)::bigint
+               FROM ops.blob_delete GROUP BY scope ORDER BY scope",
+            &[&max],
+        )
+        .await
+        .map_err(|e| sql(&e))?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            let scope: String = r.get(0);
+            scatter_projection::QueueLag {
+                consumer: DELETE_QUEUE.to_string(),
+                tenant: if scope == INSTANCE_SCOPE {
+                    String::new()
+                } else {
+                    scope
+                },
+                waiting: u64::try_from(r.get::<_, i64>(1)).unwrap_or(0),
+                failed: u64::try_from(r.get::<_, i64>(2)).unwrap_or(0),
+                oldest_seconds: u64::try_from(r.get::<_, i64>(3)).unwrap_or(0),
+            }
+        })
+        .collect())
+}
+
 /// Takes the lock on a hash until the caller's transaction ends (12 §5.3): the job that
 /// destroys a hash's bytes holds it while it checks the count and deletes, and an upload
 /// holds it from before its record is appended until the record commits, so that the job

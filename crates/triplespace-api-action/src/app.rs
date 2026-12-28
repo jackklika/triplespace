@@ -506,6 +506,8 @@ impl App {
     }
 
     /// What waits in every queue, by consumer and tenant: the lag `GET /version` reports.
+    /// The objects waiting to be destroyed are a queue among them, so that a deletion the
+    /// blob store keeps refusing is seen (03 §9.9; 0126 A39).
     ///
     /// # Errors
     ///
@@ -513,12 +515,13 @@ impl App {
     pub async fn queue_lag(&self) -> Result<Vec<QueueLag>, String> {
         use scatter_projection::Backend as _;
         let store = self.store();
+        let max = self.inner.worker.max_attempts;
         let mut cx = store.begin().await.map_err(|e| e.to_string())?;
-        let lag = store
-            .queue_lag(&mut cx, self.inner.worker.max_attempts)
-            .await
-            .map_err(|e| e.to_string())?;
+        let lag = store.queue_lag(&mut cx, max).await;
+        let deletions = triplespace_projections::files::delete_lag(&cx, max).await;
         store.rollback(cx).await.map_err(|e| e.to_string())?;
+        let mut lag = lag.map_err(|e| e.to_string())?;
+        lag.extend(deletions?);
         Ok(lag)
     }
 

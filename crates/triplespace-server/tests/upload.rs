@@ -1458,6 +1458,27 @@ async fn an_erased_version_loses_its_bytes() {
     use serde_json::json;
     use triplespace_api_action::blob_worker;
     const REST: &str = "/w/rest.php/triplespace/v0";
+    /// The deletion queue's row of `GET /version`'s queue report: how many wait, and how
+    /// many the store has refused as often as the worker's attempt limit.
+    async fn waiting_to_go(owner: &mut Browser) -> (u64, u64) {
+        let (status, _, version) = owner
+            .raw("GET", &format!("{REST}/version"), &[], None)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let version: Value = serde_json::from_slice(&version).unwrap();
+        let row = version["queues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|q| q["consumer"] == "blob-delete")
+            .cloned()
+            .unwrap_or_else(|| panic!("{version}"));
+        assert_eq!(row["tenant"], TENANT, "{row}");
+        (
+            row["waiting"].as_u64().unwrap(),
+            row["failed"].as_u64().unwrap(),
+        )
+    }
 
     let Some((database, key_file, blobs)) = setup("tsblobdestroy_test").await else {
         eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
@@ -1614,6 +1635,19 @@ async fn an_erased_version_loses_its_bytes() {
     assert_eq!(refs(sha(&first)).await, None);
     assert_eq!(queued().await, 1);
     assert!(at(&sha(&first)).exists(), "destroying is the job's");
+    // 0126 §1 (A39); 03 §9.9: the object waiting to be destroyed is in the queue report,
+    // and one the store keeps refusing is counted as failed there, though it is still
+    // tried: the row has no ceiling, so a deletion that does not happen is to be seen.
+    assert_eq!(waiting_to_go(&mut owner).await, (1, 0));
+    client
+        .execute("UPDATE ops.blob_delete SET attempts = 1000000", &[])
+        .await
+        .unwrap();
+    assert_eq!(waiting_to_go(&mut owner).await, (0, 1));
+    client
+        .execute("UPDATE ops.blob_delete SET attempts = 0", &[])
+        .await
+        .unwrap();
     let pass = blob_worker::drain(&app).await.unwrap();
     assert_eq!((pass.destroyed, pass.kept, pass.failed), (1, 0, 0));
     assert!(!at(&sha(&first)).exists());

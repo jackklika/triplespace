@@ -3,13 +3,14 @@
 # Every table of `view` says here what erasure and hiding do to it. `triplespace-db`
 # embeds this file and rejects a field it does not know; its check
 # (`triplespace_db::stores::check`) fails for a table of a migrated database that is
-# neither declared nor listed in `undeclared`, and for a name here with no table.
+# not declared, and for a name here with no table.
 #
 # An entry:
 #   name   the table, without its schema.
 #   owner  the one module that writes it, as `crate::module` (22 §1.2 rule 13; 0129 §1):
 #          `cargo xtask sql` fails for an INSERT, UPDATE, DELETE or TRUNCATE on the table
-#          anywhere else. Absent only for a table nothing writes yet.
+#          anywhere else. Absent only for a table nothing writes yet, which holds
+#          nothing: an entry with no owner and a part in `holds` does not parse (0126 A39).
 #   holds  the parts of a record it can keep a copy of, or something derived from one:
 #          "content", "comment", "attestation" (what an erasure takes, 01 §5.3) and
 #          "name", an actor's name (what hiding takes, 09 §6.3). `[]` with `why` for a
@@ -23,13 +24,8 @@
 # 09 §9.8 rule 1 puts a table's reading in the same entry (covered by the reader role's
 # policy, or public and why). That field is pending: neither the role nor its check is built.
 #
-# `undeclared` lists the tables that have no entry yet (0126 A1). It only shrinks: a new
-# table is declared, never added to it, and the check fails for a name that is both here
-# and declared, or that names no table.
-
-undeclared = [
-  "match_key",
-]
+# Every table has an entry (0126 A39). The list of tables with none yet, which this file
+# opened with (0126 A1), is gone with its last name, and a file that names one does not parse.
 
 [[table]]
 name = "activity"
@@ -172,6 +168,11 @@ holds = ["content"]
 erase = { rederive = "entities" }
 hide = "read-time"
 why = "The external identifiers an entity's statements give, from its composition, which replaces them with the entity's terms (`entities`); a lookup by identifier answers a hidden entity as it answers none."
+
+[[table]]
+name = "match_key"
+holds = []
+why = "Nothing writes it yet: the uniqueness of designated identifier properties (0002 §8.5) is not built, so the table has no row and no part of any record. It names no owner, so `cargo xtask sql` refuses a statement that writes it. Whoever builds its writer names the owner here and says what its rows hold and how an erasure and a hiding reach them, as `identifier` does for the values they are drawn from."
 
 [[table]]
 name = "entity_ref"
