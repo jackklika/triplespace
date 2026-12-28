@@ -121,7 +121,7 @@ The chapters are in reading order. Each subject below is stated in two or three 
 
 ### 2.8 What runs where: the four layers and the deployment profiles
 
-*Sources: chapters as linked; [0082](../decisions/0082-source-form-and-the-shared-view.md) §6.*
+*Sources: chapters as linked; [0082](../decisions/0082-source-form-and-the-shared-view.md) §6, A3.*
 
 The workspace is organized in four layers, and dependencies point only downward ([22](22-crates-and-stack.md) §1.1):
 
@@ -137,13 +137,13 @@ The schema is the same everywhere. Two deployment profiles differ only in what i
 | | Small instance | Wikidata scale |
 |---|---|---|
 | Postgres | One server | Primary plus replicas; mirror child tables on their own tablespace |
-| `term_prefix` index | Present, partial over local entities; serves suggest and `wbsearchentities` | Kept as schema, never created or read; OpenSearch serves them |
+| `term_prefix` index | Present; serves suggest and `wbsearchentities` | Present; OpenSearch serves them |
 | `view.term` | Local, overlaid and mirrored entities, the last in the instance's term languages | The same rule; sized by mirrored entities × instance languages × term kinds |
 | `entity_ref` | Present | Present and large, or omitted with "Links here" served from the query service |
 | Shared cache | Optional | Required |
 | Quad store | Optional; embedded, refused above a configured triple count | Required, `query.backend = remote`; QLever from dumps |
 
-This is §1.4's rule that smaller deployments follow as corollaries: they drop services, not tables, and leave the one index the large profile does without unbuilt in the schema. A small instance is the `triplespace` binary and Postgres; Valkey, OpenSearch, QLever, a Parsoid service and `triplespace-web` are what a larger instance adds ([22](22-crates-and-stack.md) §6, §4.1). The two ways to run the site, embedded or as a separate web tier, are [20](20-web-tier.md) §1.2.
+This is §1.4's rule that smaller deployments follow as corollaries: they drop services, not tables or indexes. A small instance is the `triplespace` binary and Postgres; Valkey, OpenSearch, QLever, a Parsoid service and `triplespace-web` are what a larger instance adds ([22](22-crates-and-stack.md) §6, §4.1). The two ways to run the site, embedded or as a separate web tier, are [20](20-web-tier.md) §1.2.
 
 ## 3. Where things are catalogued
 

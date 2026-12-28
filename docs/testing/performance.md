@@ -519,11 +519,12 @@ pass 62 s of CPU in 13 s. Records, Merkle nodes, views and job counts the same a
 by item (`--batch 1`), a rebuild identical. From 148 s at the start of this work, the first
 load is 3.8× faster.
 
-**`term_prefix` is not yet as 03 §4.3 has it.** The chapter's index is partial over tenant rows
-(`WHERE tenant <> ''`); the migration's (`0002_view.sql`) covers every row, shared ones included,
+**`term_prefix` covers the shared rows.** 03 §4.3 had it partial over tenant rows
+(`WHERE tenant <> ''`); the migration's (`0002_view.sql`) covered every row, shared ones included,
 and `wbsearchentities` reads shared rows through it (`t.tenant IN ($1, '')`). Making it partial
 before the search index (0014) serves mirror search would leave that half of the query to a
-sequential scan, so it stays as built; with the term-language rule the shared part is small.
+sequential scan, so it stayed as built; with the term-language rule the shared part is small.
+Since 2026-12-28 the chapter has it so too, without descriptions (0082 A3; §15).
 
 **A killed load resumes (2026-11-06).** A 2M bootstrap load (`b4ab619`) killed with `kill -9`
 at 1,013,400 entities left a partition of exactly that size, with no holes. The same
@@ -1048,3 +1049,26 @@ Whether building `view.term`'s and `view.identifier`'s secondary indexes after a
   60% of the time. Whether deferring pays at that size is not answered by this run; measure it on
   a load several times larger than RAM before building it.
 - Scripts: `~/ts-bench/defidx-v2.sh` on the test host; results in `~/ts-bench/defidx/`.
+
+## 15. What `term_prefix` costs on a full mirror (2026-12-28)
+
+The size of the prefix index of `view.term` with and without descriptions (0082 A3; 03 §4.3), from
+a sample: 732,521 entities at random offsets of Wikidata's JSON dump, their English and `mul`
+terms, 1,391,441 rows, in a table shaped as `view.term` on Postgres 18. Scaled to the 122,056,985
+entities of a full mirror. *Grown* is the index as inserts leave it, *built* as `CREATE INDEX` or
+`REINDEX` does.
+
+| Index | Rows of the sample | Grown | Built |
+|---|---|---|---|
+| Every row | 1,391,441 | 16.1 GB | 12.2 GB |
+| Without descriptions (`WHERE kind <> 2`) | 767,202 | 13.2 GB | 10.1 GB |
+
+- **Descriptions are 45% of the rows and 18% of the index**, because they repeat ("Wikimedia
+  category", "scholarly article"): a fifth of them are distinct, against nine tenths of the labels
+  and aliases, and a B-tree keeps a repeated value once.
+- Beside the 712 GB of the full load (§8), either is about 2%.
+- **A search reads every term that begins with its text**, then ranks. Scaled up, that is about
+  1.7 million terms for "u", 190,000 for "uni", 18,000 for "berl" and 1,700 for "douglas a". In
+  the sample, held in memory, each took about 1.5 µs; not measured on a full mirror, where the rows
+  come from disk.
+- Each further term language adds its own labels and aliases.
