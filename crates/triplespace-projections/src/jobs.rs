@@ -26,6 +26,28 @@ fn sql(e: &tokio_postgres::Error) -> String {
 /// (0126 A32); `scatter-ingest` writes it.
 const REJECTED_LINES: &str = "rejected-lines";
 
+/// Takes the uploaded file of every job of `tenant` that a runner has claimed, for an
+/// erasure in its unit of work (03 §9.9; 0126 A38). The file is a copy of what the job
+/// writes as records, and no re-derivation reaches it: a job whose runner died is run
+/// again from it, and would write an erased revision again, since it would not find it
+/// present. The run under way keeps the copy it read when it claimed the row and goes on;
+/// a later claim of the row finds no file and fails the job. A job no runner has claimed
+/// has written nothing an erasure could take, and keeps its file.
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn take_files(cx: &PgCx, tenant: &str) -> Result<(), String> {
+    cx.execute(
+        "UPDATE ops.job_queue SET payload = NULL
+          WHERE tenant = $1 AND claimed_at IS NOT NULL AND payload IS NOT NULL",
+        &[&tenant],
+    )
+    .await
+    .map_err(|e| sql(&e))?;
+    Ok(())
+}
+
 /// `view.job` and `view.job_reject`.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct JobProjection;

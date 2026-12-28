@@ -871,7 +871,10 @@ async fn claim_step(
     // The earlier runner died. Its job is interrupted where it had started, and the
     // work runs again under a new ID (0104 §4), unless it has had its attempts.
     let started = status_of(cx.conn(), &tenant, old).await?.as_deref() == Some("running");
-    let give_up = attempts >= max_attempts(cx.conn()).await?;
+    // An erasure took the file the job was submitted with (03 §9.9; 0126 A38): the job
+    // is not run from it again.
+    let taken = kind == Kind::Import && payload.is_none();
+    let give_up = taken || attempts >= max_attempts(cx.conn()).await?;
     // A dead run that wrote no start record keeps its ID when it is failed: the ID the
     // submitter was answered with is then the failed job.
     let new_id = if started || !give_up {
@@ -887,9 +890,13 @@ async fn claim_step(
     }
     if give_up {
         // 0104 A7: a job that takes its runner down with it is not run for ever.
-        let error = format!(
-            "given up after {attempts} runs that ended without a result (jobs.max_attempts)"
-        );
+        let error = if taken {
+            "its file went with an erasure made while it ran, and the run ended without a result: submit it again".to_string()
+        } else {
+            format!(
+                "given up after {attempts} runs that ended without a result (jobs.max_attempts)"
+            )
+        };
         fail_job(
             store, pipeline, &mut cx, &tenant, new_id, kind, &params, &actor, &error, now,
         )

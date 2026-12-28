@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-18
-- **Updated:** 2026-12-27 (A36)
+- **Updated:** 2026-12-27 (A38)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0013](0013-postgres-storage.md), [0023](0023-moderation.md), [0039](0039-files-and-media.md), [0119](0119-the-shared-cache-in-valkey.md)
 
@@ -350,3 +350,17 @@ Replaced text: 03 §9.11, that erasing the version's record leaves the other's c
 - **Summary:** Where the upload gave no `text`, so that its comment is the text of the description page's first revision (12 §3.1), an erasure of the first version that takes its comment takes that text with the creation record's comment: the creation record loses `text` and `comment`. James decided it when A35 reported that the same words stayed in the page's text. The text is taken only where it is the comment, word for word; a description the uploader wrote is the page's own and is erased as any revision's is. Claude, while building it, unconfirmed: the text of a page's latest revision is not taken, as no erasure takes it (`ts-erase-current`, 01 §5.1), since the page would be left with no text to show; and since a file's upload is a revision of its page that holds no text, that rule now also covers the newest record that holds the page's text, which before could be erased from under a file's page by its record's offset; the version and both comments are erased all the same, and the answer says the text stayed (`erased.also[].kept: ["text"]`), so that whoever erases knows to edit the page and erase that revision. For an upload nobody has edited since, which is the common case, that is what happens. The other choices were to refuse the whole erasure until the page is edited, which holds back the erasure of the file's bytes, or to take the latest revision's text here and nowhere else. Chapter text: 03 §9.11; 01 §5.1.
 
 Replaced text: 03 §9.11, that where the upload gave no `text` the page's first text stays until that revision is erased.
+
+### A37. The tables of `ops` are declared; six hold a part of a record and wait for their rows to go
+
+- **Date:** 2026-12-27
+- **Source:** Direct: Claude, while building 0126 A29, 2026-12-27; unconfirmed
+- **Change:** amends §1
+- **Summary:** Calls made while building what A29 decided of `ops`. The twenty tables are declared in `ops-tables.toml`, in the form of the other two files, and the check against a migrated database covers the schema. An entry has no `owner`, since one owning module per table is asked of `view` and `private` and several of these are queues that many modules add to, and the file has no `undeclared` list. A table of `ops` may say `expires` for `erase` and for `hide`, which the tables had not: a row that the work it waits for deletes and nothing an erasure does, with a setting's key or a duration where the wait has a ceiling and otherwise what ends it; no other schema's table may. Six tables are declared as holding content, each with `expires`: the job queue (a job's summary and its uploaded file, until the job ends), a follower's position (the day's open rejects, until the day's job closes), a stopped composition's error (five minutes), the purge queue (a file's hash, `purge.keep_days`), the blob deletion queue (a hash, until the object is destroyed) and the upload stash (a hash, `files.stash_ttl`). The other fourteen hold positions, counters, IDs, addresses and secrets. Three of the six have no ceiling, which is declared and not closed: an erasure of a record a running job wrote leaves the job's uploaded file and summary in the queue until the job ends, and a job that is retried reads the file again; a follower's open rejects stay until its day closes; a hash stays in the deletion queue for as long as the blob store refuses the deletion. Replaced text: 03 §9.9.
+
+### A38. An erasure takes the file of every job of its tenant that a runner holds
+
+- **Date:** 2026-12-27
+- **Source:** Direct: Claude, while building 0126 A29, 2026-12-27; unconfirmed
+- **Change:** amends §1
+- **Summary:** An erasure empties, in its unit of work, the uploaded file of each job of its tenant that a runner has claimed, and a later claim of such a row fails the job in place of running it again. James asked for the gap A37 named in the job queue to be closed; how is Claude's call. A job whose runner died is run again from its file, and an import counts a revision as present by its time and hash, which an erased revision no longer has, so the second run would have written the erased text again. The run under way keeps the copy it read when it claimed the row and finishes as before. A job nobody has claimed has written nothing and keeps its file. The file is taken for any erasure in the tenant and not only for one of a record the job wrote, as an erasure takes every kept export file: which records a job has written is not kept in the queue, and the submitter can submit the file again. It is taken where the export epoch is moved, so an erasure in a partition no export reads takes none. The failed job says that its file went with an erasure. The summary in a job's parameters stays until the job ends: it is the comment the job's start record also holds, which an erasure of one of its revisions does not take. Replaced text: 03 §9.9.

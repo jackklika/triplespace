@@ -396,7 +396,8 @@ pub fn handlers() -> impl Iterator<Item = &'static Handler> {
 }
 
 /// Holds the registries against the handlers (03 §9.9; 09 §9.8 rule 1; 0126 A28): every
-/// handler that an entry of `view-tables.toml`, `private-tables.toml` or `outputs.toml`
+/// handler that an entry of `view-tables.toml`, `private-tables.toml`, `ops-tables.toml` or
+/// `outputs.toml`
 /// names for an erasure or for a hiding is one of [`handlers`] and does that, and every
 /// handler is named for each thing it does, so that neither list keeps a name the other
 /// has lost.
@@ -633,6 +634,9 @@ pub async fn rederive(
         .is_none_or(|p| p.export != "private");
     if exported {
         crate::export_epoch::void(cx, tenant).await?;
+        // Nor is the file a claimed job was submitted with, which a later run of the job
+        // would write from again (0126 A38).
+        crate::jobs::take_files(cx, tenant).await?;
     }
     crate::vacuum::queue(cx, Some(partition)).await?;
     Ok(out)

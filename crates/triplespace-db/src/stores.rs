@@ -1,7 +1,7 @@
-//! What erasure and hiding do to every table of `view` and `private` (03 §9.9; 0126 §1).
+//! What erasure and hiding do to every table of `view`, `private` and `ops` (03 §9.9; 0126 §1).
 //!
-//! The declarations are data: `docs/registry/view-tables.toml` and `private-tables.toml`,
-//! embedded here. [`declared`] reads them and refuses an entry that holds a part of a
+//! The declarations are data: `docs/registry/view-tables.toml`, `private-tables.toml` and
+//! `ops-tables.toml`, embedded here. [`declared`] reads them and refuses an entry that holds a part of a
 //! record and does not say how an erasure and a hiding reach it; [`check`] holds them
 //! against a migrated database, so that a table added with no decision about erasure
 //! fails, as one added with no portability class does ([`crate::private`]).
@@ -26,6 +26,9 @@ pub const VIEW_TABLES_TOML: &str = include_str!("../../../docs/registry/view-tab
 /// The registry of `private`'s tables.
 pub const PRIVATE_TABLES_TOML: &str = include_str!("../../../docs/registry/private-tables.toml");
 
+/// The registry of `ops`' tables (0126 A37).
+pub const OPS_TABLES_TOML: &str = include_str!("../../../docs/registry/ops-tables.toml");
+
 /// The registry of the outputs.
 pub const OUTPUTS_TOML: &str = include_str!("../../../docs/registry/outputs.toml");
 
@@ -49,6 +52,10 @@ pub enum Part {
 pub enum Erase {
     /// The handler that rewrites its rows from the log in the erasure's unit of work.
     Rederive(String),
+    /// A table of `ops` alone (0126 A37): the row is deleted by the work it waits for and
+    /// by nothing an erasure does. A setting's key or a duration where the wait has a
+    /// ceiling; otherwise what ends it.
+    Expires(String),
 }
 
 /// How a deletion, a hiding or a `read` restriction reaches a table.
@@ -59,6 +66,8 @@ pub enum Hide {
     ReadTime,
     /// The handler that sets a stored flag.
     Flag(String),
+    /// A table of `ops` alone, as [`Erase::Expires`].
+    Expires(String),
 }
 
 /// Who an output is for.
@@ -232,6 +241,9 @@ pub enum StoreError {
         "{0}: `erase` is no flag and no read-time filter, `hide` no re-derivation, and no value is empty"
     )]
     Reach(String),
+    /// A table outside `ops` that waits for its rows to expire, or an empty value.
+    #[error("{0}: only a table of `ops` says `expires`, and it says until what")]
+    Expires(String),
     /// A table named twice: by two entries, or by an entry and `undeclared`.
     #[error("{0} is named twice")]
     Twice(String),
@@ -271,6 +283,23 @@ pub fn parse(schema: &'static str, toml: &str) -> Result<Declared, StoreError> {
         } else if table.erase.is_none() || table.hide.is_none() {
             return Err(StoreError::Unreached(name()));
         }
+        for until in [
+            match &table.erase {
+                Some(Erase::Expires(u)) => Some(u),
+                _ => None,
+            },
+            match &table.hide {
+                Some(Hide::Expires(u)) => Some(u),
+                _ => None,
+            },
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if schema != "ops" || until.trim().is_empty() {
+                return Err(StoreError::Expires(name()));
+            }
+        }
     }
     Ok(Declared {
         schema,
@@ -279,19 +308,20 @@ pub fn parse(schema: &'static str, toml: &str) -> Result<Declared, StoreError> {
     })
 }
 
-/// The declarations of `view` and of `private`.
+/// The declarations of `view`, of `private` and of `ops`.
 ///
 /// # Errors
 ///
 /// As [`parse`].
-pub fn declared() -> Result<[Declared; 2], StoreError> {
+pub fn declared() -> Result<[Declared; 3], StoreError> {
     Ok([
         parse("view", VIEW_TABLES_TOML)?,
         parse("private", PRIVATE_TABLES_TOML)?,
+        parse("ops", OPS_TABLES_TOML)?,
     ])
 }
 
-/// Checks that every table of `view` and `private` in a migrated database is declared or
+/// Checks that every table of `view`, `private` and `ops` in a migrated database is declared or
 /// listed as not yet declared, and that every name in the registry is a table.
 ///
 /// # Errors
@@ -353,7 +383,7 @@ mod tests {
     // record says how an erasure and a hiding reach it.
     #[test]
     fn the_registry_files_are_sound() {
-        let [view, private] = declared().unwrap();
+        let [view, private, ops] = declared().unwrap();
         let activity = view.tables.iter().find(|t| t.name == "activity").unwrap();
         assert!(activity.holds.contains(&Part::Comment));
         assert_eq!(activity.erase, Some(Erase::Rederive("activity".into())));
@@ -375,6 +405,47 @@ mod tests {
             ]
         );
         assert!(private.undeclared.is_empty());
+        // 0126 §1 (A29, A37): every table of `ops` is declared; the six that can hold a
+        // part of a record wait for their rows to go, and name no handler.
+        let holding: Vec<_> = ops
+            .tables
+            .iter()
+            .filter(|t| !t.holds.is_empty())
+            .map(|t| t.name.as_str())
+            .collect();
+        assert_eq!(
+            holding,
+            [
+                "job_queue",
+                "repo_cursor",
+                "composition_failure",
+                "purge",
+                "blob_delete",
+                "upload_stash"
+            ]
+        );
+        assert!(ops.tables.iter().all(|t| match (&t.erase, &t.hide) {
+            (None, None) => t.holds.is_empty(),
+            (Some(Erase::Expires(_)), Some(Hide::Expires(_))) => true,
+            _ => false,
+        }));
+        assert!(ops.undeclared.is_empty() && ops.tables.iter().all(|t| t.owner.is_none()));
+        // Only a table of `ops` waits for its rows to expire, and it says until what.
+        let entry = |until: &str| {
+            format!(
+                "[[table]]\nname = \"q\"\nholds = [\"content\"]\n\
+                 erase = {{ expires = \"{until}\" }}\nhide = \"read-time\"\n"
+            )
+        };
+        assert!(parse("ops", &entry("PT5M")).is_ok());
+        assert_eq!(
+            parse("view", &entry("PT5M")),
+            Err(StoreError::Expires("view.q".into()))
+        );
+        assert_eq!(
+            parse("ops", &entry(" ")),
+            Err(StoreError::Expires("ops.q".into()))
+        );
     }
 
     // 0126 §1 (A27); 03 §9.9: the outputs' file parses, every output that holds a part of
