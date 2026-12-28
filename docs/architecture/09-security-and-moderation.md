@@ -1031,7 +1031,7 @@ The API crates receive no database client. A request's context exposes the viewe
 
 ### 9.5 A job's authority
 
-*Sources: [0118](../decisions/0118-enforcement-below-the-handler.md) §6, A5, A32.*
+*Sources: [0118](../decisions/0118-enforcement-below-the-handler.md) §6, A5, A32, A33.*
 
 **A job acts as the principal that submitted it, and no wider.** A queued job keeps, beside its actor ([07](07-actors-and-accounts.md) §4.6), the grants of the credential it was submitted with. The runner evaluates the actor's groups and blocks as they are when the job runs, intersected with those grants (§3.4): a right the actor has lost since is lost to the job, and a key that could not have made an edit cannot have a job make it. The right the job was submitted under is checked again when it starts.
 
@@ -1041,7 +1041,7 @@ An instance job (a sync, a follow, an adoption; [05](05-providers-and-ingest.md)
 
 **A job's row has a public form** ([0118](../decisions/0118-enforcement-below-the-handler.md) A5). `GET /jobs`, `GET /jobs/{id}` and `Special:Jobs` show anyone with `read` a job's kind, its status, its times, its counts and its actor, whose name is hidden as it is anywhere else (§6.3). A job's parameters and its errors can name a target their reader may not read, so they are shown, with its rejects file, to the job's own actor and to holders of `ts-viewrejects` (§5.4), and to nobody else. A row given in its public form says so ([0118](../decisions/0118-enforcement-below-the-handler.md) A9): `withheld` lists the fields left out (`params`, `error`, `rejects`), `params` and `error` are null, and `rejects` is absent, so that a client does not read an empty list as a job with no rejects. A row given whole has no `withheld`. A job that still waits or runs under the runner is narrower: its parameters are its submitter's alone, a holder of `ts-viewrejects` included ([0104](../decisions/0104-batches-and-the-job-runner.md) A20), since they are the request as it was made.
 
-**The feed holds the public form only** ([0118](../decisions/0118-enforcement-below-the-handler.md) A32). The row of a job's event in `view.activity`, which `list=logevents`, recent changes and the feeds read, keeps of the event's parameters only `counts`, `by`, `reason`, `revert`, `reverted_by`, `skipped` and `idle`. A start's parameters, a failure's error, a finish's heads and hash mismatches and the rejected lines are not copied there: whoever may read them reads them from the job. The list names what is shown, so a parameter a job's event gains later is withheld until it is added.
+**The feed holds the public form only** ([0118](../decisions/0118-enforcement-below-the-handler.md) A32). The row of a job's event in `view.activity`, which `list=logevents`, recent changes and the feeds read, keeps of the event's parameters only `counts`, `by`, `reason`, `revert`, `reverted_by`, `skipped` and `idle`. A start's parameters, a failure's error, a finish's heads and hash mismatches and the rejected lines are not copied there: whoever may read them reads them from the job. The list names what is shown, so a parameter a job's event gains later is withheld until it is added. Rows written before the feed kept to the list were brought to it by a migration (`0087_activity_job_params`; [0118](../decisions/0118-enforcement-below-the-handler.md) A33), with no rebuild.
 
 ### 9.6 The database's second line
 

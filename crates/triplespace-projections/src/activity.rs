@@ -834,7 +834,8 @@ fn logevent_columns(record: &Record) -> Result<Columns, String> {
 
 /// The parameters of a job's event that everyone may read (0118 A5): its counts, who
 /// interrupted, rejected or reverted it and why. The feed is public, so the row holds no
-/// others.
+/// others. Migration `0087_activity_job_params` names the same list for the rows written
+/// before this (0118 A33).
 const JOB_PARAMS_SHOWN: [&str; 7] = [
     "counts",
     "by",

@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-08
-- **Updated:** 2026-12-27 (A32)
+- **Updated:** 2026-12-27 (A33)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0016](0016-permissions-and-access-control.md), [0023](0023-moderation.md), [0104](0104-batches-and-the-job-runner.md)
 
@@ -434,3 +434,12 @@ Replaced text: 09 §9.7, the last sentence of the paragraph on a suppression's d
 - **Summary:** The row `view.activity` keeps for a job's event holds, of the event's parameters, only those everyone may read: `counts`, `by`, `reason`, `revert`, `reverted_by`, `skipped` and `idle`. The job's own parameters (a start's source, graph, adapter and options), a failure's `error`, a finish's `heads` and `hash_mismatches`, and the rejected lines are not copied, so `list=logevents`, recent changes and the feeds show them to nobody; the job's actor and holders of `ts-viewrejects` read them from the job, as A5 says. 0126 A33 found that the feed copied the parameters whole and so gave everyone what A5 withholds. The list names what is shown, not what is withheld, so a parameter added to a job's event later is withheld until it is listed. The other choice was to keep the row whole and filter on read by the reader's right, which leaves the restricted text in a table every feed query reads and makes each reader of it apply the rule. A row written before this keeps its parameters until the tenant's `view` is rebuilt. James agreed on 2026-12-27 to close the leak; filtering at the write and the list of seven are Claude's. Chapter text: 09 §9.5; 16 §2.2.
 
 Replaced text: none.
+
+### A33. A migration brings the feed's older rows of job events to the public form
+
+- **Date:** 2026-12-27
+- **Source:** Direct: James, design discussion of 2026-12-27
+- **Change:** amends §6
+- **Summary:** A migration, `0087_activity_job_params`, removes from each row `view.activity` holds of a job's event every parameter outside the public list of A32, so that the rows written before A32 show no more than the rows written since, with no rebuild. James decided it when a review found that those rows kept a start's parameters, a failure's error and the rejected lines until a rebuild, which A32 had left so. The migration names the list as the projection does, and a parameter added to the list later is restored to older rows by a rebuild only. Chapter text: 09 §9.5.
+
+Replaced text: 09 §9.5 said nothing of older rows; A32's Summary said that a row written before it keeps its parameters until the tenant's `view` is rebuilt.
