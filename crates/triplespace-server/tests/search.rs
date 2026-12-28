@@ -59,7 +59,8 @@ const ENTITIES: &[(&str, &str, Option<i64>, &str, bool)] = &[
     (TENANT, "Q9007", None, "Q9007", false),
 ];
 
-/// Their terms: `(tenant, id, kind, language, text)`; 1 a label, 3 an alias.
+/// Their terms: `(tenant, id, kind, language, text)`; 1 a label, 2 a description, 3 an
+/// alias.
 const TERMS: &[(&str, &str, i16, &str, &str)] = &[
     (TENANT, "Q9001", 1, "en", "Zylib"),
     (TENANT, "Q9002", 1, "en", "Zylib of Congress"),
@@ -70,6 +71,8 @@ const TERMS: &[(&str, &str, i16, &str, &str)] = &[
     ("", "WDQ10", 1, "en", "Ex libris"),
     (TENANT, "Q9006", 1, "en", "Zylib deleted"),
     (TENANT, "Q9007", 1, "de", "Zylibrarium"),
+    (TENANT, "Q9007", 2, "en", "Zylib in German"),
+    ("", "WDQ9", 2, "en", "Zylib described"),
 ];
 
 /// How many entities refer to each: `(tenant, target, count)`, as the worker folds
@@ -259,6 +262,68 @@ async fn entities_are_ranked_and_one_per_cluster() {
         serde_json::json!({"kind": "entity", "id": "Q9005", "title": "Item:Q9005"}),
         "{s}"
     );
+}
+
+/// 03 §4.3, §11.6; 0082 A3: the search reads `term_prefix`, for the tenant's rows and the
+/// mirrored ones, and the index holds no description.
+#[tokio::test]
+async fn the_search_reads_an_index_without_descriptions() {
+    use triplespace_projections::queries::entities::hits;
+    if admin_config().is_none() {
+        eprintln!("skipping: TRIPLESPACE_TEST_DATABASE_URL is not set");
+        return;
+    }
+    let (database, _) = instance_at("tssearch_index_test").await;
+    seed(&database).await;
+    let (client, connection) = tokio_postgres::connect(&database, NoTls).await.unwrap();
+    tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    // The table is too small for an index to be worth reading; without the choice, whether
+    // the index can serve the query is what decides.
+    client
+        .batch_execute("ANALYZE view.term; BEGIN; SET LOCAL enable_seqscan = off")
+        .await
+        .unwrap();
+    let scans = async || -> i64 {
+        client
+            .query_one(
+                "SELECT pg_stat_get_xact_numscans('view.term_prefix'::regclass)",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0)
+    };
+    assert_eq!(scans().await, 0);
+    let (found, more) = hits(
+        &client,
+        TENANT,
+        &triplespace_projections::acl_read::Hidden::default(),
+        &["en".to_string()],
+        "zylib",
+        &["item".to_string()],
+        50,
+        0,
+    )
+    .await
+    .unwrap();
+    let ids: Vec<&str> = found.iter().map(|h| h.id.as_str()).collect();
+    assert_eq!(ids, ["Q9001", "Q9002", "Q9005", "Q9003", "WDQ10"]);
+    assert!(!more);
+    assert!(scans().await > 0, "the search did not read `term_prefix`");
+    client.batch_execute("ROLLBACK").await.unwrap();
+
+    let held: String = client
+        .query_one(
+            "SELECT pg_get_expr(indpred, indrelid) FROM pg_index
+             WHERE indexrelid = 'view.term_prefix'::regclass AND indisvalid",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(held, "(kind <> 2)");
 }
 
 /// A signed-in caller of the Action API.

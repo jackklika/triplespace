@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-10-09
-- **Updated:** 2026-11-04 (A2)
+- **Updated:** 2026-12-28 (A3)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0029](0029-resolver-namespaces.md), [0080](0080-tenants-as-entity-sources.md), [0083](0083-write-path-in-three-tiers.md)
 
@@ -104,3 +104,11 @@ James's direction, from the design review of 2026-10-09:
 - **Change:** extends §6
 - **Summary:** The default of `entities.term_languages` for the shared rows, "the instance's content languages, `mul` and `en`", reads the instance's content languages as every tenant's `site.language` and the instance's default for it (`template:site:site.language`): the shared rows serve every tenant, and each tenant's pages show labels in its own content language, so each of those languages has rows. The instance's own value is the `tenancy:entities.term_languages` ceiling, which replaces the default. Built for the Wikidata benchmark, whose shared `view.term` held 110.8M rows in 629 languages for 2M mirrored entities before the rule was applied (`docs/testing/performance.md` §8).
 
+### A3. The prefix index leaves out descriptions, not mirrored entities
+
+- **Date:** 2026-12-28
+- **Source:** Direct: James, design discussion of 2026-12-28
+- **Change:** amends §6
+- **Summary:** `term_prefix` covers every label and alias in `view.term`, those of mirrored entities included, on every profile, and leaves descriptions out, because people do not typically look things up by description. §6 had it partial over the tenants' own rows and never created over mirrored ones. It was never built that way, since the search reads the shared rows through it, and without them mirrored entities could be found only by scanning the table. The cost that §6 meant to avoid is small now that the shared rows hold only the instance's term languages: about 13 GB of a full mirror's 712 GB, and 16 GB with descriptions, which no search read (`docs/testing/performance.md` §15). The search index stays the way to serve `wbsearchentities` at Wikidata scale. Chapter text: 00 §2.8; 03 §4.3, §11.6; 05 §5.8; 22 §6.
+
+Replaced text: 00 §2.8; 03 §4.3, §11.6; 05 §5.8; 22 §6.

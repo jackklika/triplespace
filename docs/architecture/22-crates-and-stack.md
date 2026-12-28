@@ -532,20 +532,20 @@ The frontend stack itself (Codex, the server-rendered frame, `scatter-wasm` in t
 
 ## 6. Deployment profiles
 
-*Sources: [0013](../decisions/0013-postgres-storage.md) §11; [0033](../decisions/0033-backend-stack.md) §1; [0082](../decisions/0082-source-form-and-the-shared-view.md) §6.*
+*Sources: [0013](../decisions/0013-postgres-storage.md) §11; [0033](../decisions/0033-backend-stack.md) §1; [0082](../decisions/0082-source-form-and-the-shared-view.md) §6, A3.*
 
 The schema is the same everywhere. Two profiles differ in what is optional and in which of two identical schemas' objects are used:
 
 | | Small instance | Wikidata scale |
 |---|---|---|
 | Postgres | One server | Primary plus replicas; mirror child tables on their own tablespace; dumps taken from a replica under one exported snapshot shared by parallel workers |
-| `term_prefix` index | Present as a partial index over local entities; serves suggest and `wbsearchentities` | Kept as schema and never created or read: an instance holding a full mirror never builds it, and OpenSearch serves suggest and `wbsearchentities` ([0014](../decisions/0014-caches-and-search.md) §7) |
+| `term_prefix` index | Present; serves suggest and `wbsearchentities` | Present, about 13 GB for a full mirror with English and `mul` terms ([0082](../decisions/0082-source-form-and-the-shared-view.md) A3); OpenSearch serves suggest and `wbsearchentities` ([0014](../decisions/0014-caches-and-search.md) §7) |
 | `view.term` | Local entities, overlaid entities, and mirrored entities in the instance's term languages | The same rule; its size is mirrored entities × the instance's term languages × term kinds, which is the budget the instance's `entities.term_languages` sets ([23](23-configuration-and-registry.md) §3.2) |
 | `entity_ref` | Present | Present and, with `view.term`, the largest `view` table; keyed on integer page IDs with a role bitmask; may be omitted, with "Links here" and the backlink count served from the query service |
 | Shared cache | Optional | Required ([0014](../decisions/0014-caches-and-search.md) §2) |
 | Quad store | Optional; `query.backend = embedded`, refused once the store passes a configured triple count | `query.backend = remote` is required; QLever from dumps |
 
-This is [0000](../decisions/0000-init.md) §4's rule that smaller deployments follow as corollaries: they drop services, not tables, and the one index the large profile does without is left in the schema unbuilt. A small instance is the `triplespace-server` binary and Postgres; Valkey, OpenSearch, QLever, a Parsoid service and `triplespace-web` are what a larger instance adds (§4.1).
+This is [0000](../decisions/0000-init.md) §4's rule that smaller deployments follow as corollaries: they drop services, not tables or indexes. A small instance is the `triplespace-server` binary and Postgres; Valkey, OpenSearch, QLever, a Parsoid service and `triplespace-web` are what a larger instance adds (§4.1).
 
 ## 7. The component manifest and the checker
 

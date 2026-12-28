@@ -331,6 +331,10 @@ pub const CANDIDATES: i64 = 2000;
 /// are more. One per cluster, the best first: an exact match, then the most referred to,
 /// then the shortest text.
 ///
+/// The kinds are written out in the statement, not passed to it: `term_prefix` leaves
+/// descriptions out (03 §4.3; 0082 A3), and Postgres uses it only for a query it can see
+/// asks for none.
+///
 /// # Errors
 ///
 /// The database's.
