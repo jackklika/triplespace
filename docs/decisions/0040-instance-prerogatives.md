@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-30
-- **Updated:** 2026-12-19 (A14)
+- **Updated:** 2026-12-28 (A15)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0023](0023-moderation.md), [0025](0025-oauth-server.md), [0026](0026-sitelinks.md), [0046](0046-primary-tenant.md)
 
@@ -208,3 +208,12 @@ Replaced text: 08 §8.2, §8.4.
 - **Summary:** The `signature` of an instance attestation names the instance key's algorithm and is as long as that algorithm says: 64 bytes under an `ed25519` key, 2,484 under the hybrid one. The preimage, tag `0x06`, is unchanged. Chapter text: 08 §8.3; 01 §2.4.
 
 Replaced text: 08 §8.3.
+
+### A15. What a public export shows of an authority
+
+- **Date:** 2026-12-28
+- **Source:** Direct: Claude, while building the checks of client signatures and authorities James asked for, 2026-12-28; unconfirmed
+- **Change:** extends §8
+- **Summary:** Every bundle of a tenant carries the authority extract, and in the `export` scope an authority from a partition whose export policy is not `public` is carried without its content and comment as well as its attestation. §8 withholds the attestation, and the rest only for a confidential act, with a move to another operator in mind; an export is for anyone, and the instance `log` is `internal`. What is left, the header and the parts' leaves, is all the check needs. It shows that the instance acted on the tenant and when, which the tenant's own record says already. A backup of the tenant carries the content and comment. The other choice, to leave such an authority out of an export and report it as not included, would have left every public copy of a tenant with instance acts nobody can check. Chapter text: 01 §8.5; 08 §6.2.
+
+Replaced text: none.

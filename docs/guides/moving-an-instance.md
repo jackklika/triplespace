@@ -150,8 +150,8 @@ Then check the bundle on its own, without a database:
 triplespace verify /backups/instance-20261113
 ```
 
-It checks every partition's tree, checkpoints, key chain and record bodies, and exits non-zero on
-any problem.
+It checks every partition's tree, checkpoints, key chain, record bodies and the signatures in
+them, and exits non-zero on any problem.
 
 ## 6. Copy what the bundle does not carry
 

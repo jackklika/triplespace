@@ -25,10 +25,10 @@ pub mod verify;
 pub use attest::{
     AttestError, Attestation, Authority, BuildError, founding_attestation, instance_attestation,
 };
-pub use bundle::{Bundle, BundleError, BundlePartition, PartitionRegistry};
+pub use bundle::{Bundle, BundleError, BundlePartition, Needs, PartitionRegistry};
 pub use checkpoint::{Checkpoint, CheckpointError, SignedCheckpoint};
 pub use checkpoints::{CheckpointStore, CheckpointStoreError, FileCheckpoints, MemoryCheckpoints};
 pub use keys::{ChainError, KeyChain};
 pub use note::{Note, NoteError, NoteSigner, NoteVerifier};
 pub use proof::ProofError;
-pub use verify::{Level, Problem, Report, Verify, verify};
+pub use verify::{KeyAnswer, KeyAsked, Level, Problem, Report, Verify, verify};

@@ -16,6 +16,11 @@
 //! tenant has registered, revoked or not, is refused, and a signature verifies only for the
 //! actor that registered its key first, so that a write one actor signed cannot be
 //! replayed as another's by registering the same public key.
+//!
+//! What a key's records say at a time is what was true of it then (01 §2.4; 0024 A38): a
+//! signed write holds its key until it commits, and a change to the key waits for it and
+//! is dated after it, so that no record in the log is dated later than the revocation of
+//! the key that signed it, and `verify` can tell one that should not be there.
 
 use scatter_actors::key::ActorKey;
 use scatter_actors::signing::{ED25519, KeyRecord, PublicKey, SigningError, verify_submitted};
@@ -32,6 +37,7 @@ use triplespace_projections::queries::actors::{SigningKey, signing_key_owner, si
 use crate::PgIngest;
 use crate::accounts::{draft, store_error};
 use crate::subsidiaries::{Subsidiary, SubsidiaryError};
+use crate::tenant_requests::now_micros;
 
 /// The most signing keys a subsidiary may hold current at once: enough to rotate one and
 /// to run a few signers with a key each (25 §4.2), and a bound on what a write's
@@ -84,9 +90,34 @@ fn records(keys: &[SigningKey]) -> Vec<KeyRecord> {
         .collect()
 }
 
+/// Holds a tenant's signing key until the caller's unit of work ends: `shared` for a write
+/// it signs, and alone for a change to it, which so waits for every write that read the key
+/// as it was, and keeps two accounts from registering one key at once.
+async fn hold_key<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    key_id: &str,
+    shared: bool,
+) -> Result<(), String> {
+    let lock = if shared {
+        "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))"
+    } else {
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))"
+    };
+    client
+        .execute(
+            lock,
+            &[&format!("ts-signing-key\u{1f}{tenant}\u{1f}{key_id}")],
+        )
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 /// Verifies a write's client signature (01 §2.4): the key must be one `actor` holds on
 /// `tenant`, not revoked and valid at `at`, and the signature must verify over
-/// `preimage`. The caller is inside the write's unit of work.
+/// `preimage`. The caller is inside the write's unit of work, which holds the key until it
+/// ends, and dates the record `at`, a time before this call.
 ///
 /// # Errors
 ///
@@ -109,6 +140,9 @@ pub async fn verify<C: PgClient>(
             "an ed25519 signature is 64 bytes",
         ));
     };
+    hold_key(client, tenant, &signature.key, true)
+        .await
+        .map_err(IngestError::Store)?;
     let keys = signing_keys(client, tenant, actor)
         .await
         .map_err(|e| IngestError::Store(e.to_string()))?;
@@ -219,15 +253,12 @@ pub async fn register(
         ));
     }
     let id = scatter_actors::signing::key_id(&public);
-    // One key, one actor (01 §2.4; 0024 A32). The lock on the key ID keeps two accounts
-    // registering the same key at once from both passing the check below.
-    cx.conn()
-        .execute(
-            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-            &[&format!("ts-signing-key\u{1f}{tenant}\u{1f}{id}")],
-        )
+    // One key, one actor (01 §2.4; 0024 A32). Dated after the lock, so after whatever the
+    // key signed under the validity this may change.
+    hold_key(cx.conn(), tenant, &id, false)
         .await
         .map_err(failed)?;
+    let now = now.max(now_micros());
     if signing_key_owner(cx.conn(), tenant, &id)
         .await
         .map_err(failed)?
@@ -280,6 +311,11 @@ pub async fn revoke(
     key_id: &str,
     now: u64,
 ) -> Result<(), KeyError> {
+    // Dated after the lock, so after whatever the key signed (0024 A38).
+    hold_key(cx.conn(), tenant, key_id, false)
+        .await
+        .map_err(failed)?;
+    let now = now.max(now_micros());
     let held = signing_keys(cx.conn(), tenant, &sub.actor_key)
         .await
         .map_err(failed)?;

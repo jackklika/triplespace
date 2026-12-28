@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-25
-- **Updated:** 2026-12-27 (A75)
+- **Updated:** 2026-12-28 (A77)
 - **Author:** James Hare / Claude Opus
 
 ## Context
@@ -754,3 +754,21 @@ Replaced text: 01 §4.2, §4.3.
 - **Summary:** An instance `config` record, `signer`, names the database the log is signed in, and nothing is signed in any other until an operator runs `triplespace checkpoint --take-over` there. This replaces A74 (6), which left a second copy of the database, run with the same key, to the operator's care. James asked that both this and the handling of a wrong key file be fixed; how is Claude's, in six calls. (1) The database is known by its system identifier, its OID and the server's timeline, which together tell apart every copy Postgres itself makes. A copy of the server's files or disk has all three, and is documented as the case left: telling it apart needs a party outside the database, which witnesses are (0081 §6). (2) It is a record in the log, not a row of `ops`, so that every kind of copy carries it, a move is attributed and signed, and restoring needs no rule of its own. (3) The timeline is included, though a failover changes it too: signing then waits for the operator, and catches up when told. The other choice, to sign on, would have let a recovered backup sign a second history, which nothing undoes. (4) An instance created before the record existed signs nothing until `--take-over` is run on it once, since the upgrade cannot tell an instance from a copy of it. (5) `instance create` and `instance setup` read `TRIPLESPACE_KEY_FILE`, as every other command did, and a key is made only by `instance create` and `key rotate`. Until now any command given a path with no file made a key there and went on with it, so a server with a mistyped path ran with sessions of its own and signed nothing. (6) In `production` a server refuses to start with a key that is not the instance's current one; in `development` it warns. Where the chain itself does not verify, the server starts in both, since it can still serve. Chapter text: 01 §4.2, §4.3; 23 §2.2.
 
 Replaced text: 01 §4.2, §4.3.
+
+### A76. A bundle carries the records its own rest on, and `verify` checks against them
+
+- **Date:** 2026-12-28
+- **Source:** Direct: Claude, while building the checks of client signatures and authorities James asked for, 2026-12-28; unconfirmed
+- **Change:** amends §9.1, §9.3; extends §9.5
+- **Summary:** `verify` checks every client signature against its actor's key, and every authority an instance or founding attestation cites against the record itself; where a bundle does not hold those records, it carries them in an extract, `extract.cbor`. James asked for both checks; how is Claude's, in seven calls. (1) One extract serves both: §9.5 had it for authorities, and the key records an export lacks are the same thing, a record of a partition left out that one of the bundle's rests on. (2) Its entries are those of a `records` export, with the same proofs and the same way of withholding a part, so there is one form to verify. (3) A signature is held to its key's records as of the moment the signed record was appended, not as they are now, so a key revoked or expired since leaves what it signed good. 0024 A38 makes the service's own order agree with that. (4) What a bundle does not include is a warning and is counted: a record appended since the last checkpoint cannot be proved, and refusing to export until the next would make an export depend on the signer. What is included and wrong is a failure. (5) A key that no record names is a failure where the bundle holds the tenant's whole `actors`, and a warning otherwise. (6) The bundle's format stays 2. A release that does not know the file reads the rest correctly and reports what it did before, unlike the lost checkpoints that made 0103 A21 raise it; and `bundle.cbor` states the file's hash, so a release that does know it cannot miss that it is gone. (7) The dump's public bundle carries an extract too, since it is an export bundle. Not covered: a `records` export carries no keys or authorities, and `verify --records` still leaves the signatures in it unchecked. Chapter text: 01 §2.4, §8.1, §8.3, §8.5; 08 §8.7.
+
+Replaced text: 01 §2.4, §8.1, §8.3, §8.5; 08 §8.7.
+
+### A77. Chapter 01 says that an erased upload's bytes are destroyed
+
+- **Date:** 2026-12-28
+- **Source:** Direct: Claude, while building the checks of client signatures and authorities James asked for, 2026-12-28; unconfirmed
+- **Change:** corrects §7
+- **Summary:** 01 §5.5 now says that erasing an upload's content destroys its bytes, as 0039 A25 and A26 built it. A61 had written that nothing frees them, the day before A25 was built, and the sentence was left. The expunge is still not built. Chapter text: 01 §5.5.
+
+Replaced text: 01 §5.5.

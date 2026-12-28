@@ -77,7 +77,7 @@ pub struct Entry {
     pub path: Vec<u64>,
 }
 
-/// The records of one partition.
+/// The records of one partition: of the export's, and of a bundle's extract (01 §8.5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordsPartition {
     /// The partition ID.
@@ -173,6 +173,115 @@ fn record_of(v: &Value, what: &str) -> Result<Record, RecordsError> {
     Record::from_value(v).map_err(|e| RecordsError::Shape(format!("{what}: {e}")))
 }
 
+impl RecordsPartition {
+    /// One of a document's `partitions` as a CBOR value.
+    #[must_use]
+    pub fn to_value(&self) -> Value {
+        let entries = self
+            .entries
+            .iter()
+            .map(|e| {
+                let (record, leaf, withheld) = match &e.shown {
+                    Shown::Leaf(h) => (Value::Null, Value::Bytes(h.to_vec()), Vec::new()),
+                    Shown::Record { record, withheld } => (
+                        record.to_value(),
+                        Value::Null,
+                        withheld.iter().map(|&i| i as u64).collect(),
+                    ),
+                };
+                Value::map(vec![
+                    (Value::text("offset"), Value::Int(i128::from(e.offset))),
+                    (Value::text("record"), record),
+                    (Value::text("leaf"), leaf),
+                    (Value::text("withheld"), u64s(&withheld)),
+                    (Value::text("path"), u64s(&e.path)),
+                ])
+            })
+            .collect();
+        Value::map(vec![
+            (
+                Value::text("partition"),
+                Value::Int(i128::from(self.partition)),
+            ),
+            (Value::text("name"), Value::text(&self.name)),
+            (Value::text("origin"), Value::text(&self.origin)),
+            (
+                Value::text("checkpoint"),
+                self.checkpoint
+                    .as_ref()
+                    .map_or(Value::Null, |c| Value::text(&c.to_text())),
+            ),
+            (
+                Value::text("nodes"),
+                Value::Array(
+                    self.nodes
+                        .iter()
+                        .map(|h| Value::Bytes(h.to_vec()))
+                        .collect(),
+                ),
+            ),
+            (Value::text("records"), Value::Array(entries)),
+            (Value::text("pending"), u64s(&self.pending)),
+        ])
+    }
+
+    /// Reads one of a document's `partitions`.
+    ///
+    /// # Errors
+    ///
+    /// A field missing or of the wrong shape, or a record whose body does not match its
+    /// header's commitment.
+    pub fn from_value(p: &Value) -> Result<Self, RecordsError> {
+        let checkpoint = match field(p, "checkpoint")? {
+            Value::Null => None,
+            Value::Text(t) => Some(
+                SignedCheckpoint::parse(t.as_bytes())
+                    .map_err(|e| RecordsError::Shape(e.to_string()))?,
+            ),
+            _ => return Err(RecordsError::Shape("`checkpoint` is not text".into())),
+        };
+        let nodes = array(p, "nodes")?
+            .iter()
+            .map(|n| hash_of(n, "a node"))
+            .collect::<Result<_, _>>()?;
+        let mut entries = Vec::new();
+        for e in array(p, "records")? {
+            let offset = number(e, "offset")?;
+            let shown = match field(e, "record")? {
+                Value::Null => Shown::Leaf(hash_of(field(e, "leaf")?, "a leaf")?),
+                r => Shown::Record {
+                    record: record_of(r, &format!("the record at {offset}"))?,
+                    withheld: numbers(e, "withheld")?
+                        .into_iter()
+                        .map(|i| usize::try_from(i).unwrap_or(usize::MAX))
+                        .collect(),
+                },
+            };
+            entries.push(Entry {
+                offset,
+                shown,
+                path: numbers(e, "path")?,
+            });
+        }
+        Ok(Self {
+            partition: number(p, "partition")?,
+            name: text(p, "name")?,
+            origin: text(p, "origin")?,
+            checkpoint,
+            nodes,
+            entries,
+            pending: numbers(p, "pending")?,
+        })
+    }
+
+    /// Checks the partition's checkpoint against `chain` and each of its records against
+    /// the checkpoint, as [`verify`] checks each partition of an export.
+    #[must_use]
+    pub fn verify(&self, chain: &KeyChain) -> PartitionReport {
+        verify_partition(chain, self)
+    }
+}
+
 impl RecordsExport {
     /// The document as a CBOR value.
     #[must_use]
@@ -180,49 +289,7 @@ impl RecordsExport {
         let partitions = self
             .partitions
             .iter()
-            .map(|p| {
-                let entries = p
-                    .entries
-                    .iter()
-                    .map(|e| {
-                        let (record, leaf, withheld) = match &e.shown {
-                            Shown::Leaf(h) => (Value::Null, Value::Bytes(h.to_vec()), Vec::new()),
-                            Shown::Record { record, withheld } => (
-                                record.to_value(),
-                                Value::Null,
-                                withheld.iter().map(|&i| i as u64).collect(),
-                            ),
-                        };
-                        Value::map(vec![
-                            (Value::text("offset"), Value::Int(i128::from(e.offset))),
-                            (Value::text("record"), record),
-                            (Value::text("leaf"), leaf),
-                            (Value::text("withheld"), u64s(&withheld)),
-                            (Value::text("path"), u64s(&e.path)),
-                        ])
-                    })
-                    .collect();
-                Value::map(vec![
-                    (
-                        Value::text("partition"),
-                        Value::Int(i128::from(p.partition)),
-                    ),
-                    (Value::text("name"), Value::text(&p.name)),
-                    (Value::text("origin"), Value::text(&p.origin)),
-                    (
-                        Value::text("checkpoint"),
-                        p.checkpoint
-                            .as_ref()
-                            .map_or(Value::Null, |c| Value::text(&c.to_text())),
-                    ),
-                    (
-                        Value::text("nodes"),
-                        Value::Array(p.nodes.iter().map(|h| Value::Bytes(h.to_vec())).collect()),
-                    ),
-                    (Value::text("records"), Value::Array(entries)),
-                    (Value::text("pending"), u64s(&p.pending)),
-                ])
-            })
+            .map(RecordsPartition::to_value)
             .collect();
         Value::map(vec![
             (Value::text("format"), Value::text(FORMAT)),
@@ -276,49 +343,10 @@ impl RecordsExport {
                     .ok_or_else(|| RecordsError::Shape("`missing` holds a non-text".into()))
             })
             .collect::<Result<_, _>>()?;
-        let mut partitions = Vec::new();
-        for p in array(&v, "partitions")? {
-            let checkpoint = match field(p, "checkpoint")? {
-                Value::Null => None,
-                Value::Text(t) => Some(
-                    SignedCheckpoint::parse(t.as_bytes())
-                        .map_err(|e| RecordsError::Shape(e.to_string()))?,
-                ),
-                _ => return Err(RecordsError::Shape("`checkpoint` is not text".into())),
-            };
-            let nodes = array(p, "nodes")?
-                .iter()
-                .map(|n| hash_of(n, "a node"))
-                .collect::<Result<_, _>>()?;
-            let mut entries = Vec::new();
-            for e in array(p, "records")? {
-                let offset = number(e, "offset")?;
-                let shown = match field(e, "record")? {
-                    Value::Null => Shown::Leaf(hash_of(field(e, "leaf")?, "a leaf")?),
-                    r => Shown::Record {
-                        record: record_of(r, &format!("the record at {offset}"))?,
-                        withheld: numbers(e, "withheld")?
-                            .into_iter()
-                            .map(|i| usize::try_from(i).unwrap_or(usize::MAX))
-                            .collect(),
-                    },
-                };
-                entries.push(Entry {
-                    offset,
-                    shown,
-                    path: numbers(e, "path")?,
-                });
-            }
-            partitions.push(RecordsPartition {
-                partition: number(p, "partition")?,
-                name: text(p, "name")?,
-                origin: text(p, "origin")?,
-                checkpoint,
-                nodes,
-                entries,
-                pending: numbers(p, "pending")?,
-            });
-        }
+        let partitions = array(&v, "partitions")?
+            .iter()
+            .map(RecordsPartition::from_value)
+            .collect::<Result<_, _>>()?;
         Ok(Self {
             created: number(&v, "created")?,
             keys,

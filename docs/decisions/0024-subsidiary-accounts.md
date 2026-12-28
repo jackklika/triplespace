@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-27
-- **Updated:** 2026-12-18 (A37)
+- **Updated:** 2026-12-28 (A38)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0006](0006-log-integrity-and-erasure.md), [0018](0018-tenants.md), [0023](0023-moderation.md), [MediaWiki API contract](../api/mediawiki-compat.md)
 
@@ -403,5 +403,14 @@ Replaced text: none.
 - **Source:** Direct: Claude, while building the issuer command (0122 A21), 2026-12-18; unconfirmed
 - **Change:** extends §4
 - **Summary:** Two grants are added, with MediaWiki's names: `uploadfile`, covering `upload` and `reupload-own`, and `uploadeditmovefile`, covering those and `reupload`, `reupload-shared`, `upload_by_url` and `movefile`. No grant covered `upload` before, so no API key and no OAuth token could store a file, and a credential registry's issuer, which is a subsidiary, could not upload a credential. MediaWiki's `uploadeditmovefile` also covers `suppressredirect`, which stays with `createeditmovepage` here. The chapter text is 07 §5.3.
+
+Replaced text: none.
+
+### A38. A change to a signing key waits for the writes it signs
+
+- **Date:** 2026-12-28
+- **Source:** Direct: Claude, while building the checks of client signatures and authorities James asked for, 2026-12-28; unconfirmed
+- **Change:** extends §4
+- **Summary:** A signed write holds a shared lock on its key until it commits, and a registration or revocation of the key takes the lock alone and is dated once it has it. Before, a write could read the key as current while a revocation dated a moment earlier than the write was still to commit, and the log would then hold a record dated after its key was revoked. The service had accepted it rightly, but `verify` (0006 A76) could not tell it from a forgery. The lock is the one A32 already took on a registration. Signed writes under one key do not wait for each other. What the lock cannot cover is two servers of one instance whose clocks disagree: a revocation dated by the slower one can still precede a write it waited for. Chapter text: 07 §5.4.
 
 Replaced text: none.

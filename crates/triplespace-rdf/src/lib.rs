@@ -657,9 +657,7 @@ async fn write_bundle(
     req: &Request<'_>,
     dest: &Path,
 ) -> Result<Option<BundleEntry>, DumpError> {
-    use scatter_integrity::bundle::{BundlePartition, export_scoped};
-    use scatter_log_postgres::checkpoints::PgCheckpoints;
-    use scatter_log_postgres::log::PgLog;
+    use scatter_integrity::bundle::BundlePartition;
     let rows = bundle::partition_rows(tx, Some(req.tenant))
         .await
         .map_err(DumpError::Database)?;
@@ -675,17 +673,12 @@ async fn write_bundle(
     if reader.viewer.hidden.graphs.contains(&row.name) {
         return Ok(None);
     }
-    let store = PgLog::new(tx);
-    let checkpoints = PgCheckpoints::new(tx);
     let origin = bundle::origin_of(tx, &row, "")
         .await
         .map_err(DumpError::Database)?;
     let ids = [scatter_log_postgres::ids::partition_to_db(row.partition)];
     let withhold = reader
         .decide(tx, req.tenant, &ids, bundle::Offsets::All)
-        .await
-        .map_err(DumpError::Database)?;
-    let keys = bundle::key_records(tx, Some(req.tenant))
         .await
         .map_err(DumpError::Database)?;
     let partition = BundlePartition {
@@ -696,18 +689,21 @@ async fn write_bundle(
         head: None,
         signed: None,
     };
-    export_scoped(
-        &store,
-        &checkpoints,
-        std::slice::from_ref(&partition),
-        &keys,
-        now_micros(),
-        dest,
-        "export",
-        &withhold,
+    bundle::write(
+        tx,
+        &bundle::Plan {
+            tenant: Some(req.tenant),
+            partitions: std::slice::from_ref(&partition),
+            scope: "export",
+            withhold: &withhold,
+            reader: Some(&reader),
+            farm_host: "",
+            created: now_micros(),
+            dest,
+        },
     )
     .await
-    .map_err(|e| DumpError::Io(dest.to_path_buf(), io::Error::other(e.to_string())))?;
+    .map_err(|e| DumpError::Io(dest.to_path_buf(), io::Error::other(e)))?;
     let opened = scatter_integrity::bundle::Bundle::open(dest)
         .map_err(|e| DumpError::Io(dest.to_path_buf(), io::Error::other(e.to_string())))?;
     let report = opened

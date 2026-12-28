@@ -1545,4 +1545,303 @@ async fn a_subsidiary_signs_its_writes() {
     assert_eq!(status.status, StatusCode::OK, "{}", status.text);
     let bits = triplespace_credentials::status::StatusList::of_credential(&status.body).unwrap();
     assert_eq!(bits.get(place.index), Some(true), "{}", status.text);
+
+    let key_file = dir.join("triplespace.key");
+    bundles_prove_what_they_rest_on(&database, &key_file, &bot_actor, &signer, &next).await;
+
+    // 07 §5.4; 0024 A38: a change to a key waits for a write that read it, and is dated
+    // after it, so that nothing the log holds is dated past its key's revocation.
+    let writer = triplespace_cli::common::connect(&database).await.unwrap();
+    let actors = scatter_log_postgres::ids::partition_from_db(
+        writer
+            .query_one(
+                "SELECT partition FROM log.partition WHERE tenant = $1 AND name = 'actors'",
+                &[&TENANT],
+            )
+            .await
+            .unwrap()
+            .get(0),
+    );
+    let lock = format!("ts-signing-key\u{1f}{TENANT}\u{1f}{}", next.key_id());
+    let patience = std::time::Duration::from_millis(500);
+    // A signed write waits for a change to its key under way.
+    writer.batch_execute("BEGIN").await.unwrap();
+    writer
+        .execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            &[&lock],
+        )
+        .await
+        .unwrap();
+    let data = json!({"descriptions": {"it": {"language": "it", "value": "firmato"}}});
+    let content = json!({"op": "add", "id": item, "descriptions": {"it": "firmato"}});
+    let by_next = [next.sign(&content, None).unwrap()];
+    let token = one.csrf().await;
+    let headers = incoming(&one);
+    let mut writing =
+        Box::pin(sdk.edit_entity_signed(&headers, &item, &data, None, &by_next, &token));
+    let waited = tokio::time::timeout(patience, writing.as_mut()).await;
+    assert!(waited.is_err(), "the write did not wait: {waited:?}");
+    writer.batch_execute("COMMIT").await.unwrap();
+    writing.await.unwrap().expect("written");
+    // And a change waits for a write under way.
+    writer.batch_execute("BEGIN").await.unwrap();
+    writer
+        .execute(
+            "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))",
+            &[&lock],
+        )
+        .await
+        .unwrap();
+    let token = alice.csrf().await;
+    let headers = incoming(&alice);
+    let mut revoking =
+        Box::pin(sdk.revoke_signing_key(&headers, "IssuerOne", next.key_id(), &token));
+    let waited = tokio::time::timeout(patience, revoking.as_mut()).await;
+    assert!(waited.is_err(), "the revocation did not wait: {waited:?}");
+    let written = clock();
+    writer.batch_execute("COMMIT").await.unwrap();
+    revoking.await.unwrap().expect("revoked");
+    let records = scatter_log_postgres::log::read_by_key(&writer, actors, &bot_actor)
+        .await
+        .unwrap();
+    let revocation = records.last().unwrap().1.header();
+    assert_eq!(revocation.payload_type, "scatter:v0/key");
+    assert!(
+        revocation.appended_at >= written,
+        "{} < {written}",
+        revocation.appended_at
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Exports a bundle of the tenant's, or a backup of the whole instance for no tenant, and
+/// verifies it: the reports by origin, and the bundle.
+async fn bundled(
+    database: &str,
+    scope: triplespace_cli::log_bundle::Scope,
+    tenant: Option<&str>,
+    out: &std::path::Path,
+) -> (
+    std::collections::BTreeMap<String, scatter_integrity::Report>,
+    scatter_integrity::Bundle,
+) {
+    use triplespace_cli::log_bundle;
+    let _ = std::fs::remove_dir_all(out);
+    log_bundle::export(&log_bundle::Export {
+        database: database.into(),
+        scope,
+        tenant: tenant.map(str::to_string),
+        out: out.to_path_buf(),
+        without_private: true,
+        blobs: None,
+        blob_dir: None,
+    })
+    .await
+    .unwrap();
+    let reports = log_bundle::verify(&log_bundle::Verify {
+        bundle: out.to_path_buf(),
+        level: log_bundle::VerifyLevel::Bodies,
+        records: false,
+        keys: None,
+        blobs: triplespace_cli::blobs::Depth::Presence,
+        blob_dir: None,
+    })
+    .await
+    .unwrap();
+    let bundle = scatter_integrity::Bundle::open(out).unwrap();
+    for r in bundle.verify_extract() {
+        assert!(r.is_clean(), "{}: {:?}", r.origin, r.problems);
+    }
+    (
+        reports.into_iter().map(|(p, r)| (p.origin, r)).collect(),
+        bundle,
+    )
+}
+
+/// 01 §2.4, §8.3, §8.5; 0006 §9.5; 0040 §8: `verify` checks each client signature against
+/// the key its actor held when the record was appended, and each instance act against the
+/// authority it cites, in a tenant's own bundles as in the whole instance's, whose partitions
+/// hold both.
+#[allow(clippy::too_many_lines)]
+async fn bundles_prove_what_they_rest_on(
+    database: &str,
+    key_file: &std::path::Path,
+    actor: &str,
+    revoked: &triplespace_client::Signer,
+    current: &triplespace_client::Signer,
+) {
+    use scatter_integrity::Problem;
+    use scatter_integrity::records::Shown;
+    use scatter_log::body::{ATTESTATION, COMMENT, CONTENT};
+    use triplespace_cli::log_bundle::{Checkpoint, Scope, checkpoint};
+    use triplespace_cli::settings::{Set, Settings, Where};
+
+    // An operator's act on the tenant: a setting of its, citing the instance `log`.
+    triplespace_cli::settings::run(Settings::Set(Set {
+        at: Where {
+            database: database.into(),
+            tenant: Some(TENANT.into()),
+            instance: false,
+            key_file: key_file.to_path_buf(),
+        },
+        key: "blocks.max_per_page".into(),
+        value: "60".into(),
+        default: false,
+        lock: false,
+        tenancy: false,
+        summary: Some("asked for by the wiki".into()),
+    }))
+    .await
+    .unwrap();
+
+    let out = key_file.with_file_name("bundle");
+    let sum = |reports: &std::collections::BTreeMap<String, scatter_integrity::Report>,
+               of: fn(&scatter_integrity::Report) -> u64| {
+        reports.values().map(of).sum::<u64>()
+    };
+    let clean = |reports: &std::collections::BTreeMap<String, scatter_integrity::Report>| {
+        for (origin, r) in reports {
+            assert!(r.is_clean(), "{origin}: {:?}", r.problems);
+        }
+    };
+
+    // Before any checkpoint nothing can be proved, which is said and is no problem.
+    let (reports, bundle) = bundled(database, Scope::Export, Some(TENANT), &out).await;
+    clean(&reports);
+    assert!(
+        bundle
+            .extract()
+            .iter()
+            .all(|p| p.entries.is_empty() && !p.pending.is_empty())
+    );
+    assert!(sum(&reports, |r| r.not_included) > 0);
+    assert!(sum(&reports, |r| r.unchecked) > 0);
+
+    checkpoint(&Checkpoint {
+        database: database.into(),
+        key_file: key_file.to_path_buf(),
+        tenant: None,
+        take_over: false,
+    })
+    .await
+    .unwrap();
+
+    // A public export: everything checked, against what the extract carries.
+    let (reports, bundle) = bundled(database, Scope::Export, Some(TENANT), &out).await;
+    clean(&reports);
+    let signed = sum(&reports, |r| r.signatures);
+    let cited = sum(&reports, |r| r.authorities);
+    assert!(
+        signed > cited && cited > 1,
+        "{signed} signed, {cited} citing"
+    );
+    assert_eq!(sum(&reports, |r| r.not_included), 0);
+    assert_eq!(sum(&reports, |r| r.unchecked), 0);
+    let extract = |name: &str| {
+        let found: Vec<_> = bundle.extract().iter().filter(|p| p.name == name).collect();
+        assert_eq!(found.len(), 1, "{name}");
+        found[0]
+    };
+    // The act's authority is there and says nothing: the instance `log` is not public.
+    for e in &extract("log").entries {
+        let Shown::Record { withheld, .. } = &e.shown else {
+            panic!("a leaf at {}", e.offset);
+        };
+        assert_eq!(withheld, &[CONTENT, COMMENT, ATTESTATION]);
+    }
+    // The key records are the signing keys', the revoked one's revocation included, and
+    // say no more than the key.
+    let mut ids = std::collections::BTreeSet::new();
+    for e in &extract("actors").entries {
+        let Shown::Record { record, withheld } = &e.shown else {
+            panic!("a leaf at {}", e.offset);
+        };
+        assert_eq!(withheld, &[COMMENT, ATTESTATION]);
+        let content = record.body().content().value().unwrap().unwrap();
+        ids.insert(
+            content
+                .get("key_id")
+                .and_then(|k| k.as_text())
+                .unwrap()
+                .to_owned(),
+        );
+        assert_eq!(record.header().key.as_deref(), Some(actor));
+    }
+    assert_eq!(
+        ids,
+        [revoked.key_id().to_owned(), current.key_id().to_owned()].into()
+    );
+    assert!(extract("actors").entries.len() >= 3);
+
+    // A backup of the tenant holds its `actors`; the authority is shown but for who acted.
+    let (reports, bundle) = bundled(database, Scope::Backup, Some(TENANT), &out).await;
+    clean(&reports);
+    assert_eq!(sum(&reports, |r| r.not_included), 0);
+    assert_eq!(sum(&reports, |r| r.unchecked), 0);
+    assert!(bundle.extract().iter().all(|p| p.name != "actors"));
+    let acts = bundle.extract().iter().find(|p| p.name == "log").unwrap();
+    for e in &acts.entries {
+        let Shown::Record { record, withheld } = &e.shown else {
+            panic!("a leaf at {}", e.offset);
+        };
+        assert_eq!(withheld, &[ATTESTATION]);
+        assert!(record.body().content().value().unwrap().is_some());
+    }
+
+    // The whole instance's holds both already.
+    let (reports, bundle) = bundled(database, Scope::Backup, None, &out).await;
+    clean(&reports);
+    assert!(bundle.extract().is_empty() && bundle.manifest().extract.is_none());
+    assert_eq!(sum(&reports, |r| r.not_included), 0);
+    assert_eq!(sum(&reports, |r| r.unchecked), 0);
+
+    // A record signed with the revoked key and written past the service, here the one it
+    // signed while it could, appended again: the signature is good, the key is not.
+    let db = triplespace_cli::common::connect(database).await.unwrap();
+    let row = db
+        .query_one(
+            "SELECT r.partition, r.body FROM log.record r
+             JOIN log.partition p USING (partition)
+             WHERE p.tenant = $1 AND p.name = 'local'
+               AND position($2::bytea in r.body) > 0
+             ORDER BY r.\"offset\" LIMIT 1",
+            &[&TENANT, &revoked.key_id().as_bytes()],
+        )
+        .await
+        .unwrap();
+    let partition = scatter_log_postgres::ids::partition_from_db(row.get(0));
+    let replayed = scatter_log::Draft {
+        appended_at: triplespace_cli::common::now(),
+        payload_type: "scatter:v0/changeset".into(),
+        key: Some("Q1".into()),
+        revid: None,
+        logid: None,
+        page_id: None,
+        body: scatter_log::body::Body::decode(row.get::<_, &[u8]>(1)).unwrap(),
+    };
+    db.batch_execute("BEGIN").await.unwrap();
+    let at = scatter_log_postgres::log::append(
+        &db,
+        partition,
+        replayed,
+        &*triplespace_projections::attestors::Rules::shared(),
+    )
+    .await
+    .unwrap()
+    .offset;
+    db.batch_execute("COMMIT").await.unwrap();
+    for (scope, tenant) in [
+        (Scope::Export, Some(TENANT)),
+        (Scope::Backup, Some(TENANT)),
+        (Scope::Backup, None),
+    ] {
+        let (reports, _) = bundled(database, scope, tenant, &out).await;
+        let found: Vec<_> = reports.values().flat_map(|r| &r.problems).collect();
+        assert!(
+            matches!(found[..], [Problem::SigningKey { offset, key, .. }]
+                if *offset == at && key == revoked.key_id()),
+            "{found:?}"
+        );
+    }
 }

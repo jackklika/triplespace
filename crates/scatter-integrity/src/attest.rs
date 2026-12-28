@@ -26,9 +26,16 @@ pub enum Attestation {
     /// A part the signature covers was erased.
     Unverifiable,
     /// A client signature (0015 §1).
-    Client(SignatureField),
+    Client {
+        /// The actor whose key it is by.
+        actor: String,
+        /// The signature.
+        signature: SignatureField,
+    },
     /// An instance attestation (0040 §3), with the canonical bytes of its `authority`.
     Instance {
+        /// The operator, `instance:{farm code}`.
+        actor: String,
         /// The signature.
         signature: SignatureField,
         /// The canonical CBOR of the `authority` map.
@@ -69,6 +76,59 @@ impl Authority {
             (Value::text("leaf"), Value::Bytes(self.leaf.to_vec())),
         ])
     }
+
+    /// Reads the `authority` map.
+    ///
+    /// # Errors
+    ///
+    /// [`AttestError::Authority`] for anything but a partition, an offset and a leaf hash.
+    pub fn from_value(v: &Value) -> Result<Self, AttestError> {
+        let number = |name| v.get(name).and_then(Value::as_u64);
+        match (
+            number("partition"),
+            number("offset"),
+            v.get("leaf").and_then(Value::as_bytes).map(Hash::try_from),
+        ) {
+            (Some(partition), Some(offset), Some(Ok(leaf))) => Ok(Self {
+                partition,
+                offset,
+                leaf,
+            }),
+            _ => Err(AttestError::Authority),
+        }
+    }
+
+    /// The record `record`'s attestation cites as its authority, where it cites one and the
+    /// part is present: read from the attestation alone, so it is found whether or not the
+    /// parts its signature covers are still there.
+    ///
+    /// # Errors
+    ///
+    /// [`AttestError::Authority`] where the field does not name a record;
+    /// [`AttestError::Shape`] where the part is not canonical CBOR.
+    pub fn cited(record: &Record) -> Result<Option<Self>, AttestError> {
+        // Most records cite nothing, and need not be decoded to say so.
+        let Some(bytes) = record
+            .body()
+            .attestation()
+            .bytes()
+            .filter(|b| mentions(b, "authority"))
+        else {
+            return Ok(None);
+        };
+        cbor::decode(bytes)
+            .map_err(|_| AttestError::Shape("not canonical CBOR"))?
+            .get("authority")
+            .map(Self::from_value)
+            .transpose()
+    }
+}
+
+/// Whether an attestation's bytes hold the text `field`, as one with that field does.
+pub(crate) fn mentions(attestation: &[u8], field: &str) -> bool {
+    attestation
+        .windows(field.len())
+        .any(|w| w == field.as_bytes())
 }
 
 /// Why an attestation could not be built.
@@ -159,6 +219,9 @@ pub enum AttestError {
     /// The attestation part is not canonical CBOR, or not a map.
     #[error("attestation: {0}")]
     Shape(&'static str),
+    /// An `authority` field that does not name a record by partition, offset and leaf.
+    #[error("attestation: the authority does not name a partition, an offset and a leaf")]
+    Authority,
     /// A `signature` field without `key`, `alg` and 64-byte `sig`.
     #[error("attestation: malformed signature field")]
     Field,
@@ -217,16 +280,25 @@ impl Attestation {
             .get("authority")
             .map(|a| cbor::encode(a).map_err(|_| AttestError::Shape("authority does not encode")))
             .transpose()?;
-        Ok(match (v.get("actor"), authority) {
+        let actor = v
+            .get("actor")
+            .map(|a| a.as_text().ok_or(AttestError::Shape("actor is not text")))
+            .transpose()?
+            .map(str::to_string);
+        Ok(match (actor, authority) {
             (None, authority) => Self::Founding {
                 signature: field,
                 authority,
             },
-            (Some(_), Some(authority)) => Self::Instance {
+            (Some(actor), Some(authority)) => Self::Instance {
+                actor,
                 signature: field,
                 authority,
             },
-            (Some(_), None) => Self::Client(field),
+            (Some(actor), None) => Self::Client {
+                actor,
+                signature: field,
+            },
         })
     }
 
@@ -234,7 +306,7 @@ impl Attestation {
     #[must_use]
     pub fn signature(&self) -> Option<&SignatureField> {
         match self {
-            Self::Client(s)
+            Self::Client { signature: s, .. }
             | Self::Instance { signature: s, .. }
             | Self::Founding { signature: s, .. } => Some(s),
             Self::Unsigned | Self::Unverifiable => None,
@@ -248,7 +320,7 @@ impl Attestation {
         let content = body.content().bytes()?;
         let comment = body.comment().bytes()?;
         match self {
-            Self::Client(_)
+            Self::Client { .. }
             | Self::Founding {
                 authority: None, ..
             } => Some(hash::signature_preimage(content, comment)),
@@ -441,7 +513,7 @@ mod tests {
             (Value::text("signature"), sig),
         ]));
         let a = Attestation::of(&r).unwrap();
-        assert!(matches!(a, Attestation::Client(_)));
+        assert!(matches!(a, Attestation::Client { .. }));
         let lookup = |k: &str| (k == id).then_some(pk);
         assert_eq!(a.verify(&r, lookup), Ok(true));
         assert!(matches!(
