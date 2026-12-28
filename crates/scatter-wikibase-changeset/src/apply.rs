@@ -14,7 +14,7 @@ use scatter_wikibase_model::StatementId;
 use scatter_wikibase_model::entity::{Entity, EntityType, Sitelink};
 use scatter_wikibase_model::hash::Hasher;
 use scatter_wikibase_model::id::{EntityId, Subject};
-use scatter_wikibase_model::json::Form;
+use scatter_wikibase_model::json::{Form, JsonError};
 use scatter_wikibase_model::statement::{Rank, Statement};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -294,11 +294,7 @@ impl LocalState {
     pub fn from_storage_json(v: &Value) -> Result<Self, String> {
         let entity = match v.get("entity") {
             None | Some(Value::Null) => None,
-            Some(e) => Some(
-                Entity::from_value(e.clone())
-                    .map_err(|e| format!("stored entity: {e}"))?
-                    .entity,
-            ),
+            Some(e) => Some(partial_entity(e.clone()).map_err(|e| format!("stored entity: {e}"))?),
         };
         let field = |name: &str| v.get(name).cloned().unwrap_or(Value::Null);
         Ok(Self {
@@ -330,6 +326,21 @@ impl LocalState {
     pub fn subject_is_page(op: &Operation) -> bool {
         matches!(op.subject(), Some(Subject::Page(_)))
     }
+}
+
+/// Parses what the local graph holds of an entity. Its part of another wiki's property has no
+/// data type: the graph that defines the property gives it (0002 §7). The model's parser reads
+/// whole entities, which have one, so such a part is read under a stand-in type.
+fn partial_entity(mut v: Value) -> Result<Entity, JsonError> {
+    let untyped = v["type"] == "property" && v.get("datatype").is_none();
+    if untyped {
+        v["datatype"] = json!("string");
+    }
+    let mut entity = Entity::from_value(v)?.entity;
+    if untyped {
+        entity.datatype = None;
+    }
+    Ok(entity)
 }
 
 /// Adds a statement unless an identical one exists (0002 §8.5: identical means the main
@@ -473,6 +484,36 @@ mod tests {
         let mut over = LocalState::new();
         over.apply(&op(json!({"op": "add", "id": "Q5", "entity": {"type": "item", "id": "Q5", "claims": {}}, "overwrite": true})), None);
         assert!(over.entity.unwrap().labels.is_empty());
+    }
+
+    /// What a tenant adds to another wiki's property is stored without a data type, which that
+    /// wiki's graph gives, and is read back as it was written (0083 §4).
+    #[test]
+    fn a_partial_property_is_read_back_from_its_stored_form() {
+        let mut s = LocalState::new();
+        s.apply(
+            &op(json!({"op": "add", "id": "WDP31",
+                       "claims": {"P7": [statement("P7", "x", None)]}})),
+            Some(3),
+        );
+        let e = s.entity.as_ref().unwrap();
+        assert_eq!(
+            (&e.entity_type, &e.datatype),
+            (&EntityType::Property, &None)
+        );
+        let stored = s.to_storage_json();
+        assert!(stored["entity"].get("datatype").is_none(), "{stored}");
+        assert_eq!(LocalState::from_storage_json(&stored).unwrap(), s);
+        // A whole property keeps its own.
+        let whole = LocalState {
+            entity: Some(Entity {
+                datatype: Some(scatter_wikibase_model::DataType::Url),
+                ..e.clone()
+            }),
+            ..LocalState::new()
+        };
+        let back = LocalState::from_storage_json(&whole.to_storage_json()).unwrap();
+        assert_eq!(back, whole);
     }
 
     /// A `convert` records the local ID an entity became: "If upstream has conflated two

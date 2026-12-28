@@ -239,6 +239,9 @@ def wiki(dump, api, seed):
         finding(f"WDQ42's stand-in is called {adams['labels']}")
     if [value(c)["id"] for c in adams["claims"].get(seed["related"], [])] != [seed["item"]]:
         finding("the tenant's statement about WDQ42 is not on its stand-in")
+    instance_of = entity(stands["WDP31"])
+    if [value(c)["id"] for c in instance_of["claims"].get(seed["related"], [])] != [seed["item"]]:
+        finding("the tenant's statement about WDP31 is not on its stand-in")
     if "http://www.wikidata.org/entity/Q42" not in json.dumps(adams["claims"]):
         finding("WDQ42's stand-in does not say what it stands for")
     kinds = Counter(p.get("datatype") for p in get(action="wbgetentities", ids="|".join(

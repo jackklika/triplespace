@@ -2610,6 +2610,8 @@ async fn a_bot_logs_in_reads_and_edits() {
 
     // A mirror's statement is corrected or replaced, never rewritten (0084 §2, §3).
     let replaced = mirrored_statement(&mut c, &csrf).await;
+    // A mirror's property takes the tenant's statements, as its items do (0002 §7).
+    statement_on_a_mirrored_property(&mut c, &csrf).await;
 
     // 8. Logout ends the session.
     let out = c
@@ -2665,6 +2667,49 @@ async fn a_bot_logs_in_reads_and_edits() {
     let links = &r["entities"]["domain:wikipedia.org"]["claims"]["XDP8"];
     assert_eq!(links.as_array().map(Vec::len), Some(1), "{links}");
     assert_eq!(links[0]["id"], replaced.as_str(), "{links}");
+    let r = c.get("action=wbgetentities&ids=XDP1&format=json").await;
+    assert_eq!(r["entities"]["XDP1"]["datatype"], "string", "{r}");
+    assert_eq!(
+        r["entities"]["XDP1"]["claims"]["P12"][0]["mainsnak"]["datavalue"]["value"], "ours",
+        "{r}"
+    );
+}
+
+/// 0002 §7: a statement of the tenant's about another wiki's property. The local graph holds
+/// it without the property's data type, which the mirror gives (0083 §4), and what is
+/// written after it reaches the views too.
+async fn statement_on_a_mirrored_property(c: &mut Client, csrf: &str) {
+    const GET: &str = "action=wbgetentities&ids=XDP1&format=json";
+    const EDIT: &str = "action=wbeditentity&format=json";
+    let before = c.get(GET).await["entities"]["XDP1"].clone();
+    assert_eq!(before["datatype"], "string", "{before}");
+    let data = json!({"claims": [{"type": "statement", "rank": "normal", "mainsnak": {
+        "snaktype": "value", "property": "P12",
+        "datavalue": {"type": "string", "value": "ours"}}}]});
+    let edit = |target: &str, data: &Value| {
+        format!(
+            "{target}&data={}&token={}",
+            enc(&data.to_string()),
+            enc(csrf)
+        )
+    };
+    let saved = c.post(EDIT, &edit("id=XDP1", &data)).await;
+    assert_eq!(saved["success"], 1, "{saved}");
+    let now = c.get(GET).await["entities"]["XDP1"].clone();
+    assert_eq!(now["datatype"], "string", "{now}");
+    assert_eq!(now["labels"], before["labels"], "{now}");
+    assert_eq!(
+        now["claims"]["P12"][0]["mainsnak"]["datavalue"]["value"], "ours",
+        "{now}"
+    );
+    // The partition's next record is composed.
+    let label = json!({"labels": {"en-gb": {"language": "en-gb", "value": "after the property"}}});
+    let saved = c.post(EDIT, &edit("id=Q7", &label)).await;
+    assert_eq!(saved["success"], 1, "{saved}");
+    let found = c
+        .get("action=wbsearchentities&search=after%20the%20property&language=en-gb&format=json")
+        .await;
+    assert_eq!(found["search"][0]["id"], "Q7", "{found}");
 }
 
 /// 0084 §2, §3 (18 §2.5): what a write does to a statement a mirror owns. Its rank is
