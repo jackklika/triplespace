@@ -740,6 +740,29 @@ pub async fn signing_key<C: PgClient>(
         }))
 }
 
+/// The actors that have registered any of the signing keys `key_ids` on a tenant, revoked
+/// or not: whose key records say who may sign with them (01 §2.4, §8.5).
+///
+/// # Errors
+///
+/// The database's.
+pub async fn signing_key_holders<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    key_ids: &[String],
+) -> Result<Vec<String>, Error> {
+    Ok(client
+        .query(
+            "SELECT DISTINCT actor_key FROM view.signing_key
+             WHERE tenant = $1 AND key_id = ANY($2) ORDER BY actor_key",
+            &[&tenant, &key_ids],
+        )
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect())
+}
+
 /// Every signing key an actor has registered on a tenant, revoked ones included, in the
 /// order they were registered. Not on a principal's behalf: the write path reads it to
 /// verify a signature, and the operator's routes list their own subsidiary's keys; the

@@ -6,9 +6,10 @@
 //! {dir}/
 //!   bundle.cbor          {"format": 2, "created": µs, "partitions": [{"partition", "name", "origin",
 //!                         "registry"?, "size", "root", "checkpoints", "manifests"}],
-//!                         "scope": "backup" | "export" | "transfer"}
+//!                         "scope": "backup" | "export" | "transfer", "sealed"?, "extract"?: SHA-256}
 //!   keys.seg             the `key:` records of the signing config partition, a CBOR sequence
 //!   withheld.cbor        what the bundle left out on purpose, by partition: [[offset, [part, …] | null], …]
+//!   extract.cbor         {"partitions": […]}: records of other partitions that these rest on, proved
 //!   {partition as 16 hex digits}/
 //!     partition.cbor, 00000000.seg, …      the `segments` layout (payloads.md §10)
 //!     checkpoints.seg, manifests.seg       every checkpoint and segment manifest
@@ -27,25 +28,32 @@
 //! written as its leaf alone, as a compacted one is. Each is listed in `withheld.cbor`, so
 //! that `verify` accounts for it, and what the list does not name still fails (0006 A30).
 //!
-//! The authority extract (01 §8.5; 0006 §9.5) is not built yet. A bundle of a tenant's
-//! partitions does not carry the instance records its instance attestations cite as their
-//! authority, nor their inclusion proofs, so `verify` checks such an attestation's
-//! signature but cannot check the record it names.
+//! **The extract** (01 §8.5; 0006 §9.5) is what the bundle's records rest on that its
+//! partitions do not hold: the instance records its instance attestations cite as their
+//! authority, and the key records its client signatures are checked against. Each stands
+//! as a `records` export has it ([`RecordsPartition`]), with an inclusion proof against a
+//! signed checkpoint of its partition. [`export_scoped`] says what is needed ([`Needs`]),
+//! and the caller, which knows where those records are and what of them may leave, writes
+//! them with [`add_extract`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use scatter_log::body::{ATTESTATION, COMMENT, CONTENT};
 use scatter_log::cbor::{self, Value};
 use scatter_log::hash::{Hash, hex};
 use scatter_log::header::CONFIG_PARTITION;
 use scatter_log::record::Record;
 use scatter_log::segments::SegmentStore;
 use scatter_log::store::{LogStore, Slot, StoreError};
+use sha2::{Digest as _, Sha256};
 
+use crate::attest::{Attestation, Authority, mentions};
 use crate::checkpoints::{CheckpointStore, CheckpointStoreError, FileCheckpoints};
 use crate::keys::{ChainError, KeyChain};
-use crate::verify::{KeyLookup, Level, PartNames, Report, Verify, verify};
+use crate::records::{PartitionReport, RecordsPartition, Shown};
+use crate::verify::{Extract, KeyLookup, Level, PartNames, Report, Verify, verify};
 
 /// The bundle format version that is written. Every version up to it is read.
 pub const BUNDLE_FORMAT: u64 = 2;
@@ -53,6 +61,7 @@ pub const BUNDLE_FORMAT: u64 = 2;
 const MANIFEST_FILE: &str = "bundle.cbor";
 const KEYS_FILE: &str = "keys.seg";
 const WITHHELD_FILE: &str = "withheld.cbor";
+const EXTRACT_FILE: &str = "extract.cbor";
 
 /// One exported partition.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,6 +157,51 @@ pub struct BundleManifest {
     /// `Some(false)` for one written without them on request; `None` for an export, and for
     /// a backup written before backups carried them.
     pub sealed: Option<bool>,
+    /// The SHA-256 of `extract.cbor`, which [`Bundle::open`] holds the file to: with the
+    /// file lost, a bundle is otherwise one whose records rest on nothing outside it.
+    /// `None` where there is no extract.
+    pub extract: Option<Hash>,
+}
+
+/// What the records of a bundle rest on that its partitions do not hold (01 §8.5).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Needs {
+    /// The authorities its attestations cite, by partition, but for those in it.
+    pub authorities: BTreeMap<u64, BTreeSet<u64>>,
+    /// The IDs of the keys its client signatures name, wherever their records are.
+    pub keys: BTreeSet<String>,
+}
+
+impl Needs {
+    /// Notes what `record` rests on, with the parts `withheld` left out of it: its
+    /// attestation alone names an authority, and a signature can be checked only where the
+    /// parts it covers are there. An attestation that does not read is `verify`'s to report.
+    fn note(&mut self, record: &Record, withheld: &[usize], bundled: &BTreeSet<u64>) {
+        if withheld.contains(&ATTESTATION) {
+            return;
+        }
+        if let Ok(Some(a)) = Authority::cited(record)
+            && !bundled.contains(&a.partition)
+        {
+            self.authorities
+                .entry(a.partition)
+                .or_default()
+                .insert(a.offset);
+        }
+        let signed = record
+            .body()
+            .attestation()
+            .bytes()
+            .is_some_and(|b| mentions(b, "signature"));
+        if signed
+            && !withheld.contains(&CONTENT)
+            && !withheld.contains(&COMMENT)
+            && let Ok(Attestation::Client { signature, .. }) = Attestation::of(record)
+            && !self.keys.contains(&signature.key)
+        {
+            self.keys.insert(signature.key);
+        }
+    }
 }
 
 /// What an export leaves out of one record.
@@ -209,6 +263,9 @@ impl BundleManifest {
         ];
         if let Some(sealed) = self.sealed {
             entries.push((Value::text("sealed"), Value::Bool(sealed)));
+        }
+        if let Some(extract) = &self.extract {
+            entries.push((Value::text("extract"), Value::Bytes(extract.to_vec())));
         }
         Value::map(entries)
     }
@@ -277,14 +334,36 @@ impl BundleManifest {
             Some(Value::Bool(b)) => Some(*b),
             Some(_) => return Err(bad("sealed")),
         };
+        let extract = v
+            .get("extract")
+            .map(|h| {
+                h.as_bytes()
+                    .and_then(|b| b.try_into().ok())
+                    .ok_or(bad("extract"))
+            })
+            .transpose()?;
         Ok(Self {
             format,
             created,
             partitions,
             scope,
             sealed,
+            extract,
         })
     }
+}
+
+/// Changes what `dest`'s `bundle.cbor` states.
+fn restate(dest: &Path, change: impl FnOnce(&mut BundleManifest)) -> Result<(), BundleError> {
+    let path = dest.join(MANIFEST_FILE);
+    let v = cbor::decode(&fs::read(&path)?).map_err(|_| BundleError::Manifest("decode"))?;
+    let mut manifest = BundleManifest::from_value(&v)?;
+    change(&mut manifest);
+    fs::write(
+        path,
+        cbor::encode(&manifest.to_value()).expect("the manifest encodes"),
+    )?;
+    Ok(())
 }
 
 /// Records in `dest`'s `bundle.cbor` whether the backup carries its sealed sections
@@ -294,15 +373,51 @@ impl BundleManifest {
 ///
 /// The file system's, or a manifest that does not read.
 pub fn mark_sealed(dest: &Path, sealed: bool) -> Result<(), BundleError> {
-    let path = dest.join(MANIFEST_FILE);
-    let v = cbor::decode(&fs::read(&path)?).map_err(|_| BundleError::Manifest("decode"))?;
-    let mut manifest = BundleManifest::from_value(&v)?;
-    manifest.sealed = Some(sealed);
-    fs::write(
-        path,
-        cbor::encode(&manifest.to_value()).expect("the manifest encodes"),
-    )?;
-    Ok(())
+    restate(dest, |manifest| manifest.sealed = Some(sealed))
+}
+
+/// Writes the extract of the bundle at `dest` (01 §8.5): the records its own rest on that
+/// its partitions do not hold ([`Needs`]), each with its proof, and states its hash in
+/// `bundle.cbor`. A bundle that needs none has none.
+///
+/// # Errors
+///
+/// The file system's, or a manifest that does not read.
+pub fn add_extract(dest: &Path, extract: &[RecordsPartition]) -> Result<(), BundleError> {
+    let partitions = extract.iter().map(RecordsPartition::to_value).collect();
+    let bytes = cbor::encode(&Value::map(vec![(
+        Value::text("partitions"),
+        Value::Array(partitions),
+    )]))
+    .expect("the extract encodes");
+    fs::write(dest.join(EXTRACT_FILE), &bytes)?;
+    restate(dest, |manifest| {
+        manifest.extract = Some(Sha256::digest(&bytes).into());
+    })
+}
+
+/// Reads the extract `bundle.cbor` states by its hash.
+fn read_extract(dir: &Path, stated: &Hash) -> Result<Vec<RecordsPartition>, BundleError> {
+    let bytes = match fs::read(dir.join(EXTRACT_FILE)) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(BundleError::Extract("it is missing".into()));
+        }
+        Err(e) => return Err(e.into()),
+    };
+    if Hash::from(Sha256::digest(&bytes)) != *stated {
+        return Err(BundleError::Extract(
+            "it is not the file the bundle was written with".into(),
+        ));
+    }
+    let v = cbor::decode(&bytes).map_err(|e| BundleError::Extract(e.to_string()))?;
+    let Some(Value::Array(partitions)) = v.get("partitions") else {
+        return Err(BundleError::Extract("it has no `partitions`".into()));
+    };
+    partitions
+        .iter()
+        .map(|p| RecordsPartition::from_value(p).map_err(|e| BundleError::Extract(e.to_string())))
+        .collect()
 }
 
 /// Why a bundle could not be written or opened.
@@ -318,6 +433,9 @@ pub enum BundleError {
     /// `keys.seg` is not a sequence of key records, or the chain does not verify.
     #[error("bundle: keys: {0}")]
     Keys(String),
+    /// `extract.cbor`, which `bundle.cbor` states, is missing, changed or does not read.
+    #[error("bundle: the extract: {0}")]
+    Extract(String),
     /// The log refused.
     #[error(transparent)]
     Store(#[from] StoreError),
@@ -385,7 +503,8 @@ impl From<std::io::Error> for BundleError {
 
 /// Writes a backup bundle of `partitions` from `store` and `checkpoints` to `dest`, which
 /// must not exist or be empty: every slot as it is. `key_records` are the `key:` records
-/// of the config partition that signs these partitions, in order.
+/// of the config partition that signs these partitions, in order. Returns what
+/// [`add_extract`] has still to add.
 pub async fn export<S: LogStore, C: CheckpointStore>(
     store: &S,
     checkpoints: &C,
@@ -393,7 +512,7 @@ pub async fn export<S: LogStore, C: CheckpointStore>(
     key_records: &[Record],
     created: u64,
     dest: &Path,
-) -> Result<(), BundleError> {
+) -> Result<Needs, BundleError> {
     export_scoped(
         store,
         checkpoints,
@@ -408,7 +527,9 @@ pub async fn export<S: LogStore, C: CheckpointStore>(
 }
 
 /// Writes a bundle of `scope` (0103 §1), leaving out of each `(partition, offset)` what
-/// `withhold` says and listing it in `withheld.cbor`; everything else as it is.
+/// `withhold` says and listing it in `withheld.cbor`; everything else as it is. Returns
+/// what the records written rest on that the partitions do not hold, for the caller to
+/// add with [`add_extract`].
 #[allow(clippy::too_many_arguments)]
 pub async fn export_scoped<S: LogStore, C: CheckpointStore>(
     store: &S,
@@ -419,7 +540,7 @@ pub async fn export_scoped<S: LogStore, C: CheckpointStore>(
     dest: &Path,
     scope: &str,
     withhold: &BTreeMap<(u64, u64), Withhold>,
-) -> Result<(), BundleError> {
+) -> Result<Needs, BundleError> {
     if dest.exists() && fs::read_dir(dest)?.next().is_some() {
         return Err(BundleError::NotEmpty(dest.to_path_buf()));
     }
@@ -428,6 +549,8 @@ pub async fn export_scoped<S: LogStore, C: CheckpointStore>(
     let mut cps = FileCheckpoints::new(dest);
     let mut left_out: BTreeMap<u64, WithheldList> = BTreeMap::new();
     let mut written = partitions.to_vec();
+    let bundled: BTreeSet<u64> = partitions.iter().map(|p| p.partition).collect();
+    let mut needs = Needs::default();
     for (p, w) in partitions.iter().zip(&mut written) {
         let head = store.head(p.partition).await?;
         out.create_partition(p.partition, head.segments).await?;
@@ -458,6 +581,7 @@ pub async fn export_scoped<S: LogStore, C: CheckpointStore>(
                         }
                         _ => present,
                     };
+                    needs.note(r, &parts, &bundled);
                     out.append_slot(p.partition, slot.clone()).await?;
                     if !parts.is_empty() {
                         out.erase_parts(p.partition, offset, &parts).await?;
@@ -468,6 +592,9 @@ pub async fn export_scoped<S: LogStore, C: CheckpointStore>(
                     }
                 }
                 _ => {
+                    if let Slot::Record(r) = &slot {
+                        needs.note(r, &[], &bundled);
+                    }
                     out.append_slot(p.partition, slot).await?;
                 }
             }
@@ -507,12 +634,13 @@ pub async fn export_scoped<S: LogStore, C: CheckpointStore>(
         partitions: written,
         scope: scope.to_string(),
         sealed: None,
+        extract: None,
     };
     fs::write(
         dest.join(MANIFEST_FILE),
         cbor::encode(&manifest.to_value()).expect("the manifest encodes"),
     )?;
-    Ok(())
+    Ok(needs)
 }
 
 fn withheld_to_value(w: &BTreeMap<u64, WithheldList>) -> Value {
@@ -581,6 +709,12 @@ fn withheld_from_value(v: &Value) -> Result<BTreeMap<u64, WithheldList>, BundleE
     Ok(out)
 }
 
+/// Why an extract's partition proves nothing, by the first thing wrong with it.
+fn unproved(report: &PartitionReport) -> Option<String> {
+    let why = report.problems.first()?;
+    Some(format!("the extract does not prove it: {why}"))
+}
+
 /// An opened bundle.
 #[derive(Debug)]
 pub struct Bundle {
@@ -590,6 +724,23 @@ pub struct Bundle {
     checkpoints: FileCheckpoints,
     chain: KeyChain,
     withheld: BTreeMap<u64, WithheldList>,
+    extract: Vec<RecordsPartition>,
+}
+
+/// The records of one kind that a bundle holds of one tenant ([`Bundle::records_of`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held<'a> {
+    /// The tenant, where the bundle says whose its partitions are.
+    pub tenant: Option<&'a str>,
+    /// Whether these are every such record of the tenant's, from the partition itself, and
+    /// not those an extract carries.
+    pub whole: bool,
+    /// Whether an extract left out some it names, past its checkpoint or shown as a leaf.
+    pub partial: bool,
+    /// Why the extract does not prove them, where it does not; `records` is then empty.
+    pub wrong: Option<String>,
+    /// The records, ascending by offset.
+    pub records: Vec<Record>,
 }
 
 impl Bundle {
@@ -645,6 +796,10 @@ impl Bundle {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
             Err(e) => return Err(e.into()),
         };
+        let extract = match &manifest.extract {
+            Some(stated) => read_extract(&dir, stated)?,
+            None => Vec::new(),
+        };
         Ok(Self {
             dir,
             manifest,
@@ -652,6 +807,7 @@ impl Bundle {
             checkpoints,
             chain,
             withheld,
+            extract,
         })
     }
 
@@ -691,6 +847,110 @@ impl Bundle {
         &self.withheld
     }
 
+    /// The extract: records of other partitions that the bundle's own rest on (01 §8.5).
+    #[must_use]
+    pub fn extract(&self) -> &[RecordsPartition] {
+        &self.extract
+    }
+
+    /// Checks the extract, one report per partition: each checkpoint against the bundle's
+    /// key chain, and each record against its checkpoint.
+    #[must_use]
+    pub fn verify_extract(&self) -> Vec<PartitionReport> {
+        self.extract.iter().map(|p| p.verify(&self.chain)).collect()
+    }
+
+    /// The leaf of every record the extract carries, or why its proof does not hold.
+    fn proved(&self) -> Extract {
+        let mut out = Extract::new();
+        for (p, report) in self.extract.iter().zip(self.verify_extract()) {
+            let wrong = unproved(&report);
+            for e in &p.entries {
+                let leaf = wrong.clone().map_or(Ok(e.shown.leaf()), Err);
+                out.insert((p.partition, e.offset), leaf);
+            }
+        }
+        out
+    }
+
+    /// The tenant of a partition of the bundle, where the bundle says.
+    #[must_use]
+    pub fn tenant_of(&self, partition: u64) -> Option<&str> {
+        self.manifest
+            .partitions
+            .iter()
+            .find(|p| p.partition == partition)?
+            .registry
+            .as_ref()?
+            .tenant
+            .as_deref()
+    }
+
+    /// The one tenant whose partitions the bundle holds, and so the one its extract is of:
+    /// `None` where it holds several's, or does not say.
+    fn sole_tenant(&self) -> Option<&str> {
+        let mut tenants = self
+            .manifest
+            .partitions
+            .iter()
+            .filter_map(|p| p.registry.as_ref()?.tenant.as_deref());
+        let first = tenants.next()?;
+        tenants.all(|t| t == first).then_some(first)
+    }
+
+    /// The records of `payload_type` in the partitions named `name`: all of them, where
+    /// the bundle holds the partition, and those its extract carries, where it does not.
+    ///
+    /// # Errors
+    ///
+    /// The store's.
+    pub async fn records_of(
+        &self,
+        name: &str,
+        payload_type: &str,
+    ) -> Result<Vec<Held<'_>>, BundleError> {
+        let mut out = Vec::new();
+        for p in self.manifest.partitions.iter().filter(|p| p.name == name) {
+            let mut records = Vec::new();
+            for offset in 0..self.store.head(p.partition).await?.size {
+                if let Slot::Record(r) = self.store.read(p.partition, offset).await?
+                    && r.header().payload_type == payload_type
+                {
+                    records.push(r);
+                }
+            }
+            out.push(Held {
+                tenant: p.registry.as_ref().and_then(|r| r.tenant.as_deref()),
+                whole: true,
+                partial: false,
+                wrong: None,
+                records,
+            });
+        }
+        for p in self.extract.iter().filter(|p| p.name == name) {
+            let wrong = unproved(&p.verify(&self.chain));
+            let records = p
+                .entries
+                .iter()
+                .filter(|_| wrong.is_none())
+                .filter_map(|e| match &e.shown {
+                    Shown::Record { record, .. } => Some(record.clone()),
+                    Shown::Leaf(_) => None,
+                })
+                .filter(|r| r.header().payload_type == payload_type)
+                .collect();
+            out.push(Held {
+                tenant: self.sole_tenant(),
+                whole: false,
+                partial: !p.pending.is_empty()
+                    || p.entries.iter().any(|e| matches!(e.shown, Shown::Leaf(_))),
+                wrong,
+                records,
+            });
+        }
+        Ok(out)
+    }
+
     /// The key chain of each tenant whose `config` partition the bundle holds, by its slug,
     /// where it verifies: a bundle of a whole instance holds them all, and `keys.seg` is
     /// then the instance's own.
@@ -727,7 +987,9 @@ impl Bundle {
     /// tenant's partitions are checked under the tenant's own key chain, as a bundle of
     /// that tenant alone would check them, and its chain against the instance's where the
     /// bundle holds both (01 §8.3; 0006 A73). One whose chain does not verify is checked
-    /// under the instance's, and its `config` partition's report says so.
+    /// under the instance's, and its `config` partition's report says so. The authorities
+    /// that attestations cite are looked up in the bundle's partitions and then in its
+    /// extract, whose own checks are [`Bundle::verify_extract`]'s.
     pub async fn verify(
         &self,
         level: Level,
@@ -736,6 +998,7 @@ impl Bundle {
     ) -> Vec<Report> {
         let mut reports = Vec::new();
         let chains = self.tenant_chains().await;
+        let extract = self.proved();
         let whole = self
             .manifest
             .partitions
@@ -750,6 +1013,7 @@ impl Bundle {
                 instance_chain: (whole && tenant.is_some()).then_some(&self.chain),
                 level,
                 actor_keys,
+                extract: Some(&extract),
                 part_names,
                 is_config: p.name == "config",
                 withheld: self.withheld.get(&p.partition),
@@ -765,7 +1029,6 @@ impl Bundle {
 mod tests {
     use super::*;
     use ed25519_dalek::SigningKey;
-    use scatter_log::body::ATTESTATION;
     use scatter_log::conformance::draft;
     use scatter_log::genesis::Genesis;
     use scatter_log::memory::MemoryStore;
@@ -1081,6 +1344,260 @@ mod tests {
             fs::write(&seg, bytes).unwrap();
             assert!(Bundle::open(&dest).is_err());
             fs::remove_dir_all(&dest).unwrap();
+        });
+    }
+
+    /// The records of `partition` at `offsets`, proved against a checkpoint of all of it.
+    async fn proved(
+        store: &MemoryStore,
+        partition: u64,
+        name: &str,
+        key: &SigningKey,
+        offsets: &[u64],
+    ) -> RecordsPartition {
+        let origin = instance_origin("farm.example", name);
+        let signed = checkpoint(store, partition, &origin, key).await.unwrap();
+        let size = signed.checkpoint.size;
+        let mut leaves = Vec::new();
+        for o in 0..size {
+            leaves.push(store.read(partition, o).await.unwrap().leaf());
+        }
+        let mut nodes = Vec::new();
+        let mut entries = Vec::new();
+        for &offset in offsets {
+            let mut path = Vec::new();
+            for (level, i) in crate::proof::inclusion_nodes(offset, size) {
+                path.push(nodes.len() as u64);
+                nodes.push(crate::proof::node_head(&leaves, level, i, size));
+            }
+            let slot = store.read(partition, offset).await.unwrap();
+            let mut record = slot.record().unwrap().clone();
+            record.body_mut().erase(ATTESTATION).unwrap();
+            entries.push(crate::records::Entry {
+                offset,
+                shown: Shown::Record {
+                    record,
+                    withheld: vec![ATTESTATION],
+                },
+                path,
+            });
+        }
+        RecordsPartition {
+            partition,
+            name: name.into(),
+            origin,
+            checkpoint: Some(signed),
+            nodes,
+            entries,
+            pending: Vec::new(),
+        }
+    }
+
+    /// 0006 §9.5; 01 §8.5: an export says what its records rest on that it does not hold,
+    /// the extract stands for it, and one lost, changed or not proved is not taken for it.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn an_extract_stands_for_what_a_bundle_lacks() {
+        use crate::attest::{client_signature, instance_attestation};
+        use scatter_log::body::Body;
+        pollster::block_on(async {
+            let dest = std::env::temp_dir().join(format!("scatter-extract-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dest);
+            let key = SigningKey::from_bytes(&[41; 32]);
+            let actor = SigningKey::from_bytes(&[42; 32]);
+            let actor_id = scatter_log::registry::key_id(&actor.verifying_key().to_bytes());
+            let mut store = MemoryStore::new();
+            let mut genesis = Genesis {
+                partition: CONFIG_PARTITION,
+                scope: Scope::Instance,
+                key: KeyEntry::ed25519(key.verifying_key().to_bytes()),
+                segment_exponent: 16,
+                appended_at: 1,
+                founding: Value::Null,
+                attestation: Value::map(vec![(
+                    Value::text("actor"),
+                    Value::text("instance:scatter"),
+                )]),
+                comment: None,
+            };
+            let (content, comment) = genesis.founding_parts();
+            genesis.founding =
+                crate::attest::founding_attestation(&key, &content, &comment, None).unwrap();
+            genesis
+                .append(&mut store, &GraphRegistry::embedded())
+                .await
+                .unwrap();
+            // The instance `log` (3) and the tenant's `actors` (8), which the bundle of the
+            // tenant's `local` (7) leaves out.
+            for partition in [3, 7, 8] {
+                store
+                    .create_partition(partition, Segments::new(4).unwrap())
+                    .await
+                    .unwrap();
+            }
+            for n in 0..4 {
+                store.append(3, draft(n)).await.unwrap();
+                store.append(8, draft(n)).await.unwrap();
+            }
+            let (content, comment) = (Value::map(Vec::new()), Value::text("why"));
+            let bytes = |v: &Value| cbor::encode(v).unwrap();
+            let mut attestations = Vec::new();
+            for offset in [1, 1, 2] {
+                let authority = Authority {
+                    partition: 3,
+                    offset,
+                    leaf: store.read(3, offset).await.unwrap().leaf(),
+                };
+                attestations.push(
+                    instance_attestation(
+                        &key,
+                        "instance:scatter",
+                        &authority,
+                        None,
+                        false,
+                        &content,
+                        &comment,
+                    )
+                    .unwrap(),
+                );
+            }
+            let signature = client_signature(&actor, &actor_id, &bytes(&content), &bytes(&comment));
+            let signed_by = |name: &str| {
+                Value::map(vec![
+                    (Value::text("actor"), Value::text(name)),
+                    (Value::text("signature"), signature.clone()),
+                ])
+            };
+            attestations.push(signed_by("local:1"));
+            for (n, attestation) in attestations.iter().enumerate() {
+                let mut d = draft(n as u64);
+                d.body = Body::core(&content, &comment, attestation).unwrap();
+                store.append(7, d).await.unwrap();
+            }
+            let origin = tenant_origin("librarybase.org", "local");
+            let mut cps = MemoryCheckpoints::new();
+            cps.put(7, &checkpoint(&store, 7, &origin, &key).await.unwrap())
+                .await
+                .unwrap();
+            let keys = vec![store.read(0, 0).await.unwrap().record().unwrap().clone()];
+            let partitions = [BundlePartition {
+                partition: 7,
+                name: "local".into(),
+                origin,
+                registry: None,
+                head: None,
+                signed: None,
+            }];
+            let write = async |withhold: &BTreeMap<(u64, u64), Withhold>| {
+                let _ = fs::remove_dir_all(&dest);
+                export_scoped(
+                    &store,
+                    &cps,
+                    &partitions,
+                    &keys,
+                    9,
+                    &dest,
+                    "export",
+                    withhold,
+                )
+                .await
+                .unwrap()
+            };
+            // What is withheld is not needed: an attestation cites nothing without itself,
+            // and a signature is not checked without the parts it covers.
+            let withhold = BTreeMap::from([
+                ((7, 0), Withhold::Record),
+                ((7, 1), Withhold::Parts(vec![CONTENT])),
+                ((7, 2), Withhold::Parts(vec![ATTESTATION])),
+                ((7, 3), Withhold::Parts(vec![COMMENT])),
+            ]);
+            let needs = write(&withhold).await;
+            assert_eq!(
+                needs.authorities,
+                BTreeMap::from([(3, BTreeSet::from([1]))])
+            );
+            assert!(needs.keys.is_empty());
+            let needs = write(&BTreeMap::new()).await;
+            assert_eq!(
+                needs,
+                Needs {
+                    authorities: BTreeMap::from([(3, BTreeSet::from([1, 2]))]),
+                    keys: BTreeSet::from([actor_id.clone()]),
+                }
+            );
+
+            // With no extract, nothing is wrong and nothing is passed over in silence.
+            let bundle = Bundle::open(&dest).unwrap();
+            let report = bundle.verify(Level::Bodies, None, None).await.remove(0);
+            assert!(report.is_clean(), "{:?}", report.problems);
+            assert_eq!(
+                (report.authorities, report.not_included, report.unchecked),
+                (0, 3, 1)
+            );
+            assert_eq!(bundle.manifest().extract, None);
+            assert_eq!(bundle.records_of("actors", "x").await.unwrap(), []);
+
+            let mut extract = vec![
+                proved(&store, 3, "log", &key, &[1, 2]).await,
+                proved(&store, 8, "actors", &key, &[2]).await,
+            ];
+            add_extract(&dest, &extract).unwrap();
+            let bundle = Bundle::open(&dest).unwrap();
+            assert_eq!(bundle.extract(), extract);
+            assert!(
+                bundle
+                    .verify_extract()
+                    .iter()
+                    .all(PartitionReport::is_clean)
+            );
+            let report = bundle.verify(Level::Bodies, None, None).await.remove(0);
+            assert!(report.is_clean(), "{:?}", report.problems);
+            assert_eq!((report.authorities, report.not_included), (3, 0));
+            let held = bundle
+                .records_of("actors", "scatter:v0/changeset")
+                .await
+                .unwrap();
+            assert_eq!(held.len(), 1);
+            assert!(!held[0].whole && !held[0].partial && held[0].wrong.is_none());
+            assert_eq!(held[0].records.len(), 1);
+            assert_eq!(held[0].records[0].header().offset, 2);
+            let own = bundle
+                .records_of("local", "scatter:v0/changeset")
+                .await
+                .unwrap();
+            assert!(own[0].whole && own[0].records.len() == 4);
+
+            // The file is stated by its hash: lost or changed, the bundle does not open.
+            let file = dest.join(EXTRACT_FILE);
+            let written = fs::read(&file).unwrap();
+            fs::remove_file(&file).unwrap();
+            assert!(matches!(Bundle::open(&dest), Err(BundleError::Extract(_))));
+            let mut changed = written.clone();
+            *changed.last_mut().unwrap() ^= 1;
+            fs::write(&file, changed).unwrap();
+            assert!(matches!(Bundle::open(&dest), Err(BundleError::Extract(_))));
+
+            // One that proves nothing is a problem for every record that rests on it.
+            extract[0].checkpoint = extract[1].checkpoint.clone();
+            extract[1].nodes[0] = [7; 32];
+            add_extract(&dest, &extract).unwrap();
+            let bundle = Bundle::open(&dest).unwrap();
+            assert!(bundle.verify_extract().iter().all(|r| !r.is_clean()));
+            let report = bundle.verify(Level::Bodies, None, None).await.remove(0);
+            assert_eq!((report.authorities, report.not_included), (0, 0));
+            assert_eq!(report.problems.len(), 3, "{:?}", report.problems);
+            assert!(
+                matches!(&report.problems[0], Problem::Authority { offset: 0, reason }
+                    if reason.contains("does not prove it")),
+                "{:?}",
+                report.problems
+            );
+            let held = bundle
+                .records_of("actors", "scatter:v0/changeset")
+                .await
+                .unwrap();
+            assert!(held[0].wrong.is_some() && held[0].records.is_empty());
+            let _ = fs::remove_dir_all(&dest);
         });
     }
 }

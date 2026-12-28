@@ -572,12 +572,29 @@ An **export bundle** (0006 §9) is a directory that is itself a `segments` root:
   bundle.cbor      {"format": 2, "created": µs, "scope": "backup", "partitions": [{"partition": …,
                     "name": "local", "origin": "…", "size": …, "root": …, "checkpoints": …, "manifests": …}]}
   keys.seg         the `key:` records of the signing config partition, as a CBOR sequence of records
+  extract.cbor     the records those of the bundle rest on that it does not hold, if any
   {partition}/     the partition's segments, checkpoints.seg and manifests.seg
 ```
 
 `size` and `root` are the partition's tree head as the bundle holds it, and `checkpoints` and
 `manifests` how many of each: a bundle whose files hold anything else is not opened (0103 A13,
 A22).
+
+`extract.cbor` (01 §8.5; 0006 A76) is there where the bundle needs one, and `bundle.cbor`
+then states its SHA-256 as `extract`: a bundle whose file is lost or is not that one is not
+opened. It is `{"partitions": […]}`, each as in a `records` export (21 §4.4):
+
+```
+{"partition": …, "name": "log", "origin": "…", "checkpoint": "…" | null, "nodes": [hash, …],
+ "records": [{"offset": …, "record": [header, body] | null, "leaf": hash | null,
+              "withheld": [part, …], "path": [position in nodes, …]}, …],
+ "pending": [offset, …]}
+```
+
+`withheld` lists the parts left out of the record, each kept as its leaf, and `pending` the
+offsets the bundle needs that no checkpoint usable under its key chain covers. The file is an
+addition to format 2: a release that does not know it reads the bundle as before and reports
+the citations as it did.
 
 **Format 1** (before 0103 A21) kept each checkpoint and manifest in a file of its own,
 `checkpoints/{size, 20 digits}.txt` and `manifests/{n, 8 digits}.txt` with the note as its
@@ -590,10 +607,10 @@ level 1 — gapless offsets, headers that name their partition and offset, the t
 over every leaf, every checkpoint's origin, signature, root and consistency with the one
 before it, every manifest against its segment, and the chain — and level 2 — every body
 against its commitment, every erased part against an `erase` record (§6) in the same
-partition, every client signature against the actor keys supplied, and every instance
-attestation against a key that was the instance's when the record was appended, by the key
-chain in the tenant's own `config` where the bundle holds it (01 §8.3). The authority extract
-of 0040 §8 is not written yet.
+partition, every client signature against the key its actor held when the record was
+appended, every instance attestation against a key that was the instance's then, by the key
+chain in the tenant's own `config` where the bundle holds it (01 §8.3), and every authority
+an attestation cites against the record itself, from the partitions or from `extract.cbor`.
 
 ## 12. Settled points
 

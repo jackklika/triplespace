@@ -20,8 +20,11 @@
 //!   anonymous reader may not read has no export. The transfer scope is not built yet.
 //! - **`verify`** checks a bundle at level 1 (structure: the tree, checkpoints, consistency,
 //!   manifests, the key chain) or level 2 (also bodies against their commitments,
-//!   erasures and signatures), and exits non-zero on any problem. Client signatures are
-//!   counted and reported as not checked, since it loads no actor keys yet. Level 3, which
+//!   erasures, signatures and the authorities that instance acts cite), and exits non-zero
+//!   on any problem. A client signature is checked against the key its actor held when the
+//!   record was appended, and an authority against the record itself: from the bundle's own
+//!   partitions, or from the extract it carries of those it does not hold (01 §8.5). What
+//!   the bundle does not include is counted and reported as not checked. Level 3, which
 //!   rebuilds the projections, needs a database and is not built.
 //!
 //! **Origins.** A partition's origin line is fixed when the partition is created, under
@@ -32,18 +35,21 @@
 //! origin, or, before any, under the current host.
 
 use crate::blobs::{Carry, Depth};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
-use scatter_actors::{GrantRegistry, Principal, evaluate};
-use scatter_integrity::bundle::{Bundle, BundlePartition, export_scoped};
-use scatter_integrity::verify::Level;
+use scatter_actors::{GrantRegistry, KeyHistory, Principal, SigningError, Timestamp, evaluate};
+use scatter_integrity::bundle::{Bundle, BundlePartition};
+use scatter_integrity::records::PartitionReport;
+use scatter_integrity::verify::{KeyAnswer, KeyAsked, Level};
 use scatter_log::header::CONFIG_PARTITION;
-use scatter_log_postgres::checkpoints::PgCheckpoints;
-use scatter_log_postgres::log::PgLog;
 pub use scatter_log_postgres::signer::Signed;
 use tokio_postgres::IsolationLevel;
-use triplespace_rdf::bundle::{Reader, host_of, key_records, origin_of, partition_rows};
+use triplespace_projections::actors::payload;
+use triplespace_rdf::bundle::{
+    PartitionRow, Plan, Reader, host_of, origin_of, partition_rows, signing_key,
+};
 
 use crate::common::{connect, farm_of, now};
 use crate::signer::{Signer, take_over};
@@ -195,12 +201,11 @@ pub async fn export(args: &Export) -> Result<Vec<BundlePartition>> {
         .read_only(true)
         .start()
         .await?;
-    let store = PgLog::new(&tx);
-    let checkpoints = PgCheckpoints::new(&tx);
     let mut rows = partition_rows(&tx, tenant.as_deref())
         .await
         .map_err(anyhow::Error::msg)?;
-    let mut withhold = std::collections::BTreeMap::new();
+    let mut withhold = BTreeMap::new();
+    let mut as_read_by = None;
     if scope == "export" {
         let tenant = tenant.as_deref().unwrap_or_default();
         let reader = anonymous_reader(&tx, tenant).await?;
@@ -214,18 +219,9 @@ pub async fn export(args: &Export) -> Result<Vec<BundlePartition>> {
             .decide(&tx, tenant, &ids, triplespace_rdf::bundle::Offsets::All)
             .await
             .map_err(anyhow::Error::msg)?;
+        as_read_by = Some(reader);
     }
-    // The scope each `pages` partition's files are stored in.
-    let file_scopes: Vec<(u64, String)> = rows
-        .iter()
-        .filter(|r| r.name == "pages")
-        .map(|r| {
-            (
-                r.partition,
-                triplespace_projections::files::scope_of(&r.tenant).to_owned(),
-            )
-        })
-        .collect();
+    let file_scopes = file_scopes(&rows);
     let mut partitions = Vec::new();
     for row in rows {
         // A backup carries each partition's registry row, so that a restore registers it
@@ -245,23 +241,22 @@ pub async fn export(args: &Export) -> Result<Vec<BundlePartition>> {
     if partitions.is_empty() {
         bail!("no partitions to bundle");
     }
-    // A tenant's bundle carries the tenant's own key chain, the instance's the
-    // instance's (01 §4.3).
-    let keys = key_records(&tx, tenant.as_deref())
-        .await
-        .map_err(anyhow::Error::msg)?;
     let created = now();
-    export_scoped(
-        &store,
-        &checkpoints,
-        &partitions,
-        &keys,
-        created,
-        &args.out,
-        scope,
-        &withhold,
+    triplespace_rdf::bundle::write(
+        &tx,
+        &Plan {
+            tenant: tenant.as_deref(),
+            partitions: &partitions,
+            scope,
+            withhold: &withhold,
+            reader: as_read_by.as_ref(),
+            farm_host: &farm_host,
+            created,
+            dest: &args.out,
+        },
     )
     .await
+    .map_err(anyhow::Error::msg)
     .with_context(|| format!("writing {}", args.out.display()))?;
     write_files(args, carry, &file_scopes).await?;
     if scope == "backup" {
@@ -282,6 +277,19 @@ pub async fn export(args: &Export) -> Result<Vec<BundlePartition>> {
     }
     tx.commit().await?;
     Ok(partitions)
+}
+
+/// The scope each `pages` partition's files are stored in.
+fn file_scopes(rows: &[PartitionRow]) -> Vec<(u64, String)> {
+    rows.iter()
+        .filter(|r| r.name == "pages")
+        .map(|r| {
+            (
+                r.partition,
+                triplespace_projections::files::scope_of(&r.tenant).to_owned(),
+            )
+        })
+        .collect()
 }
 
 /// What a bundle of `scope` carries of its files: what was asked, else the list for a
@@ -378,8 +386,7 @@ pub async fn run_export(args: Export) -> Result<()> {
 pub enum VerifyLevel {
     /// Level 1: headers, the tree, checkpoints, consistency, manifests and the key chain.
     Structure,
-    /// Level 2: also bodies, erasures and signatures; client signatures are reported as
-    /// not checked.
+    /// Level 2: also bodies, erasures, signatures and the authorities instance acts cite.
     Bodies,
 }
 
@@ -493,34 +500,108 @@ fn run_verify_records(path: &std::path::Path, keys: Option<&std::path::Path>) ->
     Ok(())
 }
 
+/// What the actors of a bundle's tenants could sign with, by its key records (01 §2.4):
+/// those of the `actors` partitions it holds, and those its extract carries (01 §8.5).
+#[derive(Debug, Default)]
+struct ActorKeys<'a> {
+    by_tenant: BTreeMap<Option<&'a str>, TenantKeys>,
+}
+
+/// The keys of one tenant's actors.
+#[derive(Debug, Default)]
+struct TenantKeys {
+    history: KeyHistory,
+    /// Whether it was read from the tenant's `actors` itself, so that a key it does not
+    /// name was never registered, rather than not included.
+    whole: bool,
+    /// Whether a record is missing from it, one erased or not yet under a checkpoint, so
+    /// that what it says of a key may have changed since.
+    partial: bool,
+    /// Why none of them can be relied on, where the extract does not prove them.
+    wrong: Option<String>,
+}
+
+impl<'a> ActorKeys<'a> {
+    async fn of(bundle: &'a Bundle) -> Result<Self> {
+        let mut keys = Self::default();
+        for held in bundle.records_of("actors", payload::KEY).await? {
+            let mut tenant = TenantKeys {
+                whole: held.whole,
+                partial: held.partial,
+                wrong: held.wrong,
+                ..TenantKeys::default()
+            };
+            for record in &held.records {
+                let known = signing_key(record).and_then(|(actor, key)| {
+                    let at = Timestamp(record.header().appended_at);
+                    tenant.history.push(actor, at, key).ok()
+                });
+                tenant.partial |= known.is_none();
+            }
+            // Two tenants' in a bundle that does not say whose is whose: neither's can be
+            // told apart, so neither is used.
+            let clash = keys.by_tenant.insert(held.tenant, tenant).is_some();
+            if clash {
+                keys.by_tenant.insert(held.tenant, TenantKeys::default());
+            }
+        }
+        Ok(keys)
+    }
+
+    fn answer(&self, tenant: Option<&str>, asked: &KeyAsked<'_>) -> KeyAnswer {
+        let Some(keys) = self.by_tenant.get(&tenant) else {
+            return KeyAnswer::NotIncluded;
+        };
+        if let Some(why) = &keys.wrong {
+            return KeyAnswer::Refused(why.clone());
+        }
+        match keys
+            .history
+            .key_at(asked.actor, asked.key, Timestamp(asked.at))
+        {
+            Ok(key) => KeyAnswer::Key(key.0),
+            Err(SigningError::NoKey(_)) if !keys.whole || keys.partial => KeyAnswer::NotIncluded,
+            Err(SigningError::NotValid(..)) if keys.partial => KeyAnswer::NotIncluded,
+            Err(e) => KeyAnswer::Refused(e.to_string()),
+        }
+    }
+}
+
 /// Verifies a bundle, one report per partition.
 ///
 /// # Errors
 ///
-/// A bundle that cannot be opened: a missing manifest or a key chain that does not verify.
-pub async fn verify(
-    args: &Verify,
-) -> Result<Vec<(BundlePartition, scatter_integrity::verify::Report)>> {
+/// A bundle that cannot be opened: a missing manifest, a part of it lost or changed, or a
+/// key chain that does not verify.
+pub async fn verify(args: &Verify) -> Result<Vec<Verified>> {
+    Ok(check(args).await?.0)
+}
+
+/// A partition of a bundle, and what `verify` found in it.
+pub type Verified = (BundlePartition, scatter_integrity::verify::Report);
+
+/// [`verify`], with the checks of the bundle's extract (01 §8.5) beside it, one report per
+/// partition it carries records of.
+async fn check(args: &Verify) -> Result<(Vec<Verified>, Vec<PartitionReport>)> {
     let bundle =
         Bundle::open(&args.bundle).with_context(|| format!("opening {}", args.bundle.display()))?;
     let level = match args.level {
         VerifyLevel::Structure => Level::Structure,
         VerifyLevel::Bodies => Level::Bodies,
     };
+    let keys = match level {
+        Level::Structure => ActorKeys::default(),
+        Level::Bodies => ActorKeys::of(&bundle).await?,
+    };
     let reports = bundle
         .verify(
             level,
-            None,
+            Some(&|asked| keys.answer(bundle.tenant_of(asked.partition), &asked)),
             Some(&triplespace_projections::erasure::added_parts),
         )
         .await;
-    Ok(bundle
-        .manifest()
-        .partitions
-        .iter()
-        .cloned()
-        .zip(reports)
-        .collect())
+    let partitions = bundle.manifest().partitions.iter().cloned();
+    Ok((partitions.zip(reports).collect(), bundle.verify_extract()))
 }
 
 /// Runs `triplespace verify`, failing when any partition has a problem.
@@ -532,7 +613,7 @@ pub async fn run_verify(args: Verify) -> Result<()> {
     if args.records {
         return run_verify_records(&args.bundle, args.keys.as_deref());
     }
-    let results = verify(&args).await?;
+    let (results, extract) = check(&args).await?;
     let mut problems = 0;
     for (p, r) in &results {
         println!(
@@ -556,13 +637,32 @@ pub async fn run_verify(args: Verify) -> Result<()> {
                 r.claims
             );
         }
-        // Client signatures are checked against actor keys, which `verify` does not load
-        // yet: say how many went unchecked rather than skip them silently (01 §2.4, §8.3).
+        // What could not be checked is said rather than skipped silently (01 §2.4, §8.3).
         if r.unchecked > 0 {
             println!(
-                "    {} client signatures not checked: no actor keys",
+                "    {} client signatures not checked: the bundle does not include their keys",
                 r.unchecked
             );
+        }
+        if r.not_included > 0 {
+            println!(
+                "    {} records cite an authority not included in the bundle",
+                r.not_included
+            );
+        }
+        problems += r.problems.len();
+    }
+    for r in &extract {
+        println!(
+            "extract: {:<28} records {:>5}  withheld {:>5}  pending {:>5}  {}",
+            r.origin,
+            r.records,
+            r.withheld,
+            r.pending,
+            if r.is_clean() { "ok" } else { "PROBLEMS" }
+        );
+        for problem in &r.problems {
+            println!("    {problem}");
         }
         problems += r.problems.len();
     }

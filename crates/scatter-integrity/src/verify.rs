@@ -8,23 +8,25 @@
 //!
 //! **Level 2, bodies:** every present part against the commitment; every erased part
 //! against an `erase` record in the same partition (0015 §1); every client signature
-//! against the actor keys the caller supplies; every instance attestation against the
-//! key current when the record was appended (0040 §8).
+//! against the key its actor held when the record was appended, as the caller's reading of
+//! the key records gives it (01 §2.4); every instance attestation against the key current
+//! then, and the authority it cites against that record's leaf, where the store holds the
+//! record or an extract proves it (0040 §8; 01 §8.5).
 //!
 //! Level 3, projections, belongs to the crate that owns them.
 //!
 //! Verification collects problems rather than stopping at the first, so a report says
 //! everything that is wrong with a partition.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scatter_log::cbor::Value;
 use scatter_log::hash::{Hash, hex};
 use scatter_log::record::Record;
-use scatter_log::store::{LogStore, Slot};
+use scatter_log::store::{LogStore, Slot, StoreError};
 use scatter_log::tree::{Frontier, root_of};
 
-use crate::attest::{AttestError, Attestation};
+use crate::attest::{AttestError, Attestation, Authority};
 use crate::checkpoint::segment_origin;
 use crate::checkpoints::{CheckpointStore, CheckpointStoreError};
 use crate::keys::{ChainError, KeyChain};
@@ -41,8 +43,36 @@ pub enum Level {
     Bodies,
 }
 
-/// A lookup of an actor's public key by key ID.
-pub type KeyLookup<'a> = &'a dyn Fn(&str) -> Option<[u8; 32]>;
+/// The key a client signature names, as [`verify`] asks for it (01 §2.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyAsked<'a> {
+    /// The partition of the signed record, whose tenant's keys count.
+    pub partition: u64,
+    /// The actor the record's attestation names.
+    pub actor: &'a str,
+    /// The key ID the signature names.
+    pub key: &'a str,
+    /// When the record was appended, microseconds since the epoch.
+    pub at: u64,
+}
+
+/// What the key records say of a [`KeyAsked`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyAnswer {
+    /// The actor could sign with it then: its public key.
+    Key([u8; 32]),
+    /// The key records at hand do not include it, so the signature cannot be checked: not
+    /// a problem, but counted ([`Report::unchecked`]).
+    NotIncluded,
+    /// The actor could not sign with it then, for this reason.
+    Refused(String),
+}
+
+/// What an actor could sign with, by the tenant's key records.
+pub type KeyLookup<'a> = &'a dyn Fn(KeyAsked<'_>) -> KeyAnswer;
+/// The records an extract carries from partitions the store lacks (01 §8.5), by partition
+/// and offset: each one's leaf, or why its proof does not hold.
+pub type Extract = BTreeMap<(u64, u64), Result<Hash, String>>;
 /// A lookup of a payload type's part names beyond the three core parts.
 pub type PartNames<'a> = &'a dyn Fn(&str) -> Vec<String>;
 
@@ -60,9 +90,12 @@ pub struct Verify<'a> {
     pub instance_chain: Option<&'a KeyChain>,
     /// How deep to go.
     pub level: Level,
-    /// The public key of an actor's signing key by key ID, for client signatures; with
-    /// `None`, client signatures are not checked.
+    /// What actors could sign with, for client signatures; with `None`, client signatures
+    /// are not checked, and counted as such.
     pub actor_keys: Option<KeyLookup<'a>>,
+    /// What stands for the partitions the store lacks, for the authorities that instance
+    /// attestations cite (01 §8.5). One that neither holds is counted as not included.
+    pub extract: Option<&'a Extract>,
     /// The part names of a payload type beyond the three core parts, by index from 3,
     /// so that an `erase` record naming a type's extra part can be matched. With `None`,
     /// only `content`, `comment` and `attestation` are known.
@@ -162,6 +195,24 @@ pub enum Problem {
         /// Why.
         error: AttestError,
     },
+    /// A client signature is by a key its actor could not sign with when the record was
+    /// appended: another actor's, not registered, expired or revoked (01 §2.4).
+    SigningKey {
+        /// The offset.
+        offset: u64,
+        /// The key ID used.
+        key: String,
+        /// Why.
+        reason: String,
+    },
+    /// The authority an instance attestation cites is not the record at the place it names,
+    /// or no record at all (0040 §8).
+    Authority {
+        /// The offset of the record that cites it.
+        offset: u64,
+        /// Why.
+        reason: String,
+    },
     /// An instance attestation is signed by a key that was not current at the time.
     StaleInstanceKey {
         /// The offset.
@@ -214,6 +265,11 @@ pub struct Report {
     /// when no actor keys are given (01 §2.4, §8.3). Not a problem; reported so that a
     /// skipped check is never silent.
     pub unchecked: u64,
+    /// Attestations whose cited authority is the record at the place they name.
+    pub authorities: u64,
+    /// Attestations that cite an authority neither the store nor the extract includes, so
+    /// that the citation is not checked: a warning, not a problem (0040 §8).
+    pub not_included: u64,
     /// Everything wrong.
     pub problems: Vec<Problem>,
 }
@@ -306,6 +362,7 @@ pub async fn verify<S: LogStore, C: CheckpointStore>(
     let mut key_records: Vec<Record> = Vec::new();
     let mut erasures: Vec<Erasure> = Vec::new();
     let mut erased_parts: Vec<ErasedRecord> = Vec::new();
+    let mut authorities = Authorities::default();
     for offset in 0..head.size {
         let slot = match store.read(partition, offset).await {
             Ok(s) => s,
@@ -377,6 +434,27 @@ pub async fn verify<S: LogStore, C: CheckpointStore>(
             }
         }
         check_signature(&record, what, &mut report);
+        match Authority::cited(&record) {
+            Ok(None) => {}
+            Ok(Some(cited)) => match authorities.find(store, what.extract, &cited).await {
+                Found::Leaf(leaf) if leaf == cited.leaf => report.authorities += 1,
+                Found::Leaf(_) => report.problems.push(Problem::Authority {
+                    offset,
+                    reason: format!(
+                        "the record at {:#018x}/{} is not the one it cites",
+                        cited.partition, cited.offset
+                    ),
+                }),
+                Found::NotIncluded => report.not_included += 1,
+                Found::Wrong(reason) => {
+                    report.problems.push(Problem::Authority { offset, reason });
+                }
+            },
+            Err(e) => report.problems.push(Problem::Authority {
+                offset,
+                reason: e.to_string(),
+            }),
+        }
     }
 
     if frontier.root() != head.root {
@@ -523,6 +601,88 @@ async fn check_manifests<S: LogStore, C: CheckpointStore>(
     }
 }
 
+/// What stands where an attestation says its authority does.
+#[derive(Debug, Clone)]
+enum Found {
+    Leaf(Hash),
+    NotIncluded,
+    Wrong(String),
+}
+
+/// The authorities looked up so far: a job's writes all cite the one record.
+#[derive(Debug, Default)]
+struct Authorities(BTreeMap<(u64, u64), Found>);
+
+impl Authorities {
+    /// The record at the place `cited` names, in the store where it holds the partition,
+    /// else in the extract (0040 §8; 01 §8.5).
+    async fn find<S: LogStore>(
+        &mut self,
+        store: &S,
+        extract: Option<&Extract>,
+        cited: &Authority,
+    ) -> Found {
+        let at = (cited.partition, cited.offset);
+        if let Some(found) = self.0.get(&at) {
+            return found.clone();
+        }
+        let place = format!("{:#018x}/{}", at.0, at.1);
+        let found = match store.head(at.0).await {
+            Ok(head) if at.1 >= head.size => {
+                Found::Wrong(format!("no record stands at {place}, which it cites"))
+            }
+            Ok(_) => match store.read(at.0, at.1).await {
+                Ok(slot) => Found::Leaf(slot.leaf()),
+                Err(e) => Found::Wrong(format!("reading {place}, which it cites: {e}")),
+            },
+            Err(StoreError::NoPartition(_)) => match extract.and_then(|x| x.get(&at)) {
+                Some(Ok(leaf)) => Found::Leaf(*leaf),
+                Some(Err(why)) => Found::Wrong(format!("{place}, which it cites: {why}")),
+                None => Found::NotIncluded,
+            },
+            Err(e) => Found::Wrong(format!("reading {place}, which it cites: {e}")),
+        };
+        self.0.insert(at, found.clone());
+        found
+    }
+}
+
+/// Checks a client signature (01 §2.4): by a key its actor could sign with when the record
+/// was appended, and over the content and comment beside it.
+fn check_client(
+    record: &Record,
+    attestation: &Attestation,
+    (actor, key): (&str, &str),
+    what: &Verify<'_>,
+    report: &mut Report,
+) {
+    let h = record.header();
+    let answer = what.actor_keys.map_or(KeyAnswer::NotIncluded, |lookup| {
+        lookup(KeyAsked {
+            partition: what.partition,
+            actor,
+            key,
+            at: h.appended_at,
+        })
+    });
+    match answer {
+        KeyAnswer::Key(public) => match attestation.verify(record, |_| Some(public)) {
+            Ok(true) => report.signatures += 1,
+            Ok(false) => {}
+            Err(error) => report.problems.push(Problem::Signature {
+                offset: h.offset,
+                error,
+            }),
+        },
+        KeyAnswer::NotIncluded => report.unchecked += 1,
+        KeyAnswer::Refused(reason) => report.problems.push(Problem::SigningKey {
+            offset: h.offset,
+            key: key.to_string(),
+            reason,
+        }),
+    }
+}
+
 fn check_signature(record: &Record, what: &Verify<'_>, report: &mut Report) {
     let offset = record.header().offset;
     let attestation = match Attestation::of(record) {
@@ -537,14 +697,9 @@ fn check_signature(record: &Record, what: &Verify<'_>, report: &mut Report) {
     }
     match &attestation {
         Attestation::Unsigned | Attestation::Unverifiable => {}
-        Attestation::Client(_) => match what.actor_keys {
-            Some(lookup) => match attestation.verify(record, lookup) {
-                Ok(true) => report.signatures += 1,
-                Ok(false) => {}
-                Err(error) => report.problems.push(Problem::Signature { offset, error }),
-            },
-            None => report.unchecked += 1,
-        },
+        Attestation::Client { actor, signature } => {
+            check_client(record, &attestation, (actor, &signature.key), what, report);
+        }
         Attestation::Founding { .. } => {
             if offset != 0 {
                 report.problems.push(Problem::MisplacedFounding { offset });
@@ -582,7 +737,7 @@ fn check_signature(record: &Record, what: &Verify<'_>, report: &mut Report) {
 /// Offset 0 of a `config` partition is its founding record (0015 A52; 0006 A37): a `key:`
 /// record under a founding attestation, which the key chain then checks is signed by the
 /// key it registers; the instance's cites no authority, and a tenant's cites the instance's
-/// founding record. The leaf it cites is in another partition, and is not checked here.
+/// founding record. The leaf it cites is checked as every authority's is.
 fn check_founding(
     record: &Record,
     attestation: &Attestation,
@@ -606,13 +761,10 @@ fn check_founding(
         (true, Some(_)) => bad("the instance's founding record cites an authority"),
         (false, None) => bad("a tenant's founding record cites no authority"),
         (false, Some(bytes)) => {
-            let cited = scatter_log::cbor::decode(bytes).ok().and_then(|v| {
-                Some((
-                    v.get("partition")
-                        .and_then(scatter_log::cbor::Value::as_u64)?,
-                    v.get("offset").and_then(scatter_log::cbor::Value::as_u64)?,
-                ))
-            });
+            let cited = scatter_log::cbor::decode(bytes)
+                .ok()
+                .and_then(|v| Authority::from_value(&v).ok())
+                .map(|a| (a.partition, a.offset));
             if cited != Some((scatter_log::header::CONFIG_PARTITION, 0)) {
                 bad("a tenant's founding record must cite the instance's, `(instance config, 0)`");
             }
@@ -832,6 +984,7 @@ mod tests {
             instance_chain: None,
             level,
             actor_keys: None,
+            extract: None,
             part_names: None,
             is_config: false,
             withheld: None,
@@ -1234,10 +1387,12 @@ mod tests {
                 &content_bytes,
                 &comment_bytes,
             );
-            let authority = Value::map(vec![
-                (Value::text("partition"), Value::Int(0)),
-                (Value::text("offset"), Value::Int(1)),
-            ]);
+            let authority = Authority {
+                partition: 0,
+                offset: 1,
+                leaf: f.store.read(0, 1).await.unwrap().leaf(),
+            }
+            .to_value();
             let instance = instance_signature(
                 &f.key,
                 &f.chain.current().unwrap().entry.key_id,
@@ -1267,7 +1422,14 @@ mod tests {
                 d.body = Body::core(&content, &comment, &attestation).unwrap();
                 f.store.append(7, d).await.unwrap();
             }
-            let lookup = |id: &str| (id == actor_id).then_some(actor_pk);
+            let lookup = |asked: KeyAsked<'_>| {
+                assert_eq!((asked.partition, asked.actor), (7, "local:1"));
+                if asked.key == actor_id {
+                    KeyAnswer::Key(actor_pk)
+                } else {
+                    KeyAnswer::NotIncluded
+                }
+            };
             let w = Verify {
                 actor_keys: Some(&lookup),
                 ..what(&f.chain, Level::Bodies)
@@ -1282,12 +1444,106 @@ mod tests {
                     error: AttestError::BadSignature(_)
                 }
             ));
+            assert_eq!((report.authorities, report.not_included), (1, 0));
+            // A key its actor could not sign with then is a problem, whatever the
+            // signature: revoked, expired, or another actor's (01 §2.4).
+            let revoked = |_: KeyAsked<'_>| KeyAnswer::Refused("revoked".into());
+            let w = Verify {
+                actor_keys: Some(&revoked),
+                ..what(&f.chain, Level::Bodies)
+            };
+            let report = verify(&f.store, &f.cps, &w).await;
+            let refused = |offset| Problem::SigningKey {
+                offset,
+                key: actor_id.clone(),
+                reason: "revoked".into(),
+            };
+            assert_eq!(report.problems, [refused(9), refused(10)]);
             // Without actor keys, client signatures are not checked, but counted as
             // unchecked (01 §2.4, §8.3); the instance one is checked.
             let report = verify(&f.store, &f.cps, &what(&f.chain, Level::Bodies)).await;
             assert_eq!(report.signatures, 1);
             assert_eq!(report.unchecked, 2);
             assert!(report.is_clean());
+        });
+    }
+
+    /// 0040 §8; 0006 §9.5; 01 §8.5: the authority an attestation cites is the record at the
+    /// place it names, whether or not what the attestation signs is still there; one that
+    /// neither the store nor the extract has is counted, not a problem.
+    #[test]
+    fn authorities_are_checked() {
+        pollster::block_on(async {
+            let mut f = fixture().await;
+            let there = f.store.read(0, 1).await.unwrap().leaf();
+            let mut cite = async |partition, offset, leaf| {
+                let authority = Authority {
+                    partition,
+                    offset,
+                    leaf,
+                };
+                let (content, comment) = (Value::map(Vec::new()), Value::Null);
+                let mut d = draft(40);
+                d.body = Body::core(
+                    &content,
+                    &comment,
+                    &crate::attest::instance_attestation(
+                        &f.key,
+                        "instance:scatter",
+                        &authority,
+                        None,
+                        false,
+                        &content,
+                        &comment,
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+                f.store.append(7, d).await.unwrap().offset
+            };
+            let good = cite(0, 1, there).await;
+            let other = cite(0, 1, [1; 32]).await;
+            let none = cite(0, 99, there).await;
+            let elsewhere = cite(6, 3, [6; 32]).await;
+            let wrong = |report: &Report| -> Vec<(u64, String)> {
+                let mut out = Vec::new();
+                for p in &report.problems {
+                    if let Problem::Authority { offset, reason } = p {
+                        out.push((*offset, reason.clone()));
+                    }
+                }
+                out
+            };
+            // The content of the first is gone, and with it the signature, not the citation.
+            f.store.erase_parts(7, good, &[CONTENT]).await.unwrap();
+            let report = verify(&f.store, &f.cps, &what(&f.chain, Level::Bodies)).await;
+            assert_eq!((report.authorities, report.not_included), (1, 1));
+            let found = wrong(&report);
+            assert_eq!(found.len(), 2, "{found:?}");
+            assert_eq!(found[0].0, other);
+            assert!(found[0].1.contains("not the one it cites"), "{found:?}");
+            assert_eq!(found[1].0, none);
+            assert!(found[1].1.contains("no record stands"), "{found:?}");
+            // An extract stands for the partition the store lacks, and only for that one.
+            for (carried, count, problems) in [
+                (Ok([6; 32]), 2, 2),
+                (Ok([9; 32]), 1, 3),
+                (Err("a proof that fails".to_string()), 1, 3),
+            ] {
+                let extract = Extract::from([((6, 3), carried), ((0, 99), Ok(there))]);
+                let w = Verify {
+                    extract: Some(&extract),
+                    ..what(&f.chain, Level::Bodies)
+                };
+                let report = verify(&f.store, &f.cps, &w).await;
+                assert_eq!((report.authorities, report.not_included), (count, 0));
+                let found = wrong(&report);
+                assert_eq!(found.len(), problems, "{found:?}");
+                assert!(problems == 2 || found[2].0 == elsewhere, "{found:?}");
+            }
+            // Level 1 reads no attestation.
+            let report = verify(&f.store, &f.cps, &what(&f.chain, Level::Structure)).await;
+            assert_eq!((report.authorities, report.not_included), (0, 0));
         });
     }
 }

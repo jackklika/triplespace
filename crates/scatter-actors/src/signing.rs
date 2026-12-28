@@ -16,6 +16,7 @@
 //! The **key ID** is the Base32z (z-base-32) encoding of the SHA-256 of the public key,
 //! the text form 0006 §2 gives identifiers.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -110,6 +111,10 @@ pub enum SigningError {
     /// The key is outside its validity, or revoked.
     #[error("signing key `{0}` is not valid at {1}")]
     NotValid(String, Timestamp),
+    /// Another actor registered the key first, and a key signs for one actor
+    /// (`ts-signing-key-taken`).
+    #[error("signing key `{0}` signs for another actor")]
+    OtherActor(String),
     /// The signature does not verify (`ts-bad-signature`).
     #[error("the signature does not verify against key `{0}`")]
     BadSignature(String),
@@ -215,6 +220,91 @@ pub fn verify_submitted(
     key.verify(message, signature, at)
 }
 
+/// The signing keys of a tenant's actors through time (01 §2.4), folded from the
+/// `scatter:v0/key` records of its `actors` partition in log order: what tells whether a
+/// signature already in the log was by a key its actor held when the record was appended,
+/// as [`verify_submitted`] tells it of one about to be. A key signs for the actor that
+/// registered it first, and a later record of the same key changes its validity or revokes
+/// it from the time that record was appended, not before.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeyHistory {
+    keys: BTreeMap<String, Held>,
+}
+
+/// One key: the actor it signs for, and that actor's records of it with when each was
+/// appended, in log order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Held {
+    actor: String,
+    records: Vec<(Timestamp, KeyRecord)>,
+}
+
+impl KeyHistory {
+    /// An empty history.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds the next record in log order: `actor`'s, appended at `at`. Another actor's
+    /// record of a key somebody registered before is passed over: it gives that actor
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// A record that is not consistent with itself ([`KeyRecord::validate`]).
+    pub fn push(
+        &mut self,
+        actor: &str,
+        at: Timestamp,
+        record: KeyRecord,
+    ) -> Result<(), SigningError> {
+        record.validate()?;
+        let held = self
+            .keys
+            .entry(record.key_id.clone())
+            .or_insert_with(|| Held {
+                actor: actor.to_string(),
+                records: Vec::new(),
+            });
+        if held.actor == actor {
+            held.records.push((at, record));
+        }
+        Ok(())
+    }
+
+    /// The public key of `actor`'s key `key_id`, where it could sign at `at`: by the
+    /// actor's last record of it appended by then.
+    ///
+    /// # Errors
+    ///
+    /// [`SigningError::NoKey`] for a key no record names, [`SigningError::OtherActor`] for
+    /// one that signs for somebody else, and [`SigningError::NotValid`] for one that was
+    /// not yet registered, had expired or was revoked by `at`.
+    pub fn key_at(
+        &self,
+        actor: &str,
+        key_id: &str,
+        at: Timestamp,
+    ) -> Result<PublicKey, SigningError> {
+        let held = self
+            .keys
+            .get(key_id)
+            .ok_or_else(|| SigningError::NoKey(key_id.to_string()))?;
+        if held.actor != actor {
+            return Err(SigningError::OtherActor(key_id.to_string()));
+        }
+        held.records
+            .iter()
+            .rev()
+            .find(|(appended, _)| *appended <= at)
+            .map(|(_, record)| record)
+            .filter(|record| record.is_valid_at(at))
+            .map(|record| record.public_key)
+            .ok_or_else(|| SigningError::NotValid(key_id.to_string(), at))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,5 +399,57 @@ mod tests {
         assert!(json.contains("\"alg\":\"ed25519\"") && !json.contains("revoked"));
         let back: KeyRecord = serde_json::from_str(&json).unwrap();
         assert_eq!(back, r);
+    }
+
+    /// 01 §2.4; 0024 A32: what was signed is judged by the key as it stood then: a
+    /// revocation or a new expiry changes nothing signed before it, and a key signs for
+    /// the actor that registered it first.
+    #[test]
+    fn a_history_answers_for_the_time_asked() {
+        let (_, pk) = keypair(1);
+        let reg = KeyRecord::register(pk, Timestamp(100), Some(Timestamp(200))).unwrap();
+        let id = reg.key_id.clone();
+        let mut keys = KeyHistory::new();
+        keys.push("w:1", Timestamp(100), reg.clone()).unwrap();
+        let longer = KeyRecord {
+            valid_until: Some(Timestamp(400)),
+            ..reg.clone()
+        };
+        keys.push("w:1", Timestamp(150), longer.clone()).unwrap();
+        // Another actor that registers the same key is given nothing by it.
+        keys.push("w:2", Timestamp(160), longer.clone()).unwrap();
+        keys.push("w:1", Timestamp(300), longer.revoke()).unwrap();
+        let at = |t| keys.key_at("w:1", &id, Timestamp(t));
+        assert_eq!(
+            at(99),
+            Err(SigningError::NotValid(id.clone(), Timestamp(99)))
+        );
+        assert_eq!(at(100), Ok(pk));
+        assert_eq!(at(250), Ok(pk), "the expiry was moved before it passed");
+        assert_eq!(at(299), Ok(pk));
+        assert_eq!(
+            at(300),
+            Err(SigningError::NotValid(id.clone(), Timestamp(300)))
+        );
+        assert_eq!(
+            keys.key_at("w:2", &id, Timestamp(170)),
+            Err(SigningError::OtherActor(id.clone()))
+        );
+        assert_eq!(
+            keys.key_at("w:1", "other", Timestamp(170)),
+            Err(SigningError::NoKey("other".into()))
+        );
+        // Before the expiry was moved, it stood as registered.
+        let mut first = KeyHistory::new();
+        first.push("w:1", Timestamp(100), reg.clone()).unwrap();
+        assert_eq!(
+            first.key_at("w:1", &id, Timestamp(200)),
+            Err(SigningError::NotValid(id, Timestamp(200)))
+        );
+        let forged = KeyRecord {
+            key_id: "forged".into(),
+            ..reg
+        };
+        assert!(first.push("w:1", Timestamp(110), forged).is_err());
     }
 }

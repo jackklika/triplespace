@@ -1,20 +1,26 @@
 //! Bundles of the log for publication and backup (0006 §9.1, §9.2; 0103 §1): what both
 //! `triplespace export` and the dump's public bundle need. The partitions and their
-//! origins, the instance's `key:` records, and [`Reader`], which decides what an export
-//! leaves out of each record for a reader (0006 A30, A31).
+//! origins, the instance's `key:` records, [`Reader`], which decides what an export
+//! leaves out of each record for a reader (0006 A30, A31), and [`write()`], which writes the
+//! bundle with its extract: the records its own rest on that it does not hold (01 §8.5).
 
-use scatter_actors::{Effective, ReadDecision, Timestamp, read_decision};
-use scatter_integrity::bundle::Withhold;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use scatter_actors::{Effective, KeyRecord, ReadDecision, Timestamp, read_decision};
+use scatter_integrity::bundle::{BundlePartition, Needs, Withhold, add_extract, export_scoped};
 use scatter_integrity::checkpoint::{instance_origin, tenant_origin};
 use scatter_integrity::keys::KeyChain;
+use scatter_integrity::records::{Entry, RecordsPartition};
 use scatter_log::body::{ATTESTATION, COMMENT, CONTENT, CORE_PARTS, MAX_PARTS};
 use scatter_log::header::CONFIG_PARTITION;
 use scatter_log::record::Record;
 use scatter_log::store::Slot;
-use scatter_log_postgres::{PgClient, checkpoints};
-use tokio_postgres::GenericClient;
+use scatter_log_postgres::{PgClient, checkpoints, log, merkle};
 use tokio_postgres::types::ToSql;
+use tokio_postgres::{GenericClient, Transaction};
 use triplespace_projections::acl_read;
+use triplespace_projections::actors::payload;
 use triplespace_projections::common::{PAYLOAD_CHANGESET, Partitions};
 
 pub use scatter_integrity::checkpoint::host_of;
@@ -638,6 +644,234 @@ pub async fn published<C: GenericClient>(
             PartitionRef::Name(name) => r.name == name,
         })
         .filter(|r| r.export == "public" && !reader.viewer.hidden.graphs.contains(&r.name)))
+}
+
+/// A bundle to write.
+#[derive(Clone, Copy)]
+pub struct Plan<'a> {
+    /// The tenant whose partitions these are; the whole instance's for `None`.
+    pub tenant: Option<&'a str>,
+    /// The partitions.
+    pub partitions: &'a [BundlePartition],
+    /// The scope: `backup`, or `export` for what an anonymous reader may read.
+    pub scope: &'a str,
+    /// What to leave out of each `(partition, offset)`.
+    pub withhold: &'a BTreeMap<(u64, u64), Withhold>,
+    /// Whose view an export is: its reader decides what the extract shows too.
+    pub reader: Option<&'a Reader>,
+    /// The farm's host, for a partition whose row records no origin ([`origin_of`]).
+    pub farm_host: &'a str,
+    /// When, microseconds since the epoch.
+    pub created: u64,
+    /// The directory, which must not exist or be empty.
+    pub dest: &'a Path,
+}
+
+/// Writes a bundle from one snapshot, with the key chain that signs its partitions (the
+/// tenant's own, or the instance's; 01 §4.3) and its extract (01 §8.5).
+///
+/// # Errors
+///
+/// A database or file system failure, or a log the bundle cannot be written from.
+pub async fn write(tx: &Transaction<'_>, plan: &Plan<'_>) -> Result<(), String> {
+    let s = |e: &dyn std::fmt::Display| e.to_string();
+    let keys = key_records(tx, plan.tenant).await?;
+    let needs = export_scoped(
+        &log::PgLog::new(tx),
+        &checkpoints::PgCheckpoints::new(tx),
+        plan.partitions,
+        &keys,
+        plan.created,
+        plan.dest,
+        plan.scope,
+        plan.withhold,
+    )
+    .await
+    .map_err(|e| s(&e))?;
+    // Under a chain that does not verify nothing can be proved, and the bundle says so.
+    let Ok(chain) = KeyChain::from_records(&keys) else {
+        return Ok(());
+    };
+    let extract = extract(tx, plan, &needs, &chain).await?;
+    if !extract.is_empty() {
+        add_extract(plan.dest, &extract).map_err(|e| s(&e))?;
+    }
+    Ok(())
+}
+
+/// The records a bundle's own rest on that it does not hold (01 §8.5; 08 §6.2), each
+/// proved against its partition's latest checkpoint.
+///
+/// - **The authorities** its attestations cite, from the instance's partitions, never
+///   another tenant's. The operator who acted does not leave the instance: the attestation
+///   is always withheld. An export is public and the instance `log` is not, so there an
+///   authority of a partition that is not `public` keeps its header and its parts' leaves,
+///   which is all a citation is checked against.
+/// - **The key records** its client signatures are checked against (01 §2.4), where it does
+///   not hold the tenant's `actors`: every record of a key that signs in it, whoever
+///   registered it, with nothing but the key itself, and that as its reader may read it.
+async fn extract(
+    tx: &Transaction<'_>,
+    plan: &Plan<'_>,
+    needs: &Needs,
+    chain: &KeyChain,
+) -> Result<Vec<RecordsPartition>, String> {
+    // implements 0006 §9.5 (A76)
+    let mut out = Vec::new();
+    for (&partition, offsets) in &needs.authorities {
+        let Some(row) = partition_row(tx, partition).await? else {
+            continue;
+        };
+        if !row.tenant.is_empty() && Some(row.tenant.as_str()) != plan.tenant {
+            continue;
+        }
+        let shown = if plan.scope == "export" && row.export != "public" {
+            Withhold::AllParts
+        } else {
+            Withhold::Parts(vec![ATTESTATION])
+        };
+        let offsets: Vec<u64> = offsets.iter().copied().collect();
+        let withhold = offsets
+            .iter()
+            .map(|&o| ((partition, o), shown.clone()))
+            .collect();
+        out.push(prove(tx, &row, plan.farm_host, offsets, &withhold, Some(chain)).await?);
+    }
+    if let Some(tenant) = plan.tenant
+        && !needs.keys.is_empty()
+        && !plan.partitions.iter().any(|p| p.name == "actors")
+        && let Some(row) = partition_rows(tx, Some(tenant))
+            .await?
+            .into_iter()
+            .find(|r| r.name == "actors")
+    {
+        let offsets = signing_key_records(tx, tenant, row.partition, needs).await?;
+        let mut withhold: BTreeMap<_, _> = offsets
+            .iter()
+            .map(|&o| {
+                (
+                    (row.partition, o),
+                    Withhold::Parts(vec![COMMENT, ATTESTATION]),
+                )
+            })
+            .collect();
+        if let Some(reader) = plan.reader {
+            let ids = [scatter_log_postgres::ids::partition_to_db(row.partition)];
+            let hidden = reader
+                .decide(tx, tenant, &ids, Offsets::At(&offsets))
+                .await?;
+            for (at, w) in hidden {
+                match (withhold.get_mut(&at), w) {
+                    (Some(Withhold::Parts(parts)), Withhold::Parts(more)) => parts.extend(more),
+                    (Some(shown), w) => *shown = w,
+                    (None, _) => {}
+                }
+            }
+        }
+        if !offsets.is_empty() {
+            out.push(prove(tx, &row, plan.farm_host, offsets, &withhold, Some(chain)).await?);
+        }
+    }
+    Ok(out)
+}
+
+/// The offsets in a tenant's `actors` of every record of the keys `needs` names, whoever
+/// registered them, since a key signs for the first that did (0024 A32).
+async fn signing_key_records(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    actors: u64,
+    needs: &Needs,
+) -> Result<Vec<u64>, String> {
+    let keys: Vec<String> = needs.keys.iter().cloned().collect();
+    let holders = triplespace_projections::queries::actors::signing_key_holders(tx, tenant, &keys)
+        .await
+        .map_err(|e| format!("reading view.signing_key: {e}"))?;
+    let mut offsets = Vec::new();
+    for actor in holders {
+        let records = log::read_by_key(tx, actors, &actor)
+            .await
+            .map_err(|e| e.to_string())?;
+        offsets.extend(
+            records
+                .iter()
+                .filter(|(_, r)| {
+                    signing_key(r).is_some_and(|(_, key)| needs.keys.contains(&key.key_id))
+                })
+                .map(|(offset, _)| *offset),
+        );
+    }
+    offsets.sort_unstable();
+    Ok(offsets)
+}
+
+/// The actor a `scatter:v0/key` record is keyed by and the key it says, where it is one
+/// whose content is there and reads.
+#[must_use]
+pub fn signing_key(record: &Record) -> Option<(&str, KeyRecord)> {
+    let h = record.header();
+    if h.payload_type != payload::KEY {
+        return None;
+    }
+    let content = record.body().content().value().ok()??;
+    Some((
+        h.key.as_deref()?,
+        scatter_log::cbor::from_value(content).ok()?,
+    ))
+}
+
+/// The records of a partition at `offsets`, ascending, each as `withhold` leaves it and
+/// with its inclusion proof against the partition's latest checkpoint. One past that
+/// checkpoint is left out and listed as pending; and where `chain` is given and none of its
+/// keys signed the checkpoint, every one is, until the partition is signed again.
+///
+/// # Errors
+///
+/// A database failure, or a part index a body does not have.
+pub(crate) async fn prove<C: PgClient + GenericClient>(
+    client: &C,
+    row: &PartitionRow,
+    farm_host: &str,
+    offsets: Vec<u64>,
+    withhold: &BTreeMap<(u64, u64), Withhold>,
+    chain: Option<&KeyChain>,
+) -> Result<RecordsPartition, String> {
+    let s = |e: &dyn std::fmt::Display| e.to_string();
+    // The recorded origin (01 §4.2; 0006 A29), which the checkpoint, if any, carries.
+    let origin = origin_of(client, row, farm_host).await?;
+    let checkpoint = checkpoints::latest(client, row.partition)
+        .await
+        .map_err(|e| s(&e))?
+        .filter(|cp| chain.is_none_or(|c| cp.verify(&origin, &c.verifiers(&origin)).is_ok()));
+    let size = checkpoint.as_ref().map_or(0, |c| c.checkpoint.size);
+    let (covered, pending): (Vec<u64>, Vec<u64>) = offsets.into_iter().partition(|&o| o < size);
+    let (nodes, paths) = if covered.is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        merkle::proofs(client, row.partition, &covered, size)
+            .await
+            .map_err(|e| s(&e))?
+    };
+    let mut entries = Vec::with_capacity(covered.len());
+    for (&offset, path) in covered.iter().zip(paths) {
+        let slot = log::read(client, row.partition, offset)
+            .await
+            .map_err(|e| s(&e))?;
+        entries.push(Entry {
+            offset,
+            shown: redact(slot, withhold.get(&(row.partition, offset)))?,
+            path: path.into_iter().map(|i| i as u64).collect(),
+        });
+    }
+    Ok(RecordsPartition {
+        partition: row.partition,
+        name: row.name.clone(),
+        origin,
+        checkpoint,
+        nodes: nodes.into_iter().map(|(_, _, h)| h).collect(),
+        entries,
+        pending,
+    })
 }
 
 pub use scatter_integrity::records::Shown;

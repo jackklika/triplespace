@@ -434,6 +434,7 @@ async fn two_tenants_on_one_instance() {
                 instance_chain: Some(&chain),
                 level: scatter_integrity::Level::Bodies,
                 actor_keys: None,
+                extract: None,
                 part_names: None,
                 is_config,
                 withheld: None,
@@ -451,12 +452,20 @@ async fn two_tenants_on_one_instance() {
                         | scatter_integrity::Problem::MisplacedFounding { .. }
                         | scatter_integrity::Problem::NotFounded { .. }
                         | scatter_integrity::Problem::StaleInstanceKey { .. }
+                        | scatter_integrity::Problem::Authority { .. }
                 )
             })
             .collect();
         assert!(bad.is_empty(), "{partition:#x}: {bad:?}");
         assert!(
             !signed || report.signatures > 0,
+            "{partition:#x}: {report:?}"
+        );
+        // 0040 §8: and every authority they cite is the record it is said to be, in the
+        // instance's partitions, which this store holds.
+        assert_eq!(
+            (report.authorities > 0, report.not_included),
+            (signed, 0),
             "{partition:#x}: {report:?}"
         );
     }

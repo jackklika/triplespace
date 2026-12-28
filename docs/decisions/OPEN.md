@@ -32,6 +32,8 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0006 A73](0006-log-integrity-and-erasure.md#a73-key-repair-gives-a-tenants-key-chain-the-rotations-it-missed) | 2026-12-27 | `key repair` gives a tenant's key chain the rotations it missed |
 | [0006 A74](0006-log-integrity-and-erasure.md#a74-the-server-signs-checkpoints-and-segment-manifests-by-itself) | 2026-12-27 | The server signs checkpoints and segment manifests by itself |
 | [0006 A75](0006-log-integrity-and-erasure.md#a75-the-log-names-the-one-database-it-is-signed-in-and-only-two-commands-make-a-key) | 2026-12-27 | The log names the one database it is signed in, and only two commands make a key |
+| [0006 A76](0006-log-integrity-and-erasure.md#a76-a-bundle-carries-the-records-its-own-rest-on-and-verify-checks-against-them) | 2026-12-28 | A bundle carries the records its own rest on, and `verify` checks against them |
+| [0006 A77](0006-log-integrity-and-erasure.md#a77-chapter-01-says-that-an-erased-uploads-bytes-are-destroyed) | 2026-12-28 | Chapter 01 says that an erased upload's bytes are destroyed |
 | [0008 A55](0008-namespaces-and-document-pages.md#a55-the-site-is-told-the-wikis-names-for-registered-namespaces) | 2026-12-06 | The site is told the wiki's names for registered namespaces |
 | [0009 A17](0009-keyed-entity-types-and-domain.md#a17-only-same-as-with-a-keyword-or-notation-is-refused) | 2026-11-20 | Only `same-as` with a keyword or notation is refused |
 | [0010 A49](0010-site-ui.md#a49-the-compare-form-and-the-diff-views-the-calls-made-building-them) | 2026-11-04 | The compare form and the diff views: the calls made building them |
@@ -104,6 +106,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0024 A31](0024-subsidiary-accounts.md#a31-signing-keys-and-signed-entity-writes-as-built) | 2026-12-17 | Signing keys and signed entity writes as built |
 | [0024 A35](0024-subsidiary-accounts.md#a35-what-building-the-reservation-settled) | 2026-12-18 | What building the reservation settled |
 | [0024 A37](0024-subsidiary-accounts.md#a37-grants-for-uploading) | 2026-12-18 | Grants for uploading |
+| [0024 A38](0024-subsidiary-accounts.md#a38-a-change-to-a-signing-key-waits-for-the-writes-it-signs) | 2026-12-28 | A change to a signing key waits for the writes it signs |
 | [0026 A8](0026-sitelinks.md#a8-a-stray-does-not-gain-an-escape-from-a-decoded-digit) | 2026-11-06 | A stray `%` does not gain an escape from a decoded digit |
 | [0029 A11](0029-resolver-namespaces.md#a11-a-doi-is-percent-decoded-only-when-written-as-a-uri) | 2026-11-06 | A DOI is percent-decoded only when written as a URI |
 | [0029 A12](0029-resolver-namespaces.md#a12-resolver-pages-and-get-resolve-as-built) | 2026-11-22 | Resolver pages and `GET /resolve`, as built |
@@ -124,6 +127,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0039 A27](0039-files-and-media.md#a27-a-public-export-carries-no-bytes-and-withholds-file-versions-as-the-public-sees-them) | 2026-12-19 | A public export carries no bytes and withholds file versions as the public sees them |
 | [0040 A11](0040-instance-prerogatives.md#a11-one-instanceact-event-and-acts-opened-on-the-unit-of-work) | 2026-12-13 | One `instance/act` event, and acts opened on the unit of work |
 | [0040 A13](0040-instance-prerogatives.md#a13-a-tenants-surrogates-are-its-actors-and-strict-names-needs-the-instance-key) | 2026-12-14 | A tenant's surrogates are its actors, and strict names needs the instance key |
+| [0040 A15](0040-instance-prerogatives.md#a15-what-a-public-export-shows-of-an-authority) | 2026-12-28 | What a public export shows of an authority |
 | [0042 A22](0042-template-expansion-and-parsoid.md#a22-which-template-drew-a-block) | 2026-11-04 | Which template drew a block |
 | [0042 A24](0042-template-expansion-and-parsoid.md#a24-arguments-and-calls-inside-references) | 2026-12-17 | Arguments, and calls inside references |
 | [0046 A14](0046-primary-tenant.md#a14-how-a-load-names-its-account) | 2026-12-13 | How a load names its account |

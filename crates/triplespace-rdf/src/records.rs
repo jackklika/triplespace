@@ -9,15 +9,15 @@
 use std::collections::BTreeMap;
 
 use scatter_integrity::bundle::Withhold;
-use scatter_integrity::records::{Entry, RecordsExport, RecordsPartition};
-use scatter_log_postgres::{PgClient, checkpoints, ids, log, merkle};
+use scatter_integrity::records::RecordsExport;
+use scatter_log_postgres::{PgClient, ids};
 use tokio_postgres::GenericClient;
 use triplespace_projections::common::Partitions;
 use triplespace_projections::common::target_kind;
 
 pub use scatter_integrity::records::{MEDIA_TYPE, RecordsExport as Export};
 
-use crate::bundle::{Offsets, PartitionRef, Reader, key_records, origin_of, published, redact};
+use crate::bundle::{Offsets, PartitionRef, Reader, key_records, prove, published};
 use crate::xml::{cap_of, one_past};
 
 /// What to export: pages and local entities, each with the text it was asked by.
@@ -203,38 +203,11 @@ pub async fn build<C: Partitions + GenericClient>(
         };
         offsets.sort_unstable();
         offsets.dedup();
-        let checkpoint = checkpoints::latest(client, row.partition)
-            .await
-            .map_err(db)?;
-        let size = checkpoint.as_ref().map_or(0, |c| c.checkpoint.size);
-        let (covered, pending): (Vec<u64>, Vec<u64>) = offsets.into_iter().partition(|&o| o < size);
-        // The recorded origin (01 §4.2; 0006 A29), which the checkpoint, if any, carries.
-        let origin = origin_of(client, row, "").await.map_err(db)?;
-        let (nodes, paths) = if covered.is_empty() {
-            (Vec::new(), Vec::new())
-        } else {
-            merkle::proofs(client, row.partition, &covered, size)
+        partitions.push(
+            prove(client, row, "", offsets, &withhold, None)
                 .await
-                .map_err(db)?
-        };
-        let mut entries = Vec::with_capacity(covered.len());
-        for (&offset, path) in covered.iter().zip(paths) {
-            let slot = log::read(client, row.partition, offset).await.map_err(db)?;
-            entries.push(Entry {
-                offset,
-                shown: redact(slot, withhold.get(&(row.partition, offset))).map_err(db)?,
-                path: path.into_iter().map(|i| i as u64).collect(),
-            });
-        }
-        partitions.push(RecordsPartition {
-            partition: row.partition,
-            name: row.name.clone(),
-            origin,
-            checkpoint,
-            nodes: nodes.into_iter().map(|(_, _, h)| h).collect(),
-            entries,
-            pending,
-        });
+                .map_err(db)?,
+        );
     }
     Ok(RecordsExport {
         created,

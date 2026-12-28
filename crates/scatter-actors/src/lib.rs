@@ -85,7 +85,9 @@ pub use membership::{
     memberships_as_of,
 };
 pub use ratelimit::{Limit, RateLimitPolicy};
-pub use signing::{KeyRecord, PublicKey, SigningError, current_keys, key_id, verify_submitted};
+pub use signing::{
+    KeyHistory, KeyRecord, PublicKey, SigningError, current_keys, key_id, verify_submitted,
+};
 pub use surrogate::{ActorSurrogates, InMemoryActorSurrogates};
 pub use tenancy::{Preset, TenancyError, TenancyPolicy, TenancyRegistry, observe_policy_reads};
 pub use time::Timestamp;
