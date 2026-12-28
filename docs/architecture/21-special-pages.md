@@ -365,7 +365,7 @@ The REST routes `GET /nuke/preview` and `POST /nuke`, and the revert `POST /jobs
 
 ### 4.2 Special:Export
 
-*Sources: [0047](../decisions/0047-special-pages.md) §8.1, A37.*
+*Sources: [0047](../decisions/0047-special-pages.md) §8.1, A37; [0130](../decisions/0130-leaving-for-mediawiki.md) §7.*
 
 **`Special:Export` keeps MediaWiki's form and parameters:**
 
@@ -379,17 +379,18 @@ The form reads what the wiki allows (`export.from_namespaces`, `export.history`)
 
 **The default format is MediaWiki XML**, export schema version 0.11, which carries content models and slots.
 
-- **Pages.** Each page record is a `<revision>`, with the content model and format the revision had ([0041](../decisions/0041-content-models.md)): the `create`'s model, then each `edit`'s change, walked as the records are written, the page's current model standing where the records that set it are withheld; `<origin>` is the revision's own ID and `<sha1>` is computed over the text ([0047](../decisions/0047-special-pages.md) A35, A37).
+- **It is written for a stock MediaWiki.** What only Triplespace has is written as what MediaWiki or Wikibase has in its place ([08](08-tenants-and-instances.md) §6.10), so that `Special:Import` and `importDump.php` read the document to its end, which one page of a model they do not know would stop. So a table is a `json` page and a Markdown page a `text` one, wherever the document goes, another Triplespace included: `records` (§4.4) is the format that keeps what is Triplespace's.
+
+- **Pages.** Each page record is a `<revision>`, with the content model and format the revision had ([0041](../decisions/0041-content-models.md)), or the model that stands for it in MediaWiki: the `create`'s model, then each `edit`'s change, walked as the records are written, the page's current model standing where the records that set it are withheld; `<origin>` is the revision's own ID and `<sha1>` is computed over the text ([0047](../decisions/0047-special-pages.md) A35, A37).
   - A part hidden from the viewer is written as MediaWiki writes revision-deleted content (`<text deleted="deleted"/>`, and likewise `comment` and `contributor`). An erased part is written the same way. What is hidden is decided as the `records` format decides it (§4.4): a record withheld whole is left out, and a page or entity with nothing left is reported missing, as one that does not exist is ([0047](../decisions/0047-special-pages.md) A35).
   - Full history is governed by `export.history` (default on) and `export.max_history` (revisions per page, default 1,000), MediaWiki's `$wgExportAllowHistory` and `$wgExportMaxHistory`.
 - **Templates and modules.** With `templates`, the pages that `view.transclusion` lists for the selection ([0042](../decisions/0042-template-expansion-and-parsoid.md) §10) are added. Until `view.transclusion` is built, the parameter is accepted and the response says that no templates were added, rather than refusing or guessing ([0047](../decisions/0047-special-pages.md) A33).
 - **Local entities** are exported as Wikibase exports entity pages. The model is `wikibase-item` or `wikibase-property` (a lexeme's or a keyed type's otherwise, with its namespace). Each revision is one local change set, and its text is the canonical JSON of the entity's **local-graph** state at that revision ([wikibase-compat.md](../api/wikibase-compat.md)), read by the export job as one row of `view.entity_revision` per revision ([18](18-api.md) §1.3) and folded into the XML there, never on the request path; until the job exists, the streaming export reads the rows on the request path, as `records` does ([0047](../decisions/0047-special-pages.md) A35). A local redirect's text is Wikibase's `{"entity", "redirect"}`. The revisions exported per entity are capped by a separate limit, lower than `export.max_history` for pages, since each entity revision is a whole state rather than a text. A MediaWiki Wikibase with free IDs can import them, which is the reverse of adoption ([0035](../decisions/0035-adopting-a-wikibase.md); [05](05-providers-and-ingest.md)).
-- **Foreign entities are not exported.** Their content is upstream's. `Special:EntityData` serves their resolved view.
+- **Another wiki's entities are written as stand-ins**, local entities with numbers of their own ([08](08-tenants-and-instances.md) §6.10): those the exported entities name, and one asked for by its ID that the tenant has made statements about. Their own content is upstream's and is not exported; `Special:EntityData` serves their resolved view. The pages that give them their upstream IDs are left out, since the wiki that reads the document has no namespace for them.
+- **Talk pages** are wikitext, with a revision for each revision of their threads that the reader may read, under the limits of a page's history; a thread asked for by its own title is a page of its own.
 - **Mirrored pages** are written as their latest revision, marked foreign ([13](13-mirrored-pages.md) §2.6), once the `pages/{repo}` partition is projected; it is not yet, so none is written ([0047](../decisions/0047-special-pages.md) A35).
 - **Files.** With `files`, file versions are added as `<upload>` elements with their contents, which 0039 §14's import accepts ([12](12-files-and-media.md)). The total is capped by `export.max_bytes`. Over the cap, URLs are written in place of contents.
-- **Not in the XML:**
-  - page statements ([0038](../decisions/0038-page-metadata-and-categories.md) §1), which no Wikibase slot carries and which the XML never carries as a slot of its own: they travel in `records` only (§4.4; [0047](../decisions/0047-special-pages.md) A32);
-  - threads and composite talk pages. They are left out by default, and with `threads` they are written with their own content models, which a MediaWiki importer refuses.
+- **Not in the XML:** page statements ([0038](../decisions/0038-page-metadata-and-categories.md) §1), which no Wikibase slot carries and which the XML never carries as a slot of its own: they travel in `records` only (§4.4; [0047](../decisions/0047-special-pages.md) A32) until they are built and have a form here ([08](08-tenants-and-instances.md) §6.10).
 
 The `export.*` settings are tenant `site` settings, by the rule for a dotted key named without a scope ([23](23-configuration-and-registry.md)).
 

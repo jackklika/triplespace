@@ -13,9 +13,9 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use triplespace_cli::{
     accounts, adopt, backup_key, blobs, challenge, compact, credential, dump, env_file, fetch,
-    follow, forwarder, import_pages, instance, job, key, log_bundle, logins, oauth_client,
-    provider, provision, reconcile, registry, restore, rights, role, settings, setup, source,
-    sparql_sync, status, sync, tenant, worker,
+    follow, forwarder, import_pages, instance, job, key, log_bundle, logins, mediawiki_dump,
+    oauth_client, provider, provision, reconcile, registry, restore, rights, role, settings, setup,
+    source, sparql_sync, status, sync, tenant, worker,
 };
 
 /// Triplespace: a Wikibase as an append-only log.
@@ -158,6 +158,9 @@ enum Command {
     },
     /// Write a tenant's dumps: the resolved view and the local graph (02 §4.1).
     Dump(dump::Dump),
+    /// Write a whole tenant as a MediaWiki dump that a stock MediaWiki with Wikibase can
+    /// import: the way out, should Triplespace fail (0130).
+    MediawikiDump(mediawiki_dump::MediawikiDump),
     /// Sign every partition's new head and unsigned full segments (0006 §6).
     Checkpoint(log_bundle::Checkpoint),
     /// Write a bundle of the log (0006 §9.1, §9.2; 0103 §1).
@@ -273,6 +276,7 @@ async fn run() -> Result<()> {
         Command::Group { command } => rights::run_group(command).await,
         Command::Acl { command } => rights::run_acl(command).await,
         Command::Dump(args) => dump::run(args).await,
+        Command::MediawikiDump(args) => mediawiki_dump::run(args).await,
         Command::Checkpoint(args) => log_bundle::run_checkpoint(args).await,
         Command::Export(args) => log_bundle::run_export(args).await,
         Command::Verify(args) => log_bundle::run_verify(args).await,

@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-30
-- **Updated:** 2026-12-07 (A44)
+- **Updated:** 2026-12-28 (A45)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0019](0019-discussions.md), [0021](0021-notifications.md), [0028](0028-tenancy-policy.md), [0034](0034-frontend-stack.md), [0038](0038-page-metadata-and-categories.md), [0039](0039-files-and-media.md), [0040](0040-instance-prerogatives.md)
 
@@ -518,3 +518,12 @@ Replaced text: 03 §4.10, the table's columns and the sentence on `articles`.
 - **Source:** Direct: Claude, while testing Nuke against restricted pages, 2026-12-07; confirmed by James, 2026-12-07
 - **Change:** extends §7
 - **Summary:** What a confidential restriction keeps from the administrator is no candidate: the preview does not list or count it, a pattern cannot find it, and the job, which reads as its actor, leaves it alone without a word. Where the administrator may read a restricted target, Nuke acts on it as on any other, and what it writes where everyone reads names none: an item of the finish record's `left` under a confidential restriction carries its ID and reason with an empty title. A deletion the job writes goes over the target's ACL as it stands, as `action=delete` writes it, so the target's other restrictions stay and a confidential one is kept beside the deletion group; before, the job wrote a fresh ACL, which made a deleted confidential page readable by the deletion group and named it in the public deletion log. Reverting a job deletes what it created the same way. Chapter text: 21 §4.1.
+
+### A45. MediaWiki XML is written for a stock MediaWiki
+
+- **Date:** 2026-12-28
+- **Source:** 0130 §7
+- **Change:** amends §8.1
+- **Summary:** The XML of `Special:Export`, `POST /export`, the export job and `action=query&export` writes what only Triplespace has as what MediaWiki or Wikibase has in its place, always: before, a page of a model MediaWiki does not have, or an item that named another wiki's property, stopped the importer. Other wikis' entities are written as stand-ins, where they were left out, and talk pages as wikitext, where they were left out or, with `threads`, written with models an importer refuses. `threads` is gone. `records` is unchanged. Chapter text: 21 §4.2, 08 §6.10.
+
+Replaced text: 21 §4.2, the paragraphs on foreign entities and on what is not in the XML.

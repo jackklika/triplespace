@@ -377,6 +377,60 @@ B's instance attestation signs it ([0040](../decisions/0040-instance-prerogative
 
 **A recovered continuation waits.** B serves the tenant at once. But readers on other instances act on a `recovered` continuation only after the set's `delay` has passed since its first witnessed checkpoint, or since its own time if the tenant has no witnesses ([01](01-log-and-records.md) §4.3). Within the delay, a `continuation-cancel:{n}` record signed by `k` keys of the authorizing set voids it, whichever instance appends it. The old host's key can neither cancel nor contest it: leaving a host without its consent is what recovery keys are for.
 
+### 6.9 Leaving for MediaWiki
+
+*Sources: [0130](../decisions/0130-leaving-for-mediawiki.md) §1, §5.*
+
+**A tenant can be written whole as a MediaWiki dump that a stock MediaWiki with Wikibase imports**, so that a wiki is not lost if Triplespace is. `triplespace mediawiki-dump --tenant {slug} --out {directory}` reads the database, or a replica of it, in one snapshot, and needs no server. It writes every document page, talk page and local entity with full history, as `Special:Export` writes a revision ([21](21-special-pages.md) §4.2) but with no limit on pages or revisions, and with what only Triplespace has written as something MediaWiki or Wikibase has (§6.10). The new wiki is taken to have the MediaWiki extensions whose content the tenant uses; the dump names them. It is not a transfer (§6.2) or a backup (§6.7): what it changes cannot be changed back, and it proves nothing about the log.
+
+The directory holds:
+
+- **`pages.xml`**: what anyone may read. Parts hidden from the public are written as MediaWiki writes revision-deleted content.
+- **`restricted.xml`**, only where `--reader` names an account: what that account may read and the public may not. It is a file of its own because MediaWiki has no restriction on reading a page: once imported, it is as public as the wiki. A tenant the public may not read ([0018](../decisions/0018-tenants.md); §4.3) is refused without `--reader`, and is written wholly here with it.
+- **`LocalSettings.triplespace.php`**: the site's Project namespace, and each namespace that holds pages and that neither MediaWiki nor an extension defines, with its number, name and case, those of other wikis' entities (§6.10) included. Without them the importer puts `Table:Journals` in the main namespace.
+- **`after-import.sql`**: Wikibase's ID counters, set to the last item and property ID the tenant has given out. An import leaves them at 1, and the first item made afterwards would be refused as `Q1`.
+- **`stand-ins.tsv`**: the local ID each other wiki's entity was given (§6.10).
+- **`manifest.json`**: what was written, under which content model and as which; the extensions needed; and how many of what was left out.
+
+**Nothing is left out silently.** Not carried, and counted: deleted pages and entities, what the reader may not read, files' bytes, corrections of another wiki's statements (a rank, a suppression: the statement is not on the new wiki to be corrected), and an entity whose local state is not composed. Not carried at all: accounts beyond the names of authors, preferences, watchlists, protections and other ACLs, blocks and logs ([0130](../decisions/0130-leaving-for-mediawiki.md) Q3–Q5). The steps are in the guide [Leaving for MediaWiki](../guides/leaving-for-mediawiki.md).
+
+### 6.10 What only Triplespace has, in MediaWiki
+
+*Sources: [0130](../decisions/0130-leaving-for-mediawiki.md) §2, §3, §4, §8.*
+
+**Every content model that no MediaWiki extension provides names the core model its content is written as**, in `mediawiki` in [`content-models.toml`](../registry/content-models.toml): `text` for a source text (`markdown`, `yaml`), `json` for a definition (tables, boards, scopes, sprints, queries) and for a keyed entity, `wikitext` for a discussion. A model without one does not pass the registry's test. A model of MediaWiki's or of an extension's (`Scribunto`, `sanitized-css`, `wikibase-lexeme`) is written as itself.
+
+- **A talk page is wikitext**, the rendering `prop=revisions` gives ([10](10-pages-and-content-models.md) §4.3), with a revision for each revision of its threads, by whoever made that one. A thread that no exported talk page has is a page of its own.
+- **A keyed entity is a page of JSON** at its title, `Domain:example.org`, holding its canonical JSON, statements included. In a statement it is its key, a string, and a property of its data type (`wikibase-domain`, `-keyword`, `-notation`, `-remote`) is an `external-id`.
+- **A lexeme, form or sense named as a value is its URL**, and a property of those types a `url`, since every one is another wiki's until local lexemes are built ([0066](../decisions/0066-lexemes.md)).
+- **A data type an extension provides** (`edtf`, `localMedia`, `math`, `musical-notation`) is written as itself.
+
+**Another wiki's entity becomes a stand-in**, since stock Wikibase has no ID for one and refuses an item whole over one foreign property. Each foreign item or property that the tenant's local graph names, as a property, a value or a badge, or makes statements about, is written as a local entity, and is named by that ID wherever it stood. A stand-in holds:
+
+- the tenant's own statements about it, with their history and their GUIDs;
+- the labels, descriptions and aliases it was last known by here, or its Triplespace ID as a label where none are known, and for a property its data type;
+- a statement of a property made for the purpose, *stands for (Triplespace export)*, `P1000000000`, with its URL (`http://www.wikidata.org/entity/Q42`).
+
+The last two come in one revision at the end, by `Triplespace export`, so that no editor is given words that are not theirs. Another wiki's own statements are not copied: they are that wiki's, and still there.
+
+**Each Wikibase has a range of numbers of its own, and its entities keep their numbers in it.** `WDQ42` is `Q1000000042` and `WDP31` is `P1000000031`, in every export of every tenant. The tenant's own numbering is untouched, and goes on below the ranges on the new wiki; and two exports made apart name one entity by one ID. A Wikibase item or property number has room up to 2,147,483,647:
+
+| Numbers from | Kept for |
+|---|---|
+| 1 | The tenant's own items and properties; an export of a tenant that has given out 1,000,000,000 is refused |
+| 1,000,000,000 | Wikidata |
+| 1,400,000,000 | Librarybase |
+| 1,450,000,000 | Internet Domains Wikibase |
+| 1,500,000,000 | OpenStreetMap Wiki data items |
+| 1,600,000,000 | Statements on the tenant's pages (below) |
+| 1,900,000,000 | Everything else: a provider whose IDs are not item or property numbers (`OAW2741809807`), a tenant's entity sources, and a number too large for its range. A digest of the ID picks the number |
+
+A range is never moved. A Wikibase that joins the provider registry is given one, or a test fails. In the last range two entities can pick one number: within an export the later takes the next that is free, and two exports made apart could then disagree, which the first four ranges rule out.
+
+**Each other wiki also has a namespace, where its entities have their own IDs.** `Wikidata entity:Q42` is a page that redirects to `Item:Q1000000042`. It is a namespace of redirects because Wikibase keeps every item in one namespace: it refuses an item in a second, and its importer then leaves the page out and still reports success. Provider number *n* has namespace 20000 + 2*n*. Only a whole tenant's dump has these pages, since its settings file names the namespaces (§6.9).
+
+**A page's statements will go the same way** ([0038](../decisions/0038-page-metadata-and-categories.md) §1), once Triplespace has them to export: an item for each page that carries statements, numbered 1,600,000,000 plus the page's ID, and a namespace in which the page's title leads to it. WikibaseMediaInfo, the one extension that attaches statements to a page, does so for File pages alone, and names an entity by the page's ID, which an import does not keep ([0130](../decisions/0130-leaving-for-mediawiki.md) Q1).
+
 ## 7. The primary tenant
 
 *Sources: [0046](../decisions/0046-primary-tenant.md) §1–6; [0018](../decisions/0018-tenants.md) §1, §10.*

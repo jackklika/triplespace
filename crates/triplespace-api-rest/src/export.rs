@@ -37,11 +37,12 @@ use scatter_actors::Effective;
 use serde_json::Value;
 use triplespace_api_action::App;
 use triplespace_api_action::forwarded::Origin;
+use triplespace_api_action::mediawiki_xml::Planned;
 use triplespace_api_action::pages::{self, Site};
 use triplespace_projections::pages::TenantNames;
 use triplespace_rdf::bundle::Reader;
 use triplespace_rdf::records::{self, BuildError, MEDIA_TYPE};
-use triplespace_rdf::xml;
+use triplespace_rdf::{portable, xml};
 
 use crate::entity_route::{error, internal};
 use crate::settings::prelude;
@@ -159,10 +160,10 @@ pub(crate) fn format_of(request: &Value) -> Result<&'static str, Refusal> {
 pub(crate) enum Prepared {
     /// The `records` format, built; its `missing` holds every title not exported.
     Records(records::Export),
-    /// MediaWiki XML, planned: [`xml::write_chunks`] writes it.
+    /// MediaWiki XML, planned: [`Planned::write_chunks`] writes it.
     Xml {
-        /// The plan.
-        plan: xml::Plan,
+        /// The plan, and what writing it needs.
+        plan: Box<Planned>,
         /// Every title asked for that the export does not hold.
         missing: Vec<String>,
     },
@@ -332,18 +333,33 @@ pub(crate) async fn prepare(
         &base,
         &app.config().generator,
     );
-    let selection = xml::Selection {
+    let mut selection = xml::Selection {
         pages: page_targets,
         entities: entity_targets,
+        talk: Vec::new(),
         history,
         max_page_history,
         max_entity_history,
         templates,
     };
+    portable::select_talk(client, tenant, &reader.viewer.hidden, &mut selection)
+        .await
+        .map_err(sized)?;
     let plan = xml::plan(client, tenant, &reader, &selection, site_info, limit)
         .await
         .map_err(sized)?;
     missing.extend(plan.missing.iter().cloned());
+    let registry = app
+        .registry_for(client, tenant)
+        .await
+        .map_err(Refusal::Internal)?;
+    let plan = Box::new(Planned {
+        plan,
+        reader,
+        registry,
+        base: who.base.to_string(),
+        now,
+    });
     Ok(Prepared::Xml { plan, missing })
 }
 
@@ -413,11 +429,13 @@ pub async fn post(
             return r;
         }
     };
-    let notice = planned.notices.join("; ");
+    let notice = planned.plan.notices.join("; ");
     // A failure mid-document fails the body: the transfer breaks, and what did arrive is
     // a document without its closing tag, which no importer accepts whole.
     let body = streamed(move |chunks| async move {
-        xml::write_chunks(&*client, &planned, xml::CHUNK, |chunk| chunks.send(chunk)).await
+        planned
+            .write_chunks(&client, app.order(), |chunk| chunks.send(chunk))
+            .await
     });
     let disposition = format!("attachment; filename=\"{}-{now}.xml\"", tenant.slug);
     let mut r = Response::new(body);

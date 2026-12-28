@@ -633,6 +633,11 @@ Every unsettled question in every ADR (24 §8), with its first sentence. Settle 
 | [0128 Q1](0128-actors-and-credentials-reach-a-response-through-checked-types.md) | Whether a record's own attestation shows the key of a hidden account | A revision's actor is an attestation (01 §5.3), and a hidden account's revisions show `userhidden` today. |
 | [0129 Q1](0129-one-owner-per-table-and-one-type-per-normal-form.md) | Where a table's owner is declared | The draft puts `owner` in the table's entry in `view-tables.toml` or `private-tables.toml` (0126 Q1), so one entry says who reads a table, who writes it and what erasure does to it. |
 | [0129 Q2](0129-one-owner-per-table-and-one-type-per-normal-form.md) | Which user-name normalizer is right | `normalize_name` collapses runs of spaces, as MediaWiki's `User::getCanonicalName` does through its title rules; `normalize_user` does not. |
+| [0130 Q1](0130-leaving-for-mediawiki.md) | The item of a page's statements | §8 keeps the numbers and the namespace; what ties the item to its page is to be settled when page statements are built (0038 §2). |
+| [0130 Q2](0130-leaving-for-mediawiki.md) | Federated Items | Whether, once Triplespace's reference version is 1.47 or later, a value that names an item of Wikidata's is written by its URL instead of a stand-in. |
+| [0130 Q3](0130-leaving-for-mediawiki.md) | Files | The dump carries File pages and counts the files, but not their bytes. |
+| [0130 Q4](0130-leaving-for-mediawiki.md) | Accounts | Authors arrive as names (`imported>Alice`). |
+| [0130 Q5](0130-leaving-for-mediawiki.md) | Logs | Protections, blocks and the deletion and move logs are not carried. |
 
 ## Pending registry allocations
 

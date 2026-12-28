@@ -27,6 +27,7 @@ pub mod key;
 pub mod lifecycle;
 pub mod log_bundle;
 pub mod logins;
+pub mod mediawiki_dump;
 pub mod oauth_client;
 pub mod probe;
 pub mod provider;
