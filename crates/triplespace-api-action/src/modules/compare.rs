@@ -357,7 +357,7 @@ fn escape(text: &str) -> String {
 
 /// `action=compare`.
 #[allow(clippy::too_many_lines)]
-pub async fn run(ctx: &Ctx) -> Result<ApiResponse, ApiError> {
+pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
     ctx.caller.require("read")?;
     let inline = match ctx.params.get("difftype") {
         None | Some("table") => false,
@@ -434,6 +434,13 @@ pub async fn run(ctx: &Ctx) -> Result<ApiResponse, ApiError> {
         scatter_pages::diff::table_rows(&hunks, line)
     };
 
+    // The answer is about the page of each side: hiding or erasing either purges it
+    // (03 §9.6).
+    for rev in from.iter().chain(std::iter::once(&to)) {
+        ctx.subjects
+            .push(crate::http_cache::Subject::Page(rev.ask.page_id));
+    }
+    let ctx = &*ctx;
     let mut out = Map::new();
     if let Some(f) = &from {
         side_fields(&mut out, "from", f, &props, v2);

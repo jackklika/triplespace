@@ -41,7 +41,7 @@ use triplespace_api_action::App;
 use triplespace_api_action::auth::Caller;
 use triplespace_api_action::entity_json::title_of;
 use triplespace_api_action::forwarded::Origin;
-use triplespace_api_action::http_cache::{self, Class};
+use triplespace_api_action::http_cache::{self, Keep};
 use triplespace_projections::acl_read::Hidden;
 use triplespace_projections::refs::{MAIN, QUALIFIER, REFERENCE};
 
@@ -183,7 +183,7 @@ pub async fn handle(
         .chain(page.iter().map(|p| p.id.as_str()))
         .map(|id| http_cache::Subject::Entity(id.to_owned()))
         .collect();
-    let class = Class::Public.permitted(&method, r.credentialed, false, false);
+    let class = Keep::About.permitted(&method, r.credentialed, false, false);
     http_cache::respond(
         &headers,
         StatusCode::OK,

@@ -44,7 +44,7 @@ use scatter_wikibase_model::id::EntityId;
 use serde_json::{Value, json};
 use triplespace_api_action::auth::{Caller, bearer};
 use triplespace_api_action::forwarded::Origin;
-use triplespace_api_action::http_cache::{self, Class};
+use triplespace_api_action::http_cache::{self, Keep, TenantWide};
 use triplespace_api_action::modules::entities::parse_id;
 use triplespace_api_action::modules::search;
 use triplespace_api_action::pages::Site;
@@ -244,7 +244,7 @@ pub async fn handle(
         Err(e) => return internal(&e),
     };
     let credentialed = caller.has_session() || bearer(&headers).is_some();
-    let class = Class::Public.permitted(&method, credentialed, false, false);
+    let class = Keep::Tenant(TenantWide::List).permitted(&method, credentialed, false, false);
     let answer = |body: Value, tags: &[http_cache::Subject]| {
         http_cache::respond(
             &headers,

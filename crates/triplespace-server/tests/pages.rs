@@ -392,6 +392,29 @@ async fn api(database: &str, key_file: &std::path::Path) {
         "{:?}",
         tagged.headers()
     );
+    // 0127 §1 (A12); 03 §10.4: a parse of given text reads no page's text, so it names
+    // no subject, whether or not its `title` is a page's, and its action gives no reason
+    // for such an answer to be the tenant's alone: it is private, with no tag.
+    let given = c
+        .router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/w/api.php?action=parse&title=Project:Home&text=hello&contentmodel=wikitext&format=json")
+                .header(header::HOST, HOST)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(given.status(), 200);
+    assert_eq!(
+        given.headers()["cache-control"],
+        "private, no-cache",
+        "{:?}",
+        given.headers()
+    );
+    assert!(given.headers().get("cache-tag").is_none());
     let html = p["text"].as_str().unwrap();
     assert!(html.contains("Cool Wikibase Network"), "{html}");
     let principles = format!("{project}:Principles");
@@ -932,6 +955,27 @@ async fn api(database: &str, key_file: &std::path::Path) {
     let page = &info["query"]["pages"][0];
     assert_eq!(page["title"], "Interface:Ts-new", "{info}");
     assert_eq!(page["contentmodel"], "text");
+    // 0127 §1 (A12); 03 §10.4: a parse of a stored page is about the page in whichever
+    // form it is drawn, a page of another text model as its text included.
+    let as_text = c
+        .router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/w/api.php?action=parse&page=MediaWiki:Ts-new&format=json")
+                .header(header::HOST, HOST)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(as_text.status(), 200);
+    assert_eq!(
+        as_text.headers()["cache-tag"],
+        format!("page:{}, tenant:librarybase", page["pageid"]).as_str(),
+        "{:?}",
+        as_text.headers()
+    );
     let si = c.get("action=query&meta=siteinfo&siprop=triplespace").await;
     let messages = &si["query"]["triplespace"]["interface"]["messages"];
     assert_eq!(messages["ts-new"][""], "Create", "{si}");
@@ -1271,6 +1315,38 @@ async fn api(database: &str, key_file: &std::path::Path) {
     assert_eq!(cmp["compare"]["touser"], "Librarybase");
     assert_eq!(cmp["compare"]["next"].as_u64(), Some(ids[2]));
     assert!(cmp["compare"].get("prev").is_none(), "the first has none");
+    // 0127 §1 (A12); 03 §10.4: a comparison is about the page of each side, so hiding
+    // or erasing it purges the answer.
+    let sandbox = cmp["compare"]["fromid"].as_u64().unwrap();
+    let compared = c
+        .router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/w/api.php?action=compare&fromrev={oldest}&torev={}&format=json",
+                    ids[3]
+                ))
+                .header(header::HOST, HOST)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        compared.headers()["cache-tag"],
+        format!("page:{sandbox}, tenant:librarybase").as_str(),
+        "{:?}",
+        compared.headers()
+    );
+    assert!(
+        compared.headers()["cache-control"]
+            .to_str()
+            .unwrap()
+            .starts_with("public"),
+        "{:?}",
+        compared.headers()
+    );
     // difftype=inline: the same diff in one column, no table rows.
     let inline = c
         .get(&format!(

@@ -48,7 +48,7 @@ use scatter_wikibase_model::id::EntityId;
 use serde_json::{Map, Value, json};
 use triplespace_api_action::auth::{Caller, bearer};
 use triplespace_api_action::forwarded::Origin;
-use triplespace_api_action::http_cache::{self, Class};
+use triplespace_api_action::http_cache::{self, Keep, TenantWide};
 use triplespace_api_action::modules::entities::parse_id;
 use triplespace_api_action::{App, entity_json, tenant};
 use triplespace_projections::acl_read::{self, Hidden};
@@ -574,7 +574,7 @@ pub async fn handle(
     }
     let body = body.to_string();
     let credentialed = caller.has_session() || bearer(&headers).is_some();
-    let class = Class::Public.permitted(&method, credentialed, false, false);
+    let class = Keep::Tenant(TenantWide::List).permitted(&method, credentialed, false, false);
     // No tag per entity: a label's staleness is accepted up to `s-maxage`, and a tag
     // for each of a thousand entities would exceed every proxy's header limit (20 §6).
     http_cache::respond(

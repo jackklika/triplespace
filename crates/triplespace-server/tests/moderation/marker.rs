@@ -1310,6 +1310,11 @@ impl Report {
 /// that answers an anonymous reader without an error is public (03 §10.1). Checked both
 /// ways: an entry answered publicly fails the test.
 const PRIVATE: &[(&str, &str)] = &[
+    (
+        "action=parse&text",
+        "a render of given text reads no page, so it names no subject and nothing would \
+         purge it (03 §10.4; 0127 A12)",
+    ),
     ("meta=userinfo", "the caller's own"),
     ("meta=authmanagerinfo", "a challenge is the caller's alone"),
     ("GET /activity/stream", "a stream is not cached (03 §9.7)"),
@@ -1355,6 +1360,17 @@ const PRIVATE: &[(&str, &str)] = &[
         "whether a group may be public is 0014 Q9",
     ),
 ];
+
+/// How [`PRIVATE`] names the read an answer came from: the operation's key, but for
+/// `action=parse` of given text, which is kept by no proxy while a parse of a stored page
+/// is (03 §10.4; 0127 A12).
+fn read_key(key: &str, uri: &str) -> String {
+    if key == "action=parse" && uri.contains("&text=") {
+        "action=parse&text".to_string()
+    } else {
+        key.to_string()
+    }
+}
 
 /// Errors that are public, with the reason. No other error is (03 §10.1).
 const PUBLIC_ERRORS: &[(&str, &str)] = &[(
@@ -1416,11 +1432,13 @@ fn caching(open: &Report, private: &Report, problems: &mut Vec<String>) {
                     && !c.failed()
                     && !c.sets_cookie
                 {
+                    let read = read_key(key, uri);
                     if c.public() {
-                        anonymous_public.insert(key.clone());
+                        anonymous_public.insert(read);
                     } else {
-                        anonymous_private.insert(key.clone());
-                        if !listed_private.contains(key) {
+                        let unlisted = !listed_private.contains(&read);
+                        anonymous_private.insert(read);
+                        if unlisted {
                             said(
                                 "an anonymous read that did not fail is public, or listed in PRIVATE",
                                 key,

@@ -782,7 +782,7 @@ pub async fn authmanagerinfo(
     info.insert("requests".into(), Value::Array(reqs));
     query.insert("authmanagerinfo".into(), Value::Object(info));
     // A challenge is the caller's alone.
-    ctx.cache_class = crate::http_cache::Class::Private;
+    ctx.cache_class = crate::http_cache::Keep::Private;
     Ok(())
 }
 

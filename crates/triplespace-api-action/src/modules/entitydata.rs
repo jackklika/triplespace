@@ -25,7 +25,7 @@ use crate::api::Ctx;
 use crate::app::App;
 use crate::auth::Caller;
 use crate::forwarded::Origin;
-use crate::http_cache::{self, Class};
+use crate::http_cache::{self, Keep};
 use crate::modules::entities::{entity_json, parse_id};
 use crate::params::Params;
 use crate::response::ApiError;
@@ -68,7 +68,7 @@ async fn context(app: App, origin: Origin, headers: &HeaderMap) -> Result<Ctx, R
         formatversion: 2,
         set_cookie: None,
         warnings: Vec::new(),
-        cache_class: crate::http_cache::Class::Public,
+        cache_class: crate::http_cache::Keep::About,
         subjects: Vec::new(),
         accept_language: None,
         batch: std::sync::atomic::AtomicU64::new(0),
@@ -345,7 +345,7 @@ pub async fn special_entity_data(
                 }
             };
             let credentialed = ctx.caller.has_session() || crate::auth::bearer(&headers).is_some();
-            let class = Class::Public.permitted(&Method::GET, credentialed, false, false);
+            let class = Keep::About.permitted(&Method::GET, credentialed, false, false);
             http_cache::respond(
                 &headers,
                 StatusCode::OK,

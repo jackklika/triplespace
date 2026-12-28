@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use triplespace_api_action::App;
 use triplespace_api_action::auth::{Caller, bearer};
 use triplespace_api_action::forwarded::Origin;
-use triplespace_api_action::http_cache::{self, Class};
+use triplespace_api_action::http_cache::{self, Keep, TenantWide};
 use triplespace_api_action::tenant::{self, at_farm, host_of};
 use triplespace_projections::tenants;
 
@@ -139,7 +139,7 @@ pub(crate) async fn offers_json(
 
 fn respond(headers: &HeaderMap, method: &Method, caller: &Caller, body: &Value) -> Response {
     let credentialed = caller.has_session() || bearer(headers).is_some();
-    let class = Class::Public.permitted(method, credentialed, false, false);
+    let class = Keep::Tenant(TenantWide::List).permitted(method, credentialed, false, false);
     http_cache::respond(
         headers,
         StatusCode::OK,

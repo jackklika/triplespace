@@ -38,7 +38,7 @@ use serde_json::{Value, json};
 use triplespace_api_action::App;
 use triplespace_api_action::auth::bearer;
 use triplespace_api_action::forwarded::Origin;
-use triplespace_api_action::http_cache::{self, Class};
+use triplespace_api_action::http_cache::{self, Keep, TenantWide};
 use triplespace_api_action::lease::Conn;
 use triplespace_projections::feed::iso8601;
 use triplespace_rdf::bundle::{
@@ -134,7 +134,7 @@ fn respond(
         StatusCode::OK,
         "application/json; charset=utf-8",
         body.to_string(),
-        Class::Public.permitted(method, credentialed, false, false),
+        Keep::About.permitted(method, credentialed, false, false),
         tags,
     )
 }
@@ -282,7 +282,7 @@ pub async fn get(
             if wants_cbor(&headers) {
                 // An `ETag` and `304` as every public answer has, and the `Vary` that
                 // keeps its JSON form apart from it (03 §10.1).
-                let class = Class::Public.permitted(&method, o.credentialed, false, false);
+                let class = Keep::About.permitted(&method, o.credentialed, false, false);
                 return http_cache::respond(
                     &headers,
                     StatusCode::OK,
@@ -334,7 +334,7 @@ pub async fn checkpoint(
             StatusCode::OK,
             "text/plain; charset=utf-8",
             c.to_text(),
-            Class::Public.permitted(&method, o.credentialed, false, false),
+            Keep::Tenant(TenantWide::Log).permitted(&method, o.credentialed, false, false),
             &[],
         ),
         Ok(None) => error(
@@ -418,7 +418,7 @@ pub async fn proof(
         "audit_path": path.iter().map(|h| B64.encode(h)).collect::<Vec<_>>(),
         "checkpoint": note,
     });
-    let class = Class::Public.permitted(&method, o.credentialed, false, false);
+    let class = Keep::Tenant(TenantWide::Log).permitted(&method, o.credentialed, false, false);
     http_cache::respond(
         &headers,
         StatusCode::OK,
@@ -483,7 +483,7 @@ pub async fn proofs(
             "leaf_index": i, "path": path,
         })).collect::<Vec<_>>(),
     });
-    let class = Class::Public.permitted(&method, o.credentialed, false, false);
+    let class = Keep::Tenant(TenantWide::Log).permitted(&method, o.credentialed, false, false);
     http_cache::respond(
         &headers,
         StatusCode::OK,

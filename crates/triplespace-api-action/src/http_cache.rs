@@ -35,47 +35,28 @@ pub use triplespace_cache_control::{
 /// with the site's pages (0005 A140).
 pub use triplespace_cache_control::{S_MAXAGE, STALE_WHILE_REVALIDATE, with_s_maxage};
 
-/// The cache class of a response.
+/// What a handler asks for: how its answer may be kept, if the request allows it
+/// ([`Keep::permitted`]). It holds no proof, so nothing is written from it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Class {
+pub enum Keep {
     /// Only the client that asked may keep it, and must revalidate.
     #[default]
     Private,
-    /// The public form: proxies keep it for [`S_MAXAGE`]; clients revalidate.
-    Public,
-    /// The public form of something no purge can change: also kept by clients for
-    /// [`STABLE_MAX_AGE`].
-    Stable,
+    /// The public form of an answer that always names what it is about: proxies keep it
+    /// for [`S_MAXAGE`]; clients revalidate. With no subject it is private.
+    About,
+    /// The public form of an answer about the subjects it names, and with none about no
+    /// one target, for this reason (03 §10.4).
+    Tenant(TenantWide),
+    /// The public form of something no purge can change, about no one target for this
+    /// reason: also kept by clients for [`STABLE_MAX_AGE`].
+    Stable(TenantWide),
 }
 
-impl Class {
-    /// The policy of an answer of this class about `subjects` on `tenant` (03 §10.4): a
-    /// public answer about no subject is the tenant's alone, and a stable one is always
-    /// that. A class is public only once [`Class::permitted`] has let it be, so the proof
-    /// is made here, for the one writer.
-    #[must_use]
-    pub fn policy(self, tenant: &str, subjects: &[Subject]) -> CachePolicy {
-        let Some(proof) = (self != Self::Private).then(open_get).flatten() else {
-            return CachePolicy::private();
-        };
-        match self {
-            Self::Private => CachePolicy::private(),
-            Self::Stable => CachePolicy::stable(proof, tenant, TenantWide::Unsaid),
-            Self::Public => CachePolicy::public(proof, tenant, subjects.iter().cloned())
-                .unwrap_or_else(|| CachePolicy::tenant_wide(proof, tenant, TenantWide::Unsaid)),
-        }
-    }
-
-    /// The class of a `GET` whose answer is the same for every caller without a
-    /// credential: public for them, private for a session or a bearer.
-    #[must_use]
-    pub fn for_caller(headers: &HeaderMap, caller: &crate::auth::Caller) -> Self {
-        let credentialed = caller.has_session() || crate::auth::bearer(headers).is_some();
-        Self::Public.permitted(&Method::GET, credentialed, false, false)
-    }
-
+impl Keep {
     /// The class a request permits: a response may be public only for a credential-free
-    /// `GET` that sets no cookie and did not fail.
+    /// `GET` that sets no cookie and did not fail. The proof the class holds is made
+    /// here, from those facts, by the one test (03 §10.1).
     #[must_use]
     pub fn permitted(
         self,
@@ -83,7 +64,7 @@ impl Class {
         credentialed: bool,
         sets_cookie: bool,
         failed: bool,
-    ) -> Self {
+    ) -> Class {
         let request = triplespace_cache_control::Request {
             get: method == Method::GET,
             credentialed,
@@ -92,17 +73,69 @@ impl Class {
             // A handler asks for a public class only for what an outsider is shown.
             open: true,
         };
-        if Cacheable::test(request).is_some() {
-            self
-        } else {
-            Self::Private
+        match (self, Cacheable::test(request)) {
+            (Self::Private, _) | (_, None) => Class::Private,
+            (Self::About, Some(proof)) => Class::Public(proof, None),
+            (Self::Tenant(why), Some(proof)) => Class::Public(proof, Some(why)),
+            (Self::Stable(why), Some(proof)) => Class::Stable(proof, why),
         }
+    }
+
+    /// The class of a `GET` whose answer is the same for every caller without a
+    /// credential: what is asked for them, private for a session or a bearer.
+    #[must_use]
+    pub fn for_caller(self, headers: &HeaderMap, caller: &crate::auth::Caller) -> Class {
+        let credentialed = caller.has_session() || crate::auth::bearer(headers).is_some();
+        self.permitted(&Method::GET, credentialed, false, false)
     }
 }
 
-/// The proof for an answer its handler has already found to be a credential-free `GET`'s
-/// that did not fail, or to be the same bytes for every caller: the handler attests the
-/// facts of 03 §10.1, and this states them to the one test.
+/// The cache class of a response. A public class holds the proof that the request may be
+/// cached, which only [`Keep::permitted`] puts there, so a handler cannot name one for an
+/// authenticated or failed answer (03 §10.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Class {
+    /// Only the client that asked may keep it, and must revalidate.
+    #[default]
+    Private,
+    /// The public form, and why an answer that names no subject is the tenant's alone,
+    /// where its handler said ([`Keep::Tenant`]).
+    Public(Cacheable, Option<TenantWide>),
+    /// The public form of something no purge can change ([`Keep::Stable`]).
+    Stable(Cacheable, TenantWide),
+}
+
+impl Class {
+    /// The policy of an answer of this class about `subjects` on `tenant` (03 §10.4). A
+    /// stable answer is about no one target; a public one is about its subjects, and
+    /// with none it is the tenant's alone for the reason its handler gave, or private
+    /// where it gave none: an answer with nothing to be purged by and no reason to do
+    /// without is not kept by a proxy.
+    #[must_use]
+    pub fn policy(self, tenant: &str, subjects: &[Subject]) -> CachePolicy {
+        match self {
+            Self::Private => CachePolicy::private(),
+            Self::Stable(proof, why) => CachePolicy::stable(proof, tenant, why),
+            Self::Public(proof, why) => {
+                CachePolicy::public(proof, tenant, subjects.iter().cloned())
+                    .or_else(|| why.map(|why| CachePolicy::tenant_wide(proof, tenant, why)))
+                    .unwrap_or_default()
+            }
+        }
+    }
+
+    /// Whether a shared cache may keep an answer of this class.
+    #[must_use]
+    pub fn is_public(self) -> bool {
+        self != Self::Private
+    }
+}
+
+/// The proof for an answer that is the same bytes for every caller, whatever credential
+/// the request carries: one of the site's files, a dump's file, a public credential
+/// document. Its handler attests the facts of 03 §10.1, which the request does not hold
+/// for it, and this states them to the one test. Every other answer's proof is made from
+/// its request ([`Keep::permitted`]).
 #[must_use]
 pub fn open_get() -> Option<Cacheable> {
     Cacheable::test(triplespace_cache_control::Request {
@@ -124,7 +157,7 @@ pub fn tenant() -> String {
 /// Writes `policy` on `headers` for the deployment's proxy (`cache.s_maxage`, and whether
 /// `purge.url` is set; 03 §10.1): every answer of the API is written here, by the one
 /// writer (03 §10.4).
-// implements 0127 §1 (A10)
+// implements 0127 §1 (A12)
 pub fn write(policy: &CachePolicy, headers: &mut HeaderMap) {
     policy.write(crate::rate::cache_scope().1, headers);
 }
@@ -300,6 +333,11 @@ mod tests {
     use super::*;
     use triplespace_cache_control::Proxy;
 
+    /// The class an anonymous `GET` that did not fail permits of what was asked.
+    fn open(keep: Keep) -> Class {
+        keep.permitted(&Method::GET, false, false, false)
+    }
+
     /// 0014 §5 rule 3, §6 (A43); 03 §9.6 step 3, §10.1: the deployment's `s-maxage` replaces the default
     /// on a public answer, `stale-while-revalidate` follows it down, and nothing else is
     /// touched.
@@ -311,8 +349,8 @@ mod tests {
                 .headers(Proxy::unpurged(S_MAXAGE))
                 .cache_control
         };
-        let public = cc(Class::Public);
-        let stable = cc(Class::Stable);
+        let public = cc(open(Keep::Tenant(TenantWide::List)));
+        let stable = cc(open(Keep::Stable(TenantWide::Settings)));
         assert_eq!(with_s_maxage(&public, S_MAXAGE), None);
         assert_eq!(
             with_s_maxage(&public, 10).as_deref(),
@@ -370,56 +408,75 @@ mod tests {
         let of = |class: Class, subjects: &[Subject]| {
             class.policy("lb", subjects).headers(Proxy::unpurged(10))
         };
+        let list = Keep::Tenant(TenantWide::List);
+        let stable = Keep::Stable(TenantWide::Settings);
         assert_eq!(of(Class::Private, &[]).cache_control, "private, no-cache");
         assert_eq!(of(Class::Private, &[Subject::Page(1)]).cache_tag, None);
-        let about = of(Class::Public, &[Subject::Page(1)]);
-        assert_eq!(
-            about.cache_control,
-            "public, max-age=0, s-maxage=10, stale-while-revalidate=50"
-        );
-        assert_eq!(about.cache_tag.as_deref(), Some("page:1, tenant:lb"));
+        for keep in [Keep::About, list] {
+            let about = of(open(keep), &[Subject::Page(1)]);
+            assert_eq!(
+                about.cache_control,
+                "public, max-age=0, s-maxage=10, stale-while-revalidate=50"
+            );
+            assert_eq!(about.cache_tag.as_deref(), Some("page:1, tenant:lb"));
+        }
         // 0127 A8: an answer about no one target takes the lower of the default and the
         // deployment's, so a longer one does not reach it and a shorter one does.
         let long = |class: Class| class.policy("lb", &[]).headers(Proxy::unpurged(3600));
-        let wide = long(Class::Public);
+        let wide = long(open(list));
         assert!(wide.cache_control.contains("max-age=0, s-maxage=60"));
         assert_eq!(wide.cache_tag.as_deref(), Some("tenant:lb"));
         assert!(
-            of(Class::Public, &[])
+            of(open(list), &[])
                 .cache_control
                 .contains("max-age=0, s-maxage=10")
         );
         assert!(
-            long(Class::Stable)
+            long(open(stable))
                 .cache_control
                 .starts_with("public, max-age=60, s-maxage=60")
         );
         assert!(
-            of(Class::Stable, &[])
+            of(open(stable), &[])
                 .cache_control
                 .starts_with("public, max-age=60, s-maxage=10")
         );
+        // 0127 §1 (A12): an answer that names no subject, from a handler that gave no
+        // reason for it to be the tenant's alone, is private, with no tag.
+        let unsaid = of(open(Keep::About), &[]);
+        assert_eq!(unsaid.cache_control, "private, no-cache");
+        assert_eq!(unsaid.cache_tag, None);
+    }
+
+    // 0127 §1 (A12); 03 §10.4: a public class holds the proof the one test made from the
+    // request, so what is asked for is lowered to private for a credential, a cookie, a
+    // failure or another method, and a private ask is never raised.
+    #[test]
+    fn a_public_class_is_what_the_request_permits() {
         let get = Method::GET;
+        for keep in [
+            Keep::About,
+            Keep::Tenant(TenantWide::List),
+            Keep::Stable(TenantWide::Version),
+        ] {
+            assert!(keep.permitted(&get, false, false, false).is_public());
+            assert_eq!(keep.permitted(&get, true, false, false), Class::Private);
+            assert_eq!(keep.permitted(&get, false, true, false), Class::Private);
+            assert_eq!(keep.permitted(&get, false, false, true), Class::Private);
+            assert_eq!(
+                keep.permitted(&Method::POST, false, false, false),
+                Class::Private
+            );
+        }
         assert_eq!(
-            Class::Public.permitted(&get, false, false, false),
-            Class::Public
-        );
-        assert_eq!(
-            Class::Public.permitted(&get, true, false, false),
+            Keep::Private.permitted(&get, false, false, false),
             Class::Private
         );
         assert_eq!(
-            Class::Public.permitted(&get, false, true, false),
-            Class::Private
+            open(Keep::Tenant(TenantWide::Log)),
+            Class::Public(open_get().unwrap(), Some(TenantWide::Log))
         );
-        assert_eq!(
-            Class::Public.permitted(&get, false, false, true),
-            Class::Private
-        );
-        assert_eq!(
-            Class::Stable.permitted(&Method::POST, false, false, false),
-            Class::Private
-        );
+        assert_eq!(open(Keep::About), Class::Public(open_get().unwrap(), None));
     }
 
     #[test]
@@ -454,7 +511,7 @@ mod tests {
             StatusCode::OK,
             "application/json; charset=utf-8",
             body.clone(),
-            Class::Public,
+            open(Keep::About),
             &tags,
         );
         assert_eq!(r.status(), StatusCode::OK);

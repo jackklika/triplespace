@@ -1,8 +1,8 @@
 # 0127. One cache policy for every response
 
-- **Status:** Accepted with proposed amendment (A11)
+- **Status:** Accepted
 - **Date:** 2026-12-18
-- **Updated:** 2026-12-26 (A11)
+- **Updated:** 2026-12-28 (A12)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0039](0039-files-and-media.md), [0056](0056-security-model.md), [0057](0057-web-tier.md), [0118](0118-enforcement-below-the-handler.md)
 
@@ -160,3 +160,12 @@ Replaced text: 03 §10.4, the bullets for `immutable` and `dump`; 12 §4.4, the 
 - **Source:** Direct: James, design discussion of 2026-12-26
 - **Change:** extends §1
 - **Summary:** James settled Q1 as the draft had it: a list, the settings, the version and a registry stay public through `tenant_wide`, kept no longer than the default `s-maxage` whatever `cache.s_maxage` says, since no purge of one target reaches them. Making them private was not taken: every anonymous list would reach the API. Nothing changes in the code. Chapter text: 03 §10.4.
+
+### A12. Every route says why its answer is the tenant's alone, and a public class holds its proof
+
+- **Date:** 2026-12-28
+- **Source:** Direct: Claude, while building 0127 §1, 2026-12-28; unconfirmed
+- **Change:** amends §1
+- **Summary:** The two things A5 left looser than the rule are closed. A handler asks for its answer's keeping with a value that holds no proof, and the class the request permits holds the `Cacheable` the one test made, so a public class cannot be named without it. Each public route gives the reason an answer of its that names no subject is the tenant's alone, and the placeholder reason `Unsaid` is gone; an answer that names no subject and gave no reason is private, where before it was public under the tenant's tag. Four calls were made on the way. The log's own answers (a checkpoint, an inclusion, range or consistency proof, a segment, the signing keys) fit none of the four reasons, so the closed set gains a fifth, the log's account of itself. `action=compare` named no subject and was public under the tenant's tag alone; it now names the pages of its two sides, so hiding or erasing either purges it. `action=parse` of a stored page names the page in whichever form it draws it: a talk page drawn from its posts and a page of another text model drawn as its text named none and were public under the tenant's tag alone. `action=parse` of given text reads no page's text and names none, so it is private; before, it was public, under the tag of the page its `title` named where there was one. The three answers that are the same bytes for every caller (a site file read as media, a dump's file, a public credential document) still attest the facts themselves, since the request does not hold them. Chapter text: 03 §10.4.
+
+Replaced text: 03 §10.4, the paragraph *Two things are looser than the rule*.

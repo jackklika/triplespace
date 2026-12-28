@@ -47,7 +47,7 @@ use scatter_wikibase_model::json::Form;
 use serde_json::{Map, Value, json};
 use triplespace_api_action::App;
 use triplespace_api_action::forwarded::Origin;
-use triplespace_api_action::http_cache::{self, Class};
+use triplespace_api_action::http_cache::{self, Keep};
 use triplespace_projections::activity::mirror_facts;
 use triplespace_projections::common::{PAYLOAD_CHANGESET, operation};
 use triplespace_projections::feed::iso8601;
@@ -243,7 +243,7 @@ fn respond(
     id: &str,
     body: &Value,
 ) -> Response {
-    let class = Class::Public.permitted(method, credentialed, false, false);
+    let class = Keep::About.permitted(method, credentialed, false, false);
     http_cache::respond(
         headers,
         StatusCode::OK,

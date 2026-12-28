@@ -22,7 +22,7 @@ use axum::response::Response;
 use serde_json::json;
 use triplespace_api_action::auth::{Caller, bearer};
 use triplespace_api_action::forwarded::Origin;
-use triplespace_api_action::http_cache::{self, Class};
+use triplespace_api_action::http_cache::{self, Keep, TenantWide};
 use triplespace_api_action::{App, tenant};
 use triplespace_projections::resolvers::{self, MAX_HOLDER_VALUES};
 
@@ -118,7 +118,7 @@ pub async fn handle(
         .map(|id| http_cache::Subject::Entity(id.clone()))
         .collect();
     let credentialed = caller.has_session() || bearer(&headers).is_some();
-    let class = Class::Public.permitted(&method, credentialed, false, false);
+    let class = Keep::Tenant(TenantWide::List).permitted(&method, credentialed, false, false);
     http_cache::respond(
         &headers,
         StatusCode::OK,

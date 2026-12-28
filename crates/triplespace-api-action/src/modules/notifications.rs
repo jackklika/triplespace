@@ -440,7 +440,7 @@ fn named_reasons(ctx: &Ctx, sections: &[String]) -> Result<Vec<&'static str>, Ap
 /// `meta=notifications`.
 pub async fn meta(ctx: &mut Ctx, query: &mut Map<String, Value>) -> Result<(), ApiError> {
     let me = caller(ctx)?;
-    ctx.cache_class = crate::http_cache::Class::Private;
+    ctx.cache_class = crate::http_cache::Keep::Private;
     // Addressing runs behind the write path; reading the inbox brings it up to date, so
     // the bell never lags a write the reader has just seen.
     ctx.app.catch_up_async().await.map_err(ApiError::internal)?;

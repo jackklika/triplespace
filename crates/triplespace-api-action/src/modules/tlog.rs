@@ -33,7 +33,7 @@ use triplespace_rdf::bundle::{PartitionRef, Reader, key_records, published};
 use crate::app::App;
 use crate::auth::{Caller, bearer};
 use crate::forwarded::Origin;
-use crate::http_cache::{self, Class};
+use crate::http_cache::{self, Class, Keep, TenantWide};
 use crate::tenant;
 
 fn plain(status: StatusCode, text: &str) -> Response {
@@ -130,7 +130,7 @@ pub async fn handle(
         Err(e) => return internal(&e.info),
     };
     let credentialed = caller.has_session() || bearer(&headers).is_some();
-    let class = Class::Public.permitted(&method, credentialed, false, false);
+    let class = Keep::Tenant(TenantWide::Log).permitted(&method, credentialed, false, false);
     let Ok(reader) = Reader::new(&**client, &tenant.slug, caller.effective.clone()).await else {
         return not_found("no such log");
     };

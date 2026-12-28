@@ -37,7 +37,7 @@ use scatter_wikibase_model::id::EntityId;
 use serde_json::{Value, json};
 use triplespace_api_action::auth::bearer;
 use triplespace_api_action::forwarded::Origin;
-use triplespace_api_action::http_cache::{self, Class};
+use triplespace_api_action::http_cache::{self, Keep};
 use triplespace_api_action::modules::entities::parse_id;
 use triplespace_api_action::{App, entity_json};
 use triplespace_projections::read;
@@ -146,7 +146,7 @@ pub async fn handle(
                 "application/json; charset=utf-8",
                 json!({"code": "entity-not-found", "message": format!("no entity {}", id.as_str())})
                     .to_string(),
-                Class::Public.permitted(&method, false, false, false),
+                Keep::About.permitted(&method, false, false, false),
                 &[http_cache::Subject::Entity(id.as_str().to_owned())],
             );
         }
@@ -219,7 +219,7 @@ pub async fn handle(
         r.alias_of.as_ref().map(EntityId::as_str),
     )
     .to_string();
-    let class = Class::Public.permitted(&method, r.credentialed, false, false);
+    let class = Keep::About.permitted(&method, r.credentialed, false, false);
     http_cache::respond(
         &headers,
         StatusCode::OK,

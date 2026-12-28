@@ -23,7 +23,7 @@ use triplespace_accounts::settings::{Patch, Refusal, Scope, Snapshot, load};
 use triplespace_api_action::App;
 use triplespace_api_action::auth::{Caller, bearer};
 use triplespace_api_action::forwarded::Origin;
-use triplespace_api_action::http_cache::{self, Class};
+use triplespace_api_action::http_cache::{self, Class, Keep, TenantWide};
 use triplespace_api_action::tenant::{self, Tenant, at_farm};
 use triplespace_api_ingest::settings::{SaveError, save};
 
@@ -124,7 +124,7 @@ fn holds(caller: &Caller, scope: Scope, right: &str) -> bool {
 
 fn respond_json(headers: &HeaderMap, method: &Method, caller: &Caller, body: &Value) -> Response {
     let credentialed = caller.has_session() || bearer(headers).is_some();
-    let class = Class::Public.permitted(method, credentialed, false, false);
+    let class = Keep::Tenant(TenantWide::Settings).permitted(method, credentialed, false, false);
     http_cache::respond(
         headers,
         StatusCode::OK,

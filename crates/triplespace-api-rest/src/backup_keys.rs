@@ -17,7 +17,7 @@ use scatter_projection::Backend as _;
 use serde_json::{Map, Value, json};
 use triplespace_api_action::App;
 use triplespace_api_action::forwarded::Origin;
-use triplespace_api_action::http_cache::{self, Class};
+use triplespace_api_action::http_cache::{self, Keep, TenantWide};
 use triplespace_api_action::tenant::at_farm;
 use triplespace_api_ingest::backup_keys;
 
@@ -101,7 +101,7 @@ pub async fn get(
         StatusCode::OK,
         "application/json; charset=utf-8",
         json!({ "set": set }).to_string(),
-        Class::for_caller(&headers, &caller),
+        Keep::Tenant(TenantWide::Registry).for_caller(&headers, &caller),
         &[],
     )
 }

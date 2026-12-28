@@ -123,10 +123,8 @@ pub enum TenantWide {
     Version,
     /// A registry.
     Registry,
-    /// An answer that names no subject, from a route that has yet to say which of the
-    /// others it is: what the API's central writer gives an answer with no subject. A new
-    /// route names one of the others.
-    Unsaid,
+    /// The log's account of itself: a checkpoint, a proof, a segment, its signing keys.
+    Log,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -324,8 +322,8 @@ impl CachePolicy {
         };
         // An input about no one target says why; the first to say so is kept.
         let why = |kind: &Kind| match kind {
-            Kind::TenantWide(why) | Kind::Stable(why) => *why,
-            _ => TenantWide::Unsaid,
+            Kind::TenantWide(why) | Kind::Stable(why) => Some(*why),
+            _ => None,
         };
         match (&self.kind, &other.kind) {
             (Kind::NoStore, _) | (_, Kind::NoStore) => Self::no_store(),
@@ -333,18 +331,20 @@ impl CachePolicy {
             // Two tenants' answers on one page have no one tenant's tag to lapse by.
             _ if self.tenant != other.tenant => Self::private(),
             _ => {
-                let said = why(&self.kind);
+                let said = why(&self.kind).or_else(|| why(&other.kind));
                 let mut all = subjects(self.kind);
                 all.extend(subjects(other.kind));
+                // The shortest any input is kept for: neither a stable answer's minute at
+                // the client nor a file's long life passes to the page. With no subject
+                // and no input that says why the page is the tenant's alone, it is private.
+                let kind = match (all.is_empty(), said) {
+                    (false, _) => Kind::Public(all),
+                    (true, Some(why)) => Kind::TenantWide(why),
+                    (true, None) => return Self::private(),
+                };
                 Self {
                     tenant: self.tenant,
-                    // The shortest any input is kept for: neither a stable answer's
-                    // minute at the client nor a file's long life passes to the page.
-                    kind: if all.is_empty() {
-                        Kind::TenantWide(said)
-                    } else {
-                        Kind::Public(all)
-                    },
+                    kind,
                 }
             }
         }
@@ -709,6 +709,11 @@ mod tests {
             Some("page:1, tenant:lb")
         );
         assert_eq!(list().meet(list()), list());
+        // 0127 A12: with no subject, and no input that says why the page is the tenant's
+        // alone, it is private.
+        let document = || CachePolicy::revalidated(proof(), "lb");
+        assert_eq!(document().meet(document()), CachePolicy::private());
+        assert_eq!(document().meet(list()), list());
         assert_eq!(page().meet(CachePolicy::private()), CachePolicy::private());
         assert_eq!(CachePolicy::private().meet(page()), CachePolicy::private());
         assert_eq!(

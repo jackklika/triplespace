@@ -53,7 +53,7 @@ use triplespace_api_action::App;
 use triplespace_api_action::activity::{actor_key_of, ts_row, viewer};
 use triplespace_api_action::auth::{Caller, bearer};
 use triplespace_api_action::forwarded::Origin;
-use triplespace_api_action::http_cache::{self, Class};
+use triplespace_api_action::http_cache::{self, Class, Keep, TenantWide};
 use triplespace_api_action::tenant::{self, Tenant};
 use triplespace_projections::feed::{
     self, Cursor, Direction, Feed, Flag, TargetSet, parse_timestamp, target_kind,
@@ -328,7 +328,7 @@ async fn asked(
         formatversion: 2,
         set_cookie: None,
         warnings: Vec::new(),
-        cache_class: Class::Public,
+        cache_class: Keep::Tenant(TenantWide::List),
         subjects: Vec::new(),
         accept_language: None,
         batch: std::sync::atomic::AtomicU64::new(0),
@@ -456,7 +456,7 @@ pub(crate) async fn serve(
     let class = if holding.is_some() {
         Class::Private
     } else {
-        Class::Public.permitted(method, credentialed, false, false)
+        Keep::Tenant(TenantWide::List).permitted(method, credentialed, false, false)
     };
     let subjects: Vec<http_cache::Subject> = match &feed.set {
         TargetSet::Target { id, kind } if *kind == target_kind::ENTITY => {

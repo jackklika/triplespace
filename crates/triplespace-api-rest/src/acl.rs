@@ -75,7 +75,7 @@ async fn context_on(
         formatversion: 2,
         set_cookie: None,
         warnings: Vec::new(),
-        cache_class: Class::Private,
+        cache_class: triplespace_api_action::http_cache::Keep::Private,
         subjects: Vec::new(),
         accept_language: None,
         batch: std::sync::atomic::AtomicU64::new(0),

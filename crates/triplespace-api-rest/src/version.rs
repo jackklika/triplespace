@@ -23,7 +23,7 @@ use serde_json::{Map, Value, json};
 use triplespace_api_action::App;
 use triplespace_api_action::auth::{Caller, bearer};
 use triplespace_api_action::forwarded::Origin;
-use triplespace_api_action::http_cache::{self, Class};
+use triplespace_api_action::http_cache::{self, Class, Keep, TenantWide};
 use triplespace_api_action::tenant::{self, Tenant};
 use triplespace_api_action::version::{self as v, Disclosure};
 
@@ -653,7 +653,7 @@ pub async fn handle(
         // What a holder of ts-config sees may be more than the public form.
         Class::Private
     } else {
-        Class::Public.permitted(&method, credentialed, false, false)
+        Keep::Tenant(TenantWide::Version).permitted(&method, credentialed, false, false)
     };
     http_cache::respond(
         &headers,
@@ -692,7 +692,7 @@ pub async fn license(
         );
     };
     let credentialed = caller.has_session() || bearer(&headers).is_some();
-    let class = Class::Stable.permitted(&method, credentialed, false, false);
+    let class = Keep::Stable(TenantWide::Version).permitted(&method, credentialed, false, false);
     http_cache::respond(
         &headers,
         StatusCode::OK,

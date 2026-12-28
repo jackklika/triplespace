@@ -56,7 +56,7 @@ use serde_json::{Map, Value, json};
 use triplespace_api_action::App;
 use triplespace_api_action::auth::{Caller, bearer};
 use triplespace_api_action::forwarded::Origin;
-use triplespace_api_action::http_cache::{self, Class};
+use triplespace_api_action::http_cache::{self, Class, Keep, TenantWide};
 use triplespace_api_action::tenant::Tenant;
 use triplespace_api_action::thread_view::target_json;
 use triplespace_api_action::watching::{Auto, after_write_with};
@@ -1042,7 +1042,7 @@ fn respond(
     pages: &[u64],
 ) -> Response {
     let credentialed = caller.has_session() || bearer(headers).is_some();
-    let class = Class::Public.permitted(method, credentialed, false, false);
+    let class = Keep::Tenant(TenantWide::List).permitted(method, credentialed, false, false);
     let subjects: Vec<http_cache::Subject> = pages
         .iter()
         .map(|p| http_cache::Subject::Page(*p))

@@ -27,7 +27,7 @@ use crate::entity_route;
 use scatter_wikibase_ids::TriplespaceId as _;
 use triplespace_api_action::entity_json::iso8601;
 use triplespace_api_action::forwarded::Origin;
-use triplespace_api_action::http_cache::{self, Class};
+use triplespace_api_action::http_cache::{self, Keep};
 use triplespace_api_action::tenant::Tenant;
 use triplespace_projections::inverse::{Derived, GRAPH as PROJECTED};
 use triplespace_projections::read::{self, Current, Standing};
@@ -390,7 +390,7 @@ pub async fn handle(
         Ok(body) => body.to_string(),
         Err(e) => return internal(&e),
     };
-    let class = Class::Public.permitted(&method, credentialed, false, false);
+    let class = Keep::About.permitted(&method, credentialed, false, false);
     http_cache::respond(
         &headers,
         StatusCode::OK,

@@ -283,7 +283,7 @@ pub async fn deleted(
         formatversion: ctx.formatversion,
         set_cookie: None,
         warnings: Vec::new(),
-        cache_class: crate::http_cache::Class::Private,
+        cache_class: crate::http_cache::Keep::Private,
         subjects: Vec::new(),
         accept_language: ctx.accept_language.clone(),
         batch: std::sync::atomic::AtomicU64::new(0),
