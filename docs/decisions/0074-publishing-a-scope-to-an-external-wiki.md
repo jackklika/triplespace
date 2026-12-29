@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-10-07
-- **Updated:** 2026-10-18 (A3)
+- **Updated:** 2026-12-29 (A4)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0024](0024-subsidiary-accounts.md), [0027](0027-preferences-and-portability.md), [0040](0040-instance-prerogatives.md), [0060](0060-scopes.md), [0062](0062-workspaces.md), [0067](0067-proposals.md), [0070](0070-shallow-entity-mirroring.md), [0071](0071-derived-statements-from-mirrored-pages.md)
 
@@ -78,9 +78,10 @@ James's direction, from the design discussion of 2026-10-07:
 
 ## Open questions
 
-- **Q1. Deleting data pages** whose group is gone: blanking leaves stubs; deletion needs a right the destination may not grant.
-- **Q2. A parse-time extension** for destinations willing to install one, which would make data pages unnecessary.
-- **Q3. Other sinks** with the same row model: a Wikibase destination through `wbeditentity`, or a CSV for a destination without Cargo.
+- **Q1. Deleting data pages.** *Settled by A4.*
+- **Q2. A parse-time extension.** *Withdrawn: the destination's pages would depend on this instance (A4).*
+- **Q3. Other sinks.** *Settled by A4.*
+- **Q4. Where rows go on a Semantic MediaWiki destination.** On machine-owned data pages, as designed for Cargo, or in one block at the end of each guide page, holding the facts that came from it, as the demo's `smw.py` proposes. To be decided with FamilySearch, once a test wiki exists (SCA-726).
 
 ## References
 
@@ -112,3 +113,12 @@ Replaced text: §4 of this ADR.
 - **Source:** 0088 §3
 - **Change:** extends §8
 - **Summary:** `private.publication_credential`'s secret is sealed with XChaCha20-Poly1305 under the instance sealing key, as OAuth client secrets are, with the table, tenant and publication as associated data. The chapter text is 22 §4.4.
+
+### A4. Semantic MediaWiki is the format to build, and nothing is deleted on the destination
+
+- **Date:** 2026-12-29
+- **Source:** Direct: James, design discussion of 2026-12-29
+- **Change:** amends §2, §3; extends §1, §6
+- **Summary:** Publishing writes to Semantic MediaWiki first, a row being a subobject, and the rows stay independent of the format so that Cargo, CSV or a Wikibase destination can be added when a customer needs one: FamilySearch moved to Semantic MediaWiki on 2026-10-28 (SCA-266), and no customer uses Cargo. When nothing is left to publish in a place, what was written there is emptied and never deleted, and emptied data pages are listed for the destination's administrator: this needs no extra right, and no fault here can delete pages on someone else's wiki. No parse-time extension is planned: it would make the destination's pages depend on this instance. Where the rows go on a Semantic MediaWiki destination, data pages or a block on each guide page, is left to be decided with FamilySearch, as the new Q4. Settles Q1 and Q3, and withdraws Q2 (SCA-569). Chapter text: 17 §4.1, §4.2, §4.3, §4.6.
+
+Replaced text: 17 §4.2, §4.3.

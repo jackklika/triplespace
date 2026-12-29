@@ -744,7 +744,7 @@ Its records are `scatter:v0/derivation` (§6.3). No editor and no other job writ
 
 | Field | Meaning |
 |---|---|
-| `repo` | The page repository the pages come from (§1.1), in `mirror` mode with the pages in its `mirror.set` (§2.6); or `local`, for the tenant's own `pages` |
+| `repo` | The one page repository the pages come from (§1.1; two wikis are two sources, whose graphs meet on the items their match keys share, [0071](../decisions/0071-derived-statements-from-mirrored-pages.md) A5), in `mirror` mode with the pages in its `mirror.set` (§2.6); or `local`, for the tenant's own `pages` |
 | `namespaces`, `titles` | Which pages: namespace numbers, and optional title prefixes or patterns |
 | `extractors` | Which extractors run, by name and version: `templates` (§7), `lines` (§8) |
 | `mappings` | The template mappings this source applies (§7.2) |
@@ -752,6 +752,7 @@ Its records are `scatter:v0/derivation` (§6.3). No editor and no other job writ
 | `page_subject` | How the item for the page itself is found or made: a match key built from the page (`{ property = "P…", value = "{url}" }`), its label (`{title}`), and constant statements such as `P31 = research guide` |
 | `reference` | The properties of the reference added to every derived statement (§6.5) |
 | `language` | The language of labels taken from page text |
+| `max_call_depth` | How many template calls deep a parameter is read (§7.3), the outermost call counted; 6 by default |
 
 Written as TOML for illustration, with illustrative local IDs:
 
@@ -781,6 +782,8 @@ reference   = { url = "WDP854", retrieved = "WDP813", stated_in = "WDP248" }
 | 2 | Attestation | The extraction job |
 | 3 | Evidence | The **mentions**: for each place in the page a statement came from, its line number, heading path, raw wikitext, plain text, the links and template calls in it, and the subject it produced (§6.8) |
 
+**A derived statement may carry a confidence**, a number from 0 to 1, beside it in the content part and not in the statement ([0071](../decisions/0071-derived-statements-from-mirrored-pages.md) A5). An extractor that has none, as the rule-based ones of §7 and §8 have not, leaves it out. It is never a qualifier: a statement's ID hashes its qualifiers (§6.5), so a changed score would give the statement a new ID and detach the corrections made to it.
+
 Evidence is a part of its own so that it can be erased on its own: it copies page text, which a takedown on the source page (§2.9) must be able to reach without losing the statements.
 
 **Operations.** `put` replaces the previous derivation for the key, and is skipped when the page revision, the extractor version and the configuration revision are all unchanged. A page that leaves the selection, or is deleted or tombstoned upstream, gets a `put` with no subjects. There is no `tombstone`: the key is the page, not an entity, and nothing to retain is lost.
@@ -793,7 +796,7 @@ Evidence is a part of its own so that it can be erased on its own: it copies pag
 
 **A derived subject is found by its identifiers, or created as an ordinary item of the tenant.** The extractors (§7, §8) say, for each subject, its candidate **match keys** in order (an external identifier such as `P9999 = "1804886"`, or a normalized URL), a label, and whether it may be created. The job resolves each subject before writing the derivation:
 
-1. **Found.** The first match key with a row in `view.match_key` ([0013](../decisions/0013-postgres-storage.md) §5.2, in [03](03-storage-caches-and-search.md)), or in `view.identifier` for a property not designated for `match_key`, names the subject. A key that names two different entities is a conflict: the subject is not resolved, and the job reports it with both IDs for a merge.
+1. **Found.** The first match key with a row in `view.match_key` ([0013](../decisions/0013-postgres-storage.md) §5.2, in [03](03-storage-caches-and-search.md)), or in `view.identifier` for a property not designated for `match_key`, names the subject. A key that finds an ID retired by a merge names the item it redirects to, so extraction keeps no record of merges of its own: the surviving item holds both items' identifiers, and either finds it ([0071](../decisions/0071-derived-statements-from-mirrored-pages.md) A5). A key that names two different entities is a conflict: the subject is not resolved, and the job reports it with both IDs for a merge.
 2. **Found earlier in the same job.** The job keeps a map from match key to the entity it created, so that two pages in one run that mention one collection do not create it twice before the projection has caught up.
 3. **Created.** Otherwise the job appends a `create-or-add` ([0002](../decisions/0002-source-graphs-and-mass-ingest.md) §8.5, in [05](05-providers-and-ingest.md)) to the tenant's `local` graph, carrying the first match key as `match` and, as its content, the label in the source's `language` and one statement for each match key. Its `match` makes a concurrent creation by another job an `add`, not a duplicate. The created item is a local item like any other, attributed to the job.
 
@@ -861,7 +864,7 @@ Composition finds a subject's derivations through `view.derivation_subject` ([03
 - **What is a call.** `{{Name|…}}` at any nesting depth, inside or outside tables, lists and `<ref>` tags. Parser functions (`{{#if:…}}`), magic words and variables (`{{PAGENAME}}`) are not calls, by the registry of [0042](../decisions/0042-template-expansion-and-parsoid.md) §5 ([11](11-rendering-templates-and-modules.md)). Text inside `<nowiki>`, `<pre>`, `<syntaxhighlight>`, `<math>` and comments is not scanned. A call inside `<ref>…</ref>` is recognized and marked `in_ref`.
 - **Names** are normalized as MediaWiki normalizes titles: a leading `Template:` or the repository's localized namespace name is removed, underscores become spaces, runs of spaces collapse, and the first letter is upper-cased where the repository's namespace is `first-letter`. `subst:`, `safesubst:` and `msgnw:` prefixes are removed. A name that is itself a template call (`{{ {{X}} }}`) is not recognized.
 - **Redirects.** A mapping names a template's canonical title. A call to a redirect to it matches, through the repository's mirrored Template pages and their redirect line ([0051](../decisions/0051-page-redirects.md) §1), so the source should mirror namespace 10; a mapping may also list `aliases`.
-- **Parameters** follow MediaWiki: positional parameters are numbered from 1; a named parameter's name and value are trimmed of surrounding whitespace, a positional value is not; when a parameter is given twice the last wins, and the duplicate is reported. Each value is kept as raw wikitext and as **plain text**, in which `[[Target|text]]` becomes `text`, `[url text]` becomes `text`, bold and italic marks are removed, and a nested call stays as its raw wikitext unless the value's parser reads it (§7.3).
+- **Parameters** follow MediaWiki: positional parameters are numbered from 1; a named parameter's name and value are trimmed of surrounding whitespace, a positional value is not; when a parameter is given twice the last wins, and the duplicate is reported. Each value is kept as raw wikitext and as **plain text**, in which `[[Target|text]]` becomes `text`, `[url text]` becomes `text`, bold and italic marks are removed, and a nested call stays as its raw wikitext unless a mapping reads it (§7.3).
 - **Unbalanced braces** end the call at the end of the line it opened on, and the call is reported as malformed with its line, so one broken call does not swallow the rest of the page.
 
 Recognition of template calls by name and parameters feeds mappings, here through derived statements on items (§6.1). Page statements and category mappings ([0038](../decisions/0038-page-metadata-and-categories.md), in [06](06-statements-and-properties.md) and [10](10-pages-and-content-models.md)) are unchanged, and template expansion ([0042](../decisions/0042-template-expansion-and-parsoid.md)) is neither needed nor used.
@@ -876,7 +879,8 @@ Recognition of template calls by name and parameters feeds mappings, here throug
 |---|---|
 | `template`, `aliases` | The template's canonical title, and other names that count as it |
 | `when` | Optional: conditions on parameters, `{ param = "Type", equals = "Topic" }`, `present`, `absent` or `matches` a pattern; all must hold |
-| `subject` | `page`: the statements are about the page's own subject (§6.2, `page_subject`). `call`: each call is a subject of its own, found or created by `match` |
+| `subject` | `page`: the statements are about the page's own subject (§6.2, `page_subject`). `call`: each call is a subject of its own, found or created by `match`. `none`: the call is no subject and gives only a value, where another call's parameter holds it (§7.3) |
+| `value` | For `subject = none`: the value the call gives, `{ parser, param }` or `{ parser, pattern }`, a pattern over parameters such as `"{1}-{2}-{3}"` |
 | `match` | For `subject = call`: the match keys, in order, each `{ property, param, parser }` (§7.3) |
 | `label` | For `subject = call`: the parameter, or a pattern over parameters (`"{2}"`), that labels a created item |
 | `statements` | A list of `{ property, param or value, parser, qualifiers }`: a parameter read through a parser, or a constant value, with optional qualifiers built the same way |
@@ -903,6 +907,8 @@ Recognition of template calls by name and parameters feeds mappings, here throug
 
 Any parser may take `split`, a separator such as `","`, `";"` or `"<br>"`, or a list of them, which splits the value on each in turn and parses each piece ([0072](../decisions/0072-template-mappings.md) A2): `split = [",", " and "]` reads "Baptisms, confirmations, marriages, and deaths" as four record types and "Danish and Greenlandic" as two languages. `trim` patterns remove text from each piece before parsing.
 
+**Mappings are recursive** ([0072](../decisions/0072-template-mappings.md) A3). A parser that meets a template call in the value it reads uses that template's mapping, if the source names one: a mapping with `subject = call` gives the call's subject, and one with `subject = none` gives its `value`, so `{{date|1850|4|12}}` becomes a date. The inner call's parameters are read by the same parsers, and so may hold calls of their own, down to the source's `max_call_depth` (§6.2), 6 by default. Nothing is expanded: only parameters are read, never what a template computes. A call with no mapping, one below the limit, and one whose value the outer parser cannot take yield nothing and are reported, as any unread value is.
+
 ### 7.4 Value maps
 
 *Sources: [0072](../decisions/0072-template-mappings.md) §4.*
@@ -910,6 +916,8 @@ Any parser may take `split`, a separator such as `","`, `";"` or `"<br>"`, or a 
 **A value map turns the strings a wiki uses into items.** It is a `config` record of kind `value-map`, whose code is the map's name, holding entries `"string" = value`. Lookup is on the plain text, case-folded, with whitespace collapsed and a trailing full stop removed; no other fuzziness. The FamilySearch link text "Probate", "Probate Records" and "Probate records" are three entries for one item.
 
 **Unmapped strings are collected, not guessed.** Each extraction run records every string a map did not hold, with its count and three example pages, served at `GET /extraction/{source}/unmapped` ([18](18-api.md)). Curating the map is how coverage grows; a change to a map re-runs the sources that use it (§6.7).
+
+**Wikidata items are suggested for an unmapped string, and never entered** ([0072](../decisions/0072-template-mappings.md) A3). Beside each string, the unmapped list gives the items a search of Wikidata's labels and aliases finds for it in the source's `language`. A person accepts one into the map, or enters another; no suggestion takes effect by itself.
 
 ### 7.5 Drafting mappings from TemplateData and Cargo
 
@@ -921,7 +929,7 @@ Any parser may take `split`, a separator such as `","`, `";"` or `"<br>"`, or a 
 - **Cargo**: a `{{#cargo_declare:…}}` in the template gives field names and types, and its `{{#cargo_store:…}}` which parameter feeds which field; `URL`, `Date`, `Page` and `List (,) of …` suggest `url`, `date`, `wikilink` and `split`.
 - **Usage**: the parameters actually used across the source's pages, with counts and sample values, from a dry run of the scanner.
 
-The draft is TOML with every parameter listed and the property left blank where nothing suggests one. It is never applied automatically.
+The draft is TOML with every parameter listed and the property left blank where nothing suggests one. A positional parameter is named by its number, with its TemplateData name in a comment beside it: a mapping never names one by its TemplateData name, whose meaning an edit on the source wiki could change ([0072](../decisions/0072-template-mappings.md) A3). It is never applied automatically.
 
 ### 7.6 The first mappings, for illustration
 
@@ -974,8 +982,9 @@ A `RecordSearch` call in a resource line is the line's resource; §8.5 adds the 
 **A line is the unit a resource is read from.** The scanner of §7.1 yields:
 
 - **List items**, `*` and `#` at any depth, and `:` indented items. A nested item has its parent item as context, so "Also at: …" under a resource line is known to be about it.
+- **Definition lists** ([0073](../decisions/0073-lines-links-and-url-patterns.md) A7). A `;` term is a pseudo-heading, as below, for the `:` items under it, and in `; term : definition` the definition is an item of its own.
 - **Table rows** of any table, from `|-` to the next `|-` or `|}`. A row of `!` cells before the first data row is the table's header row, and its plain-text cells are the table's **column names**; a row-header cell (`! scope="row" |`) is a cell of its row.
-- **Nothing else.** Paragraph text is not a line; it stays in the evidence of the lines near it only as the heading context below.
+- **Nothing else.** Paragraph text is not a line, and its links are not read as resources: they are mostly prose ([0073](../decisions/0073-lines-links-and-url-patterns.md) A7); it stays in the evidence of the lines near it only as the heading context below.
 
 Each line carries its **heading path**: the page's headings above it, levels 2 to 6, and **pseudo-headings**, a paragraph that consists only of bold or italic text and is followed by a list or table, treated as a heading one level below the current one. `'''Deeds'''` in the Ireland page is a pseudo-heading under "Resources › Online Resources".
 
@@ -1010,7 +1019,7 @@ A line inside `<ref>` tags is not scanned for resources by default (`lines.in_re
 
 *Sources: [0073](../decisions/0073-lines-links-and-url-patterns.md) §4.*
 
-**Every external link and call subject in a line is a resource, unless excluded.** `lines.ignore_hosts` lists hosts never treated as resources, such as the wiki itself and Wikipedia; `lines.first_link_only` (default `false`) takes only the first. A line with two resources ("… at Ancestry; *Also at: MyHeritage*") yields two subjects, each with the line's context; the two are not related to each other.
+**Every external link and call subject in a line is a resource, unless excluded.** `lines.ignore_hosts` lists hosts never treated as resources, such as the wiki itself and Wikipedia; `lines.first_link_only` (default `false`) takes only the first. A line with two resources ("… at Ancestry; *Also at: MyHeritage*") yields two subjects, each with the line's context. **No statement relates the two**, since sharing a line does not prove that two collections hold the same records; the pair is reported with its page and line as a candidate, for a person to relate or dismiss ([0073](../decisions/0073-lines-links-and-url-patterns.md) A7).
 
 ### 8.5 Line settings and statements
 

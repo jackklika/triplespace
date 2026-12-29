@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-11-08
-- **Updated:** 2026-12-17 (A15)
+- **Updated:** 2026-12-29 (A16)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0002](0002-source-graphs-and-mass-ingest.md), [0003](0003-statement-ui.md), [0043](0043-lua-modules.md), [0064](0064-entityschema-and-validation.md), [0073](0073-lines-links-and-url-patterns.md)
 
@@ -210,3 +210,10 @@ Replaced text: 21 §6.8.
 - **Summary:** Two rows of one table hold one identifier when their cells have one key, as `view.identifier` keys them, not when the cells are written alike. A12 matched an item by the key, through `GET /identifiers`, but matched rows of the table by the cells as written, so `10.1000/ABC` and `10.1000/abc` in a DOI column became two items, which the index then holds under one key: the duplicate A12 (3) exists to prevent. The page cannot compute a key itself (a site crate reaches the instance through its public API only, and the resolvers live below it), so `GET /identifiers` now answers `keys`, each value as given with its key, held or not: the value as a bound resolver normalizes it, or the value itself, without the data type `view.identifier` prefixes it with. The page matches a cell by its key and a cell the answer leaves out as written; a `new:` column has no property to key by and is still matched as written. Whether `keys` should be its own route, or the page should match by the key some other way, is open.
 
 Replaced text: 18 §3.3 ("`{property, found}`").
+
+### A16. A label in conflict offers "Add as alias"
+
+- **Date:** 2026-12-29
+- **Source:** Direct: James, design discussion of 2026-12-29
+- **Change:** extends §6
+- **Summary:** A row whose label conflicts with the item it joins offers one action, *Add as alias*, which moves the label to that language's aliases. A2 already allowed it, but the editor had to move the text by hand; 15 of the FamilySearch demo's 1201 rows had a term conflict. Keeping the item's term, by clearing the cell, and replacing it, with `!`, stay edits of the cell. Not built yet (SCA-727). Chapter text: 21 §6.7.

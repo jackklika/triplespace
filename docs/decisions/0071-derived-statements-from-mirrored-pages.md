@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-10-07
-- **Updated:** 2026-10-09 (A4)
+- **Updated:** 2026-12-29 (A5)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0004](0004-identity-clusters-and-equivalence.md), [0006](0006-log-integrity-and-erasure.md), [0011](0011-logs.md), [0018](0018-tenants.md), [0038](0038-page-metadata-and-categories.md), [0047](0047-special-pages.md), [0052](0052-page-repositories-and-title-inheritance.md), [0053](0053-mirrored-pages.md), [0060](0060-scopes.md), [0070](0070-shallow-entity-mirroring.md), [0072](0072-template-mappings.md), [0073](0073-lines-links-and-url-patterns.md), [Record and payload shapes](../api/payloads.md)
 
@@ -102,10 +102,10 @@ James's direction, from the design discussion of 2026-10-07:
 
 ## Open questions
 
-- **Q1. Merging items.** Two items created for one resource under different identifiers need `wbmergeitems` and a redirect; whether extraction should then learn the merge, so that the other identifier matches the survivor.
-- **Q2. Statements about the source wiki's own pages**, such as which guides link to which, beyond `page_subject`: whether a `links` extractor belongs here.
-- **Q3. A source over several repositories**, so that two wikis' guides contribute to one graph.
-- **Q4. Confidence.** Whether derived statements carry an extractor confidence (a qualifier, or a field in the derivation), which an LLM analyzer would want and the deterministic extractors would not.
+- **Q1. Merging items.** *Settled by A5.*
+- **Q2. Statements about the source wiki's own pages.** *Withdrawn: a link does not say how two pages are related, and internal links stay in the evidence (A5).*
+- **Q3. A source over several repositories.** *Settled by A5.*
+- **Q4. Confidence.** *Settled by A5.*
 
 ## References
 
@@ -147,3 +147,9 @@ Replaced text: 13 §6.5.
 
 Replaced text: 13 §6.6; 03 §4.12.
 
+### A5. Merges need no memory, a source reads one wiki, and confidence sits beside the statement
+
+- **Date:** 2026-12-29
+- **Source:** Direct: James, design discussion of 2026-12-29
+- **Change:** extends §2, §3, §4
+- **Summary:** Extraction keeps no record of merges: an item merged into another leaves a redirect and gives the survivor its identifiers, so either identifier finds the survivor at the next extraction. A derived statement may carry an optional confidence from 0 to 1 in the derivation's content part, beside the statement and never as a qualifier, because the statement's ID hashes its qualifiers and a changed score would detach the corrections made to it. A source reads one repository: two wikis' sources already meet on the items their match keys share, and one graph per wiki keeps each wiki's statements separately traceable and removable. No `links` extractor writes which guides link to which: a link does not say how two pages are related, and internal links stay in the evidence, from which an extractor could read them later. Settles Q1, Q3 and Q4, and withdraws Q2 (SCA-547). Chapter text: 13 §6.2, §6.3, §6.4.

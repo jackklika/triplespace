@@ -176,6 +176,7 @@ The instance is thus an OAuth server for its own API ([0025](../decisions/0025-o
 | Field | Meaning |
 |---|---|
 | `destination` | The destination wiki's API endpoint and a display name |
+| `format` | How the destination stores data: `smw`, for Semantic MediaWiki (§4.2) |
 | `account` | The credential the publication writes with (§4.4) |
 | `scope` | The scope whose members are published ([0060](../decisions/0060-scopes.md) §1; [15](15-structured-pages.md)) |
 | `rows` | The row template and its fields (§4.2) |
@@ -187,7 +188,9 @@ The instance is thus an OAuth server for its own API ([0025](../decisions/0025-o
 
 *Sources: [0074](../decisions/0074-publishing-a-scope-to-an-external-wiki.md) §2.*
 
-**Each scope member is one call of the destination's data template.** `rows` names the template and its fields; each field is a name on the destination and a path on the member:
+**The rows do not depend on the format, and Semantic MediaWiki is the one format to be built** ([0074](../decisions/0074-publishing-a-scope-to-an-external-wiki.md) A4). With `format = smw`, a row is a `{{#subobject:…}}` whose properties are the row's fields. What this chapter says of Cargo, a row as a call of a data template that stores it, describes a second format, which waits for a destination that needs it, as a CSV file and a Wikibase destination do.
+
+**Each scope member is one row**, in Cargo one call of the destination's data template. `rows` names the template and its fields; each field is a name on the destination and a path on the member:
 
 | Path | Yields |
 |---|---|
@@ -209,7 +212,9 @@ Values are written as plain text, escaped for a template parameter: `|` as `{{!}
 
 Each data page holds a comment saying it is generated and from where, then its rows. **A data page is rewritten only when its text would change.** A change to a member's resolved state, or to the scope's membership, marks the member's group dirty; a dirty group is regenerated after `debounce` (default 1 hour), so a re-extraction of many pages produces one edit per data page. A group that becomes empty gets a page holding only the comment, not a deletion.
 
-Not yet: deleting data pages whose group is gone is open; blanking leaves stubs, and deletion needs a right the destination may not grant.
+**Nothing is ever deleted on the destination** ([0074](../decisions/0074-publishing-a-scope-to-an-external-wiki.md) A4). What a publication wrote is emptied when nothing is left to publish there, and the emptied data pages are listed on the job's page, for an administrator of the destination to delete.
+
+Not yet: where the rows go on a Semantic MediaWiki destination is open (0074 Q4): on data pages, as here, or in a block at the end of each guide page, holding the facts that came from it. The second waits on what the FamilySearch wiki's owners agree to.
 
 ### 4.4 Writing to the destination
 
@@ -238,7 +243,7 @@ A page is **created when missing** and never edited afterwards, unless `kits.upd
 
 *Sources: [0074](../decisions/0074-publishing-a-scope-to-an-external-wiki.md) §6.*
 
-**The publication can write the data template for an administrator to install; it never installs it.** `triplespace-cli publication template {name}` prints a template with a `{{#cargo_declare:…}}` built from the row fields, with types inferred from their paths (`String`, `List (;) of String`, `URL`, `Date`, `Page` for `mentioned_in.url`'s title), and the matching `{{#cargo_store:…}}`. Creating the table on Cargo's table administration page and protecting the data pages are the destination's acts.
+**For Cargo, the publication can write the data template for an administrator to install; it never installs it.** `triplespace-cli publication template {name}` prints a template with a `{{#cargo_declare:…}}` built from the row fields, with types inferred from their paths (`String`, `List (;) of String`, `URL`, `Date`, `Page` for `mentioned_in.url`'s title), and the matching `{{#cargo_store:…}}`. Creating the table on Cargo's table administration page and protecting the data pages are the destination's acts.
 
 ### 4.7 Publications are not proposals
 
@@ -266,7 +271,17 @@ Each dump is gzip-compressed, stored as a blob ([0039](../decisions/0039-files-a
 
 **A dump holds what an anonymous reader can read** ([0056](../decisions/0056-security-model.md) §2; [09](09-security-and-moderation.md) §5). A tenant that restricts reading serves its dumps only to principals with `read`, and dumps hold that principal's view only if generated for it.
 
-Not yet: whether dumps of restricted tenants are generated per principal, or only per group, is open.
+**On a tenant that restricts reading, a dump is made for each group that `dumps` names**, holding what that group may read, and never for one person ([0076](../decisions/0076-dataset-publication.md) A4). Each download checks that the reader is in the group.
+
+**A public dump comes with the changes since the one before it** ([0076](../decisions/0076-dataset-publication.md) A4, A5), so that a consumer that holds that one need not download the whole scope again:
+
+- **What changed** is read from `view.rdf_delta` ([03](03-storage-caches-and-search.md) §4.11) and from the scope's membership: the members whose public form changed, those that joined, and those that left. It needs `updates.enabled`.
+- **One changes file per format.** For `wikibase.json` and `schema.jsonld` it holds the whole line of each member that changed or joined; for `wikibase.nt`, SPARQL Update requests, as the update stream writes them ([02](02-graphs-rdf-and-query.md) §6).
+- **Removals** are a list of the IDs to drop, with no reason given: a member that left the scope, or was deleted, hidden or erased.
+- **The manifest names the dump the changes apply to.** Where the deltas do not reach back to it, because of a new epoch or the end of `updates.retention`, there is no changes file, and the consumer loads the full dump.
+- **An erasure or a hiding reaches a kept changes file as it reaches a kept dump.**
+
+A group's dump has no changes file, since the deltas hold the public form only.
 
 ### 5.2 The schema.org profile
 
