@@ -832,13 +832,18 @@ async fn apply_run(cx: &PgCx, records: &[Record]) -> Result<Applied, String> {
 }
 
 /// Takes the rows a page's records derived, once an erasure has taken the content of every
-/// one of them (0006 A39; `crate::erasure::clear_page`): its row (a reservation, which is
+/// one of them (0006 A39; `crate::erasure::Gone::Page`): its row (a reservation, which is
 /// moderation's, stays), its redirect, its search text, its links and categories, the
 /// refresh job's included since they too were drawn from its text, and its stored texts;
 /// redirects to it no longer resolve, as a rebuild would leave them with no page there.
-/// The reports that listed its title, the titles it linked and its categories are
-/// recomputed here, not queued (03 §9.6; 0126 A7).
-pub(crate) async fn clear(cx: &PgCx, tenant: &str, page_id: u64) -> Result<(), String> {
+/// Returns the keys of the reports that listed its title, the titles it linked and its
+/// categories, which the erasure's `reports` handler recomputes in the same unit of work,
+/// not a worker later (03 §9.6, §9.10; 0126 A7).
+pub(crate) async fn clear(
+    cx: &PgCx,
+    tenant: &str,
+    page_id: u64,
+) -> Result<BTreeSet<String>, String> {
     let id = i64::try_from(page_id).map_err(|e| e.to_string())?;
     let reported = crate::reports::keys_of_page(cx, tenant, id).await?;
     for q in [
@@ -852,7 +857,7 @@ pub(crate) async fn clear(cx: &PgCx, tenant: &str, page_id: u64) -> Result<(), S
         cx.execute(q, &[&tenant, &id]).await.map_err(|e| sql(&e))?;
     }
     crate::revision_state::forget_entity(cx, tenant, &page_id.to_string()).await?;
-    crate::reports::recompute(cx, tenant, &reported).await
+    Ok(reported)
 }
 
 async fn current_title(cx: &PgCx, tenant: &str, page_id: i64) -> Result<(i32, String), String> {

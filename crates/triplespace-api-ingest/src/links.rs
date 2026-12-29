@@ -92,7 +92,7 @@ async fn actors_partition(
 }
 
 /// Erases a link's record with reason class `privacy`; the erasure drops its row
-/// (`triplespace_projections::erasure::rederive`; 03 §9.10).
+/// (`triplespace_projections::erasure::dispatch`; 03 §9.10).
 async fn erase(
     store: &PgIngest,
     pipeline: &Pipeline<PgIngest>,

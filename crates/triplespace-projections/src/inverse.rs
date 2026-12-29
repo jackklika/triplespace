@@ -667,10 +667,14 @@ pub async fn role_changed(cx: &PgCx, tenant: &str, role: &str) -> Result<u64, St
 /// An ACL was written, changed or retired on `tenant` (06 §7.2): the entities whose statements it may hide or show again are queued, so that
 /// what a hidden entity projects is withdrawn when the restriction is applied and comes
 /// back when it is lifted, and not only when the entity is next composed. An entity's own
-/// ACL queues the entity; a set's, its members, which the caller reports before and
-/// after it replaces them; a namespace's or a graph's, every entity that projects a
-/// statement or uses a property with a rule. The tenant's own ACL queues nothing: a
-/// private tenant's entities are as private as their targets ([`compose`]).
+/// ACL queues the entity; a set's, its members, both those the record leaves it and
+/// `former`, the entities it had before the record replaced them; a namespace's or a
+/// graph's, every entity that projects a statement or uses a property with a rule. The
+/// tenant's own ACL queues nothing: a private tenant's entities are as private as their
+/// targets ([`compose`]).
+///
+/// This is the `inverse` handler of a hiding (03 §9.10), which the projection that
+/// writes `view.acl` and a set's members calls once it has written them.
 ///
 /// implements 0116 §2 rule 6 (A6)
 ///
@@ -682,11 +686,15 @@ pub async fn acl_changed(
     tenant: &str,
     target: &scatter_actors::acl::Target,
     restricts_read: bool,
+    former: &[String],
 ) -> Result<u64, String> {
     use scatter_actors::acl::Target;
     if tenant.is_empty() || !in_use(cx, tenant).await? {
         return Ok(0);
     }
+    // A set's members as they were: one the record took out of the set is no longer
+    // among its rows, and what it projects is shown again.
+    queue(cx, tenant, former).await?;
     // What the ACL now hides is withdrawn here, in the transaction that applies it, so
     // that no read finds a row between the restriction and the composition queued below
     // (0116 A6). An entity's own ACL is tested as composition tests it; a wider one that

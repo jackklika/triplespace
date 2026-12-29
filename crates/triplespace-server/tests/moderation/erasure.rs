@@ -1745,12 +1745,15 @@ async fn vacuums(db: &tokio_postgres::Client, table: &str) -> i64 {
     .get(0)
 }
 
-/// 01 §5.2 (0013 §3, A121, A122): the erasure's own transaction queues the tables it
-/// left old row versions in, the partition's record table and the views it rewrote; the
-/// worker vacuums each once no transaction as old as the erasure is still running, and
-/// the public API's role may vacuum them all.
+/// 01 §5.2 (0013 §3, A121, A122, A130): the erasure's own transaction queues the tables
+/// it left old row versions in, the partition's record table and the views it rewrote,
+/// and a table of `private` the transaction wrote to, here the caller's session; the
+/// workers vacuum each once no transaction as old as the erasure is still running, the
+/// public API's role those of `log` and `view` and the accounts service's those of
+/// `private`.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_erasure_queues_its_tables_and_the_worker_vacuums_them() {
+    use triplespace_projections::vacuum::{PRIVATE, PUBLIC, pass};
     if admin_config().is_none() {
         eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
         return;
@@ -1789,26 +1792,31 @@ async fn an_erasure_queues_its_tables_and_the_worker_vacuums_them() {
     assert!(
         queued
             .iter()
-            .all(|t| t.starts_with("log.") || t.starts_with("view.")),
+            .all(|t| t.starts_with("log.") || t.starts_with("view.") || t.starts_with("private.")),
         "{queued:?}"
     );
-    let may: bool = db
+    // Each role may vacuum its own schemas' tables, and the public API's none of `private`.
+    let (may, crossed): (bool, bool) = db
         .query_one(
-            "SELECT bool_and(has_table_privilege('ts_server', t::regclass, 'MAINTAIN'))
+            "SELECT bool_and(has_table_privilege(
+                        CASE WHEN t LIKE 'private.%' THEN 'ts_accounts' ELSE 'ts_server' END,
+                        t::regclass, 'MAINTAIN')),
+                    coalesce(bool_or(has_table_privilege('ts_server', t::regclass, 'MAINTAIN'))
+                             FILTER (WHERE t LIKE 'private.%'), false)
              FROM unnest($1::text[]) t",
             &[&queued],
         )
         .await
-        .expect("the privilege")
-        .get(0);
-    assert!(may, "ts_server may vacuum each of {queued:?}");
+        .map(|r| (r.get(0), r.get(1)))
+        .expect("the privilege");
+    assert!(may, "its role may vacuum each of {queued:?}");
+    assert!(!crossed, "ts_server may vacuum no table of `private`");
 
     let before = vacuums(&db, &table).await;
 
     // While the older transaction runs, a vacuum could not remove what the erasure left.
-    let n = triplespace_projections::vacuum::pass(app.pool())
-        .await
-        .expect("a pass");
+    let n = pass(app.pool(), PUBLIC).await.expect("a pass")
+        + pass(app.accounts_pool(), PRIVATE).await.expect("a pass");
     assert_eq!(n, 0, "nothing can be reclaimed yet");
     assert_eq!(vacuum_queue(&db).await, queued, "the rows wait");
 
@@ -1817,9 +1825,8 @@ async fn an_erasure_queues_its_tables_and_the_worker_vacuums_them() {
     older.batch_execute("COMMIT").await.expect("it ends");
     let mut n = 0;
     for _ in 0..600 {
-        n += triplespace_projections::vacuum::pass(app.pool())
-            .await
-            .expect("a pass");
+        n += pass(app.pool(), PUBLIC).await.expect("a pass");
+        n += pass(app.accounts_pool(), PRIVATE).await.expect("a pass");
         if vacuum_queue(&db).await.is_empty() {
             break;
         }
@@ -1831,9 +1838,8 @@ async fn an_erasure_queues_its_tables_and_the_worker_vacuums_them() {
         vacuums(&db, &table).await > before,
         "the record table was vacuumed"
     );
-    let n = triplespace_projections::vacuum::pass(app.pool())
-        .await
-        .expect("a pass");
+    let n = pass(app.pool(), PUBLIC).await.expect("a pass")
+        + pass(app.accounts_pool(), PRIVATE).await.expect("a pass");
     assert_eq!(n, 0, "and not again");
 }
 

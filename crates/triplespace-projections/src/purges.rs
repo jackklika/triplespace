@@ -232,6 +232,36 @@ pub(crate) async fn subjects_of_record<C: PgClient>(
     Ok(out)
 }
 
+/// Adds to `subjects` the talk pages that list each thread among them, or ever did: a
+/// record of a thread is written to the thread, and the talk pages draw its posts in
+/// their own answers, their histories among them, so each is bumped and tagged as the
+/// thread is, by an erasure and by a restriction alike (03 §9.10; 0019 A45; 0127 A7). A
+/// page that is no thread adds none.
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn listed(
+    cx: &PgCx,
+    tenant: &str,
+    subjects: &mut Vec<Subject>,
+) -> Result<(), String> {
+    let mut listing = Vec::new();
+    for s in subjects.iter() {
+        if let Subject::Page(thread) = s {
+            for talk in crate::threads::talks(cx, tenant, *thread).await? {
+                listing.extend(u64::try_from(talk).ok().map(Subject::Page));
+            }
+        }
+    }
+    for talk in listing {
+        if !subjects.contains(&talk) {
+            subjects.push(talk);
+        }
+    }
+    Ok(())
+}
+
 /// Bumps the generation of the entities and pages among `subjects`, a file version's
 /// page with them, so that no cache key for their old form is reachable (03 §9.4).
 ///

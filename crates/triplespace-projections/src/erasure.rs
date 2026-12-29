@@ -5,11 +5,26 @@
 //! the projections derive from an erased body what they derive on any replay (an erased
 //! change set is left out of the fold, an erased page record writes no text, an activity
 //! row carries the erased parts' bits). An erasure made while the views stand must bring
-//! them to that same state, and [`rederive`] does, in the writer's unit of work: the
+//! them to that same state, and [`dispatch`] does, in the writer's unit of work: the
 //! targets' activity rows, their stored revision states, the entity's later states and its
 //! composition, and the layers of 03 §9.6 that hold a public form of the target. The
 //! `erase` record's own projections are its `erase/erase` row (`crate::activity`) and
 //! the inbox rows of its targets (`triplespace-notify`).
+//!
+//! **The handlers are a list, and the list is the registry's** (03 §9.10; 0126 §2).
+//! [`handlers`] names, in the order an erasure calls them, each module that an entry of
+//! the registries names for an erasure (`erase = { rederive = … }`), with the function
+//! that does its work; [`dispatch`] calls each one whose entries hold a part the erasure
+//! took, and nothing else calls them. Each reports the subjects whose answers it
+//! changed, and the dispatch turns those into the generation bumps, the purge tags, the
+//! update stream's queue and the `VACUUM`. A handler of a crate above this one (the
+//! accounts service's, the update stream's) is named as due, and the entry point of
+//! `triplespace-api-ingest` calls it. [`check_handlers`] holds the list against the
+//! registries both ways.
+//!
+//! The same list says how each handler that an entry names for a hiding
+//! (`hide = { flag = … }`) is run, and [`crate::hiding::dispatch`] calls those, a step of
+//! the pipeline at a time.
 //!
 //! The erase route reaches the revisions of a tenant's `local` and `pages` partitions
 //! ([`reached`]). A page record's text is its `text` part, which may be erased but on the
@@ -21,20 +36,23 @@
 //! By subject (0006 A39), an erasure takes every revision of an entity or a page: the
 //! entity's by its key, which the `erase` record names; the page's by page ID, as offsets,
 //! since a page's first record carries no key, with the page ID in the `erase` record's
-//! header. With everything erased the subject is gone, as a rebuild would leave it:
-//! [`rederive`] folds the entity to nothing, and [`clear_page`] takes the page's rows.
-//! A thread erased with its content is gone likewise, and [`clear_thread`] takes its rows
-//! and sets its talk pages back (0006 A64).
+//! header. With everything erased the subject is gone ([`Gone`]), as a rebuild would
+//! leave it: the entity is folded to nothing, and the page's rows are taken
+//! (`crate::pages::clear`). A thread erased with its content is gone likewise: its rows
+//! are taken and its talk pages set back (`crate::threads::clear`; 0006 A64).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use scatter_log::body::{ATTESTATION, COMMENT, CONTENT};
 use scatter_log::record::Record;
 use scatter_log_postgres::PgClient;
+use scatter_projection::{BoxFuture, Step};
 use scatter_wikibase_ids::{IdForm, TriplespaceId};
 use scatter_wikibase_model::id::EntityId;
 use serde_json::{Value as Json, json};
 use triplespace_cache_control::{Subject, Tag, tags_of};
+use triplespace_db::stores::Part;
 
 use crate::backend::PgCx;
 use crate::common::{PAYLOAD_CHANGESET, content, to_jsonb};
@@ -199,58 +217,16 @@ pub async fn targets<C: PgClient>(
     }
 }
 
-/// Takes the rows a page's records derive, once every one of them has lost its content,
-/// as a rebuild leaves a page none of whose records it applies (0006 A39): its row, its
-/// redirect, its search text, its links and categories; redirects to it no longer resolve.
-/// Its stored texts went with its records ([`rederive`]).
-///
-/// # Errors
-///
-/// The database's.
-pub async fn clear_page(cx: &PgCx, tenant: &str, page_id: u64) -> Result<(), String> {
-    crate::pages::clear(cx, tenant, page_id).await?;
-    // The rows deleted here hold the page's title and text (01 §5.2).
-    crate::vacuum::queue(cx, None).await
-}
-
 /// Queues, for the erasure worker, the tables the erasure's unit of work has updated or
-/// deleted rows of since [`rederive`] queued its own (01 §5.2): what a caller takes after
-/// it, such as an entity's rows of the update stream, holds the erased bytes in old row
-/// versions as much as what the re-derivation took.
+/// deleted rows of since [`dispatch`] queued its own (01 §5.2): what the entry point's
+/// handlers take after it, an entity's rows of the update stream or an account's binding,
+/// holds the erased bytes in old row versions as much as what the re-derivation took.
 ///
 /// # Errors
 ///
 /// The database's.
 pub async fn vacuum(cx: &PgCx) -> Result<(), String> {
     crate::vacuum::queue(cx, None).await
-}
-
-/// Takes the rows a thread's records derive, once the erasure at `erase_offset` of
-/// `partition` has taken the content of every one of them, so that the thread is gone as a
-/// rebuild leaves it (0006 A64; `crate::threads::clear`): its page, its posts and its
-/// attachments, with each talk page it was on set back to the threads left there, its
-/// generation bumped and its tag queued, since its listing changed.
-///
-/// # Errors
-///
-/// The database's.
-pub async fn clear_thread(
-    cx: &PgCx,
-    tenant: &str,
-    partition: u64,
-    thread: u64,
-    erase_offset: u64,
-) -> Result<Vec<Tag>, String> {
-    let talks = crate::threads::clear(cx, tenant, thread).await?;
-    crate::generation::bump(cx, tenant, &[], &talks).await?;
-    let mut tags = Vec::with_capacity(talks.len());
-    for talk in talks {
-        tags.push(crate::moderation::page_tag(talk)?);
-    }
-    queue(cx, tenant, &tags, partition, erase_offset).await?;
-    // The rows deleted here hold what the thread said of itself: its subject and its title.
-    crate::vacuum::queue(cx, None).await?;
-    Ok(tags)
 }
 
 /// The index of a part by its name: `content`, `comment`, `attestation`, or a page
@@ -320,50 +296,231 @@ pub async fn current_page_revision(
     Ok(text.is_some_and(|o| u64::try_from(o).ok() == Some(offset)))
 }
 
+/// A subject that goes with an erasure that took the content of its every record (0006
+/// A39, A64): the rows a rebuild would no longer write for it are taken in the erasure's
+/// unit of work, by the handlers of the tables that hold them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gone {
+    /// A page, by its ID.
+    Page(u64),
+    /// A thread, by its page's ID.
+    Thread(u64),
+}
+
+/// One erasure, as [`dispatch`] hands it to each handler (03 §9.10).
+#[derive(Debug)]
+pub struct Erasure<'a> {
+    /// The tenant of the targets' partition; `""` for a mirror's, whose rows are shared.
+    pub tenant: &'a str,
+    /// The targets' partition.
+    pub partition: u64,
+    /// The offset of the `erase` record there.
+    pub erase_offset: u64,
+    /// The subject the erasure took whole, where it took one.
+    pub gone: Option<Gone>,
+    /// The targets that hold a record, as they read once erased, in the order named.
+    pub targets: Vec<Record>,
+}
+
+impl Erasure<'_> {
+    /// Whether a target has lost a part that a table holding `held` keeps a copy of, or
+    /// something derived from: what decides whether the table's handler is called
+    /// (03 §9.10). A part a payload type adds, such as a page record's `text`, is content.
+    /// The parts are read from the targets as they stand, so a part an earlier erasure
+    /// took counts too: a handler writes what a rebuild would, and writing it twice
+    /// changes nothing. Every kind is named (09 §9.8 rule 2), so a new kind of part does
+    /// not compile until this says which erasure reaches it.
+    #[must_use]
+    pub fn took(&self, held: Part) -> bool {
+        self.targets.iter().any(|record| {
+            let body = record.body();
+            match held {
+                Part::Content => text_erased(record),
+                Part::Comment => body.comment().is_erased(),
+                // An actor's name is kept for the attestation that names the actor.
+                Part::Attestation | Part::Name => body.attestation().is_erased(),
+            }
+        })
+    }
+
+    /// The entities whose change sets lost their content, each once, in the targets'
+    /// order: those folded and composed again.
+    fn folded(&self) -> Vec<EntityId> {
+        let mut out: Vec<EntityId> = Vec::new();
+        for record in &self.targets {
+            if record.header().payload_type == PAYLOAD_CHANGESET
+                && text_erased(record)
+                && let Some(id) = entity_of(record)
+                && !out.contains(&id)
+            {
+                out.push(id);
+            }
+        }
+        out
+    }
+}
+
+/// What the handlers of one erasure have changed (03 §9.10). Each reports the subjects
+/// whose answers it changed, and [`dispatch`], not the handler and not the caller, turns
+/// them into the generation bumps, the purge tags and the queues of 03 §9.6. A handler
+/// also leaves here what the handlers after it need.
+#[derive(Debug, Default)]
+pub struct Changed {
+    /// The subjects whose answers changed, each once.
+    subjects: Vec<Subject>,
+    /// The entities composed again, which the update stream's handler takes out of the
+    /// stream.
+    recomposed: Vec<String>,
+    /// From `identity` to `entities`: each entity's partners as its cluster stood before
+    /// a link of it was erased, which hold its fused body and are in no cluster with it
+    /// afterwards (0126 A22).
+    former: BTreeMap<String, Vec<String>>,
+    /// From `threads` and `pages` to `reports`: the keys of the stored reports that
+    /// listed what went (0126 A7).
+    reported: BTreeSet<String>,
+}
+
+impl Changed {
+    /// Reports a subject whose answers the handler changed.
+    fn subject(&mut self, subject: Subject) {
+        if !self.subjects.contains(&subject) {
+            self.subjects.push(subject);
+        }
+    }
+}
+
+/// A handler's work for an erasure: it brings its tables to what a rebuild would derive
+/// from the erased targets, and reports what it changed.
+pub type Run =
+    for<'a> fn(&'a PgCx, &'a Erasure<'a>, &'a mut Changed) -> BoxFuture<'a, Result<(), String>>;
+
+/// A handler of a crate above this one, which owns what it rewrites: [`dispatch`] says
+/// that it is due, and the erasure's entry point (`triplespace-api-ingest`), which
+/// depends on that crate, calls it in the same unit of work. The entry point matches on
+/// this with no catch-all arm, so a handler added here does not compile until the entry
+/// point calls it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Above {
+    /// `triplespace_accounts::bindings::erased`: the row of `private.binding` that
+    /// points at an erased binding record (0126 A9).
+    Bindings,
+    /// `triplespace_accounts::logins::erased`: the row of `private.login` whose newest
+    /// record was erased (0126 A10).
+    Logins,
+    /// `triplespace_rdf::updates::erased`: what the update stream stored of the entities
+    /// composed again (02 §6.3; 0126 A11).
+    Updates,
+}
+
+/// How a handler is run for an erasure.
+#[derive(Debug, Clone, Copy)]
+pub enum Rederive {
+    /// By this function, which [`dispatch`] calls.
+    Here(Run),
+    /// By a function of a crate above this one, which the entry point calls.
+    Above(Above),
+}
+
+/// A queue a hiding fills for a handler that a worker of its own crate runs. The dispatch
+/// of a hiding matches on this with no catch-all arm ([`crate::hiding::dispatch`]), so a
+/// queue added here does not compile until the dispatch fills it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Queue {
+    /// The update stream's work ([`crate::rdf_work`]): each entity whose public form
+    /// changed, or a new epoch of the stream (09 §9.7; 0118 A11).
+    Stream,
+}
+
+/// How a handler is run for a hiding (03 §9.10).
+#[derive(Debug, Clone, Copy)]
+pub enum Flag {
+    /// By this function, which the projection that applies an `acl` record at this step
+    /// of the pipeline calls through [`crate::hiding::dispatch`].
+    Here(Step, crate::hiding::Run),
+    /// By a worker of the handler's own crate, a crate above this one, from the work the
+    /// dispatch queues for it at whichever step a handler reports some.
+    Queued(Queue),
+}
+
 /// A handler the registries name (03 §9.9, §9.10): the module that rewrites a table's rows
 /// from the log for an erasure, or sets its stored flag for a hiding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub struct Handler {
     /// Its name in `erase = { rederive = … }` and `hide = { flag = … }`: the module's.
     pub name: &'static str,
     /// The crate the module is in.
     pub krate: &'static str,
-    /// Whether an entry may name it for an erasure.
-    pub rederives: bool,
-    /// Whether an entry may name it for a hiding.
-    pub flags: bool,
+    /// What it does for an erasure, where an entry may name it for one.
+    pub rederive: Option<Rederive>,
+    /// What it does for a hiding, where an entry may name it for one.
+    pub flag: Option<Flag>,
 }
 
-/// The handlers of this crate, each a module of it: the list fails to compile when one is
-/// renamed or removed.
+/// The handlers of this crate, each a module of it, in the order an erasure calls them
+/// and, step by step, a hiding: the list fails to compile when a module is renamed or
+/// removed, when one that re-derives has no function of its name among [`run`]'s, and
+/// when one that flags has none among [`crate::hiding`]'s.
 macro_rules! handlers {
-    ($($module:ident: $rederives:literal, $flags:literal;)*) => {
+    (@flag $module:ident false) => {
+        None
+    };
+    (@flag $module:ident $step:ident) => {{
+        fn boxed<'a>(
+            cx: &'a PgCx,
+            hiding: &'a crate::hiding::Hiding<'a>,
+            shown: &'a mut crate::hiding::Shown,
+        ) -> BoxFuture<'a, Result<(), String>> {
+            Box::pin(crate::hiding::run::$module(cx, hiding, shown))
+        }
+        Some(Flag::Here(Step::$step, boxed))
+    }};
+    (@run $module:ident true) => {{
+        fn boxed<'a>(
+            cx: &'a PgCx,
+            erasure: &'a Erasure<'a>,
+            changed: &'a mut Changed,
+        ) -> BoxFuture<'a, Result<(), String>> {
+            Box::pin(run::$module(cx, erasure, changed))
+        }
+        Some(Rederive::Here(boxed))
+    }};
+    (@run $module:ident false) => {
+        None
+    };
+    ($($module:ident: $rederives:tt, $flags:tt;)*) => {
         $(#[allow(unused_imports)] use crate::$module as _;)*
         const HERE: &[Handler] = &[$(Handler {
             name: stringify!($module),
             krate: "triplespace-projections",
-            rederives: $rederives,
-            flags: $flags,
+            rederive: handlers!(@run $module $rederives),
+            flag: handlers!(@flag $module $flags),
         }),*];
     };
 }
 
+// Each handler: whether it re-derives for an erasure, and the step of the pipeline whose
+// projection calls it for a hiding, or `false`.
+//
+// The order is the erasure's (03 §9.10): a record's own rows first; then the identity
+// tables, before the entities they joined are folded, their cursors set back and their
+// rows composed; a page's rows; and the stored reports last, from the keys the others
+// left. A hiding calls the handlers of one step at a time, in this order too: at the
+// registry step what the ACL's targets project, then the reports.
 handlers! {
     activity: true, false;
     actors: true, false;
-    entities: true, false;
-    files: true, false;
-    identity: true, true;
-    inverse: false, true;
-    jobs: true, false;
-    moderation: false, true;
-    pages: true, false;
-    refs: true, false;
     registry: true, false;
-    reports: true, true;
+    jobs: true, false;
+    threads: true, false;
+    files: true, false;
+    identity: true, Clusters;
     revision_state: true, false;
     sources: true, false;
-    threads: true, false;
+    entities: true, false;
+    pages: true, false;
+    inverse: false, Registry;
+    reports: true, Registry;
+    moderation: false, Sources;
 }
 
 /// The handlers of the crates above this one, which own what they rewrite: the accounts
@@ -373,24 +530,24 @@ const ABOVE: &[Handler] = &[
     Handler {
         name: "bindings",
         krate: "triplespace-accounts",
-        rederives: true,
-        flags: false,
+        rederive: Some(Rederive::Above(Above::Bindings)),
+        flag: None,
     },
     Handler {
         name: "logins",
         krate: "triplespace-accounts",
-        rederives: true,
-        flags: false,
+        rederive: Some(Rederive::Above(Above::Logins)),
+        flag: None,
     },
     Handler {
         name: "updates",
         krate: "triplespace-rdf",
-        rederives: true,
-        flags: true,
+        rederive: Some(Rederive::Above(Above::Updates)),
+        flag: Some(Flag::Queued(Queue::Stream)),
     },
 ];
 
-/// Every handler a registry entry may name.
+/// Every handler a registry entry may name, in the order an erasure calls them.
 pub fn handlers() -> impl Iterator<Item = &'static Handler> {
     HERE.iter().chain(ABOVE)
 }
@@ -430,9 +587,13 @@ pub fn check_handlers() -> Result<(), String> {
         }
     }
     for (entry, name, erasure) in &named {
-        let does = handlers()
-            .find(|h| h.name == name)
-            .is_some_and(|h| if *erasure { h.rederives } else { h.flags });
+        let does = handlers().find(|h| h.name == name).is_some_and(|h| {
+            if *erasure {
+                h.rederive.is_some()
+            } else {
+                h.flag.is_some()
+            }
+        });
         if !does {
             let what = if *erasure { "rederive" } else { "flag" };
             return Err(format!(
@@ -441,7 +602,10 @@ pub fn check_handlers() -> Result<(), String> {
         }
     }
     for h in handlers() {
-        for (does, erasure, what) in [(h.rederives, true, "rederive"), (h.flags, false, "flag")] {
+        for (does, erasure, what) in [
+            (h.rederive.is_some(), true, "rederive"),
+            (h.flag.is_some(), false, "flag"),
+        ] {
             if does && !named.iter().any(|(_, n, e)| n == h.name && *e == erasure) {
                 return Err(format!("no entry names `{}` for `{what}`", h.name));
             }
@@ -450,179 +614,452 @@ pub fn check_handlers() -> Result<(), String> {
     Ok(())
 }
 
-/// What [`rederive`] changed.
+/// A handler's name with the parts its entries hold between them.
+type Held = (String, Vec<Part>);
+
+/// For each handler an entry names for an erasure, the parts its entries hold between
+/// them (03 §9.9): read once from the registries the crates embed, which is what makes
+/// the registry's list the list [`dispatch`] calls from.
+fn held() -> Result<&'static [Held], String> {
+    fn add(out: &mut Vec<Held>, name: &str, holds: &[Part]) {
+        let at = out.iter().position(|(n, _)| n == name).unwrap_or_else(|| {
+            out.push((name.to_owned(), Vec::new()));
+            out.len() - 1
+        });
+        for part in holds {
+            if !out[at].1.contains(part) {
+                out[at].1.push(*part);
+            }
+        }
+    }
+    static HELD: OnceLock<Result<Vec<Held>, String>> = OnceLock::new();
+    HELD.get_or_init(|| {
+        use triplespace_db::stores::{Erase, Reach};
+        let mut out = Vec::new();
+        for schema in triplespace_db::stores::declared().map_err(|e| e.to_string())? {
+            for table in &schema.tables {
+                if let Some(Erase::Rederive(h)) = &table.erase {
+                    add(&mut out, h, &table.holds);
+                }
+            }
+        }
+        for output in triplespace_db::stores::outputs().map_err(|e| e.to_string())? {
+            if let Some(Reach::Rederive(h)) = &output.erase {
+                add(&mut out, h, &output.holds);
+            }
+        }
+        Ok(out)
+    })
+    .as_ref()
+    .map(Vec::as_slice)
+    .map_err(Clone::clone)
+}
+
+/// The handlers an erasure calls, by name and in order: each one that re-derives and
+/// whose entries hold a part the erasure took ([`Erasure::took`]).
+///
+/// # Errors
+///
+/// A registry file that does not read.
+pub fn due(erasure: &Erasure<'_>) -> Result<Vec<&'static Handler>, String> {
+    let held = held()?;
+    Ok(handlers()
+        .filter(|h| h.rederive.is_some())
+        .filter(|h| {
+            held.iter()
+                .any(|(name, parts)| name == h.name && parts.iter().any(|p| erasure.took(*p)))
+        })
+        .collect())
+}
+
+/// What [`dispatch`] changed.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Rederived {
     /// The `Cache-Tag`s queued for the proxy.
     pub tags: Vec<Tag>,
-    /// The entities whose composition was queued.
+    /// The entities composed again, which the update stream's handler takes out of the
+    /// tenant's stream.
     pub recomposed: Vec<String>,
     /// For a takedown in a mirror partition: per tenant, the entities of the tenant's own
     /// clusters that were partners of what was taken down, whose rows and whose rows of
     /// the tenant's stream held the mirror's content with their own (0126 A22). The
-    /// caller takes each out of that tenant's stream.
+    /// update stream's handler takes each out of that tenant's stream.
     pub partners: Vec<(String, Vec<String>)>,
+    /// The handlers of the crates above this one that are due, in order: the entry point
+    /// calls each in the erasure's unit of work.
+    pub above: Vec<Above>,
+    /// Each target's offset with its payload type, for those handlers: one of a table of
+    /// `private` is called for a record of that table's kind alone.
+    pub targets: Vec<(u64, String)>,
 }
 
-/// What the erasure of a record's content does beyond its activity row, for the records
-/// that are not revisions, in the erasure's unit of work (0126 §2).
-async fn erased_content(cx: &mut PgCx, tenant: &str, record: &Record) -> Result<(), String> {
-    // An erased link is an unlink (0007 §7): its row goes here, in the erasure's unit
-    // of work, whoever asked for the erasure (0126 §2).
-    if record.header().payload_type == crate::actors::payload::LINK
-        && record.body().content().is_erased()
-    {
-        crate::actors::unlink(cx, tenant, record).await?;
-    }
-    // A config record that lost its content: its entry falls back to the newest
-    // record of its key that survives (0126 A29).
-    if record.header().payload_type == scatter_log::registry::PAYLOAD_CONFIG
-        && record.body().content().is_erased()
-    {
-        crate::registry::erased(cx, record).await?;
-    }
-    // A job's event that lost its content: its rejected lines go, and a job it closed
-    // stays closed with no counts (0126 A32).
-    if record.header().payload_type == crate::common::PAYLOAD_LOGEVENT
-        && record.body().content().is_erased()
-    {
-        crate::jobs::erased(cx, tenant, record).await?;
-    }
-    Ok(())
-}
+/// The handlers of this crate, one for each module the registries name for an erasure
+/// (03 §9.9), under the module's name. Each brings its module's tables to what a rebuild
+/// would derive from the erased targets, through the functions of the module, which owns
+/// them (22 §1.2 rule 13), and reports the subjects whose answers it changed.
+mod run {
+    use scatter_log_postgres::ids::partition_to_db;
+    use triplespace_cache_control::Subject;
 
-/// Brings the views to what a rebuild would derive from the targets at `offsets` of
-/// `partition`, which an `erase` record at `erase_offset` has just erased in the log
-/// (module docs). For each target: its activity row again from the erased record; with
-/// its content erased, a change set's entity folded again, its version cursor set back
-/// and recomposed; with its text
-/// erased, a page record's stored text deleted; an upload record's version row written
-/// again, naming no bytes where its content went (`crate::files::erased`); a thread
-/// record's post left without its author where its attestation went, its thread's links
-/// written again from the text that is left (`crate::threads`), and the talk pages that
-/// list the thread bumped and tagged; and, whatever part went, the generation of its page or entity
-/// bumped with the tag queued (03 §9.6 items 1 and 3), and an entity's public form queued
-/// for the update stream (item 6).
-///
-/// Last, the tables this unit of work left old row versions in are queued for the erasure
-/// worker's `VACUUM` (`crate::vacuum`; 01 §5.2). For a `packed` partition, its fragment
-/// candidates and the candidate and full sweeps (0058 §6) are not built yet, since no
-/// partition is packed yet.
-///
-/// # Errors
-///
-/// The database's, or a target that does not decode.
-pub async fn rederive(
-    cx: &mut PgCx,
-    tenant: &str,
-    partition: u64,
-    offsets: &[u64],
-    erase_offset: u64,
-) -> Result<Rederived, String> {
-    let mut out = Rederived::default();
-    let mut refold = Vec::new();
-    // Each entity's partners as its cluster stood before a link of it was erased, which
-    // hold its fused body and are in no cluster with it afterwards (0126 A22).
-    let mut former: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut threads: Vec<u64> = Vec::new();
-    let p = scatter_log_postgres::ids::partition_to_db(partition);
-    for &offset in offsets {
-        let slot = scatter_log_postgres::log::read(&*cx, partition, offset)
-            .await
-            .map_err(|e| e.to_string())?;
-        let Some(record) = slot.record() else {
-            continue;
-        };
-        crate::activity::apply_record(cx, record).await?;
-        erased_content(cx, tenant, record).await?;
-        if record.header().payload_type == crate::threads::PAYLOAD {
-            crate::threads::unauthor(cx, tenant, record).await?;
+    use super::{
+        Changed, Erasure, Gone, compose, entity_of, names_entity, partners_of, text_erased,
+    };
+    use crate::backend::PgCx;
+    use crate::common::{PAYLOAD_CHANGESET, PAYLOAD_LOGEVENT};
+
+    /// `view.activity`: each target's row again from the erased record, with the erased
+    /// parts' bits (01 §5.3).
+    pub(super) async fn activity(
+        cx: &PgCx,
+        e: &Erasure<'_>,
+        _: &mut Changed,
+    ) -> Result<(), String> {
+        for record in &e.targets {
+            crate::activity::apply_record(cx, record).await?;
+        }
+        Ok(())
+    }
+
+    /// The actors' tables: an erased link is an unlink (0007 §7), and its row goes here,
+    /// whoever asked for the erasure. The other records of the partition stand whole or
+    /// leave by vanishing (0126 A29), so their rows are as a rebuild writes them already.
+    pub(super) async fn actors(cx: &PgCx, e: &Erasure<'_>, _: &mut Changed) -> Result<(), String> {
+        for record in &e.targets {
+            if record.header().payload_type == crate::actors::payload::LINK
+                && record.body().content().is_erased()
+            {
+                crate::actors::unlink(cx, e.tenant, record).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `view.registry`: the entry of a config record that lost its content falls back to
+    /// the newest record of its key that survives (0126 A29).
+    pub(super) async fn registry(
+        cx: &PgCx,
+        e: &Erasure<'_>,
+        _: &mut Changed,
+    ) -> Result<(), String> {
+        for record in &e.targets {
+            if record.header().payload_type == scatter_log::registry::PAYLOAD_CONFIG
+                && record.body().content().is_erased()
+            {
+                crate::registry::erased(cx, record).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A job's tables: the rejected lines of an event that lost its content go, and a job
+    /// it closed stays closed with no counts (0126 A32, A33).
+    pub(super) async fn jobs(cx: &PgCx, e: &Erasure<'_>, _: &mut Changed) -> Result<(), String> {
+        for record in &e.targets {
+            if record.header().payload_type == PAYLOAD_LOGEVENT
+                && record.body().content().is_erased()
+            {
+                crate::jobs::erased(cx, e.tenant, record).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A thread's tables: a post is left without its author where its record's
+    /// attestation went, and each thread whose records lost a part has the links its
+    /// posts write written again from the text that is left (0019 A43). A thread erased
+    /// whole loses its rows, and each talk page it was on is set back (0006 A64).
+    pub(super) async fn threads(
+        cx: &PgCx,
+        e: &Erasure<'_>,
+        changed: &mut Changed,
+    ) -> Result<(), String> {
+        let mut threads: Vec<u64> = Vec::new();
+        for record in &e.targets {
+            if record.header().payload_type != crate::threads::PAYLOAD {
+                continue;
+            }
+            crate::threads::unauthor(cx, e.tenant, record).await?;
             if let Some(thread) = record.header().page_id
                 && !threads.contains(&thread)
             {
                 threads.push(thread);
             }
         }
-        let o = i64::try_from(offset).map_err(|e| e.to_string())?;
-        // What the answers that showed the record are about, read while an upload's
-        // version row still names its bytes: the record, the page or entity it was
-        // written to and, for an upload's, the file version (03 §10.5).
-        let subjects = crate::purges::subjects_of_record(cx, tenant, partition, offset).await?;
-        // A file version's row again from what its record still holds, and the bytes of
-        // a hash nothing references now queued for destruction (12 §5.3; 0039 A25). The
-        // hash's tag is among the version's, so no cache serves the bytes meanwhile.
-        if record.header().payload_type == crate::files::PAYLOAD {
-            crate::files::erased(cx, record).await?;
+        for thread in threads {
+            let reported = crate::threads::relink(cx, e.tenant, e.partition, thread).await?;
+            changed.reported.extend(reported);
         }
-        let content_gone = text_erased(record);
-        // A change set that linked entities, blocked a link or retired an ID: its rows
-        // of the identity tables go, and the clusters around them are worked out again
-        // (0126 §2), before the entity is folded and composed below.
-        if record.header().payload_type == PAYLOAD_CHANGESET && record.body().content().is_erased()
-        {
+        if let Some(Gone::Thread(thread)) = e.gone {
+            let (talks, reported) = crate::threads::clear(cx, e.tenant, thread).await?;
+            for talk in talks {
+                changed.subject(Subject::Page(
+                    u64::try_from(talk).map_err(|e| e.to_string())?,
+                ));
+            }
+            changed.reported.extend(reported);
+        }
+        Ok(())
+    }
+
+    /// A file's tables: a version's row again from what its upload record still holds,
+    /// and the bytes of a hash nothing references now queued for destruction (12 §5.3;
+    /// 0039 A25).
+    pub(super) async fn files(cx: &PgCx, e: &Erasure<'_>, _: &mut Changed) -> Result<(), String> {
+        for record in &e.targets {
+            if record.header().payload_type == crate::files::PAYLOAD {
+                crate::files::erased(cx, record).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The identity tables: a change set that linked entities, blocked a link or retired
+    /// an ID loses its rows, and the clusters around them are worked out again (0126
+    /// A12), before the entities are folded and composed. Each entity's partners are read
+    /// first, as its cluster stood before the erasure (0126 A22).
+    pub(super) async fn identity(
+        cx: &PgCx,
+        e: &Erasure<'_>,
+        changed: &mut Changed,
+    ) -> Result<(), String> {
+        for record in &e.targets {
+            if record.header().payload_type != PAYLOAD_CHANGESET
+                || !record.body().content().is_erased()
+            {
+                continue;
+            }
             if let Some(id) = entity_of(record) {
-                let partners = former.entry(id.as_str().to_string()).or_default();
-                for member in partners_of(cx, tenant, id.as_str()).await? {
+                let partners = changed.former.entry(id.as_str().to_string()).or_default();
+                for member in partners_of(cx, e.tenant, id.as_str()).await? {
                     if !partners.contains(&member) {
                         partners.push(member);
                     }
                 }
             }
-            crate::identity::erased(cx, tenant, record).await?;
+            crate::identity::erased(cx, e.tenant, record).await?;
             // The other end of an erased link may be an ID no graph holds, which the
             // recomputation queued for the update stream all the same: the queue would
             // keep the ID until a worker ran (0126 A14).
-            crate::rdf_work::unqueue_absent(cx, tenant).await?;
+            crate::rdf_work::unqueue_absent(cx, e.tenant).await?;
         }
-        if content_gone && record.header().payload_type == PAYLOAD_CHANGESET {
-            if let Some(id) = entity_of(record)
-                && !refold.contains(&id)
-            {
-                refold.push(id);
+        Ok(())
+    }
+
+    /// The stored revision states: that of a record that lost its text is forgotten, and
+    /// each entity whose change sets lost their content has its states and its graph
+    /// state folded again without them (01 §5.3).
+    pub(super) async fn revision_state(
+        cx: &PgCx,
+        e: &Erasure<'_>,
+        _: &mut Changed,
+    ) -> Result<(), String> {
+        let partition = partition_to_db(e.partition);
+        for record in &e.targets {
+            let h = record.header();
+            if text_erased(record) && h.payload_type != PAYLOAD_CHANGESET {
+                let offset = i64::try_from(h.offset).map_err(|e| e.to_string())?;
+                crate::revision_state::forget_at(cx, partition, offset).await?;
             }
-        } else if content_gone {
-            crate::revision_state::forget_at(cx, p, o).await?;
         }
-        // Whatever part went, the page or entity is bumped and every subject's tags are
-        // queued, the record's own among them: L1 deletes the record's `d:` keys by it,
-        // so the erased bytes leave memory rather than wait out the TTL, and L2 the
-        // answers about the record (03 §9.6 steps 2 and 3; 0014 §5).
-        crate::purges::bump(cx, tenant, &subjects).await?;
-        let mut tags = tags_of(&subjects);
-        for s in &subjects {
-            let Subject::Entity(id) = s else { continue };
-            if out.tags.contains(&Tag::Entity(id.clone())) {
-                continue;
+        for id in e.folded() {
+            crate::revision_state::refold(cx, e.tenant, e.partition, &id).await?;
+        }
+        Ok(())
+    }
+
+    /// An entity's sources: the version cursor of each entity folded again is set back
+    /// to the newest change set left, with that one's content hash (01 §5.3).
+    pub(super) async fn sources(cx: &PgCx, e: &Erasure<'_>, _: &mut Changed) -> Result<(), String> {
+        for id in e.folded() {
+            crate::sources::reset_cursor(cx, e.partition, &id).await?;
+        }
+        Ok(())
+    }
+
+    /// An entity's rows, its terms, identifiers, projected statements and references:
+    /// each entity folded again is composed in the erasure's unit of work (0126 A4), and
+    /// so is every entity whose rows held its content.
+    pub(super) async fn entities(
+        cx: &PgCx,
+        e: &Erasure<'_>,
+        changed: &mut Changed,
+    ) -> Result<(), String> {
+        for id in e.folded() {
+            let former = changed.former.get(id.as_str()).cloned().unwrap_or_default();
+            // The entities its statements are projected onto by an inverse rule, read
+            // before its composition replaces those rows (06 §7.5).
+            let onto = crate::inverse::targets_of(cx, e.tenant, id.as_str()).await?;
+            // 0126 §2 (A4): composed here, not queued for the worker.
+            compose(cx, e.tenant, &id).await?;
+            changed.recomposed.push(id.as_str().to_string());
+            // The other members of its cluster each hold the fused body, and the
+            // composition wrote theirs again with its own: what they showed held the
+            // erased content too, so they are bumped, tagged and taken out of the stream
+            // as it is (0126 A15).
+            let partners = partners_of(cx, e.tenant, id.as_str()).await?;
+            // And those it was in a cluster with until the erasure took the link (0126
+            // A22): the composition above no longer reaches them, so each is composed
+            // here. One that names no entity has no rows and shows nothing, and its ID
+            // is what the erased link said: it is left out, so that no queue keeps it
+            // (0126 A14).
+            let mut left = Vec::new();
+            for member in &former {
+                if !partners.contains(member) && names_entity(cx, e.tenant, member).await? {
+                    left.push(member.clone());
+                }
             }
-            crate::rdf_work::queue(cx, tenant, &[id.as_str()]).await?;
-            // The tenant's suggestion lists may hold the erased labels and aliases, and
-            // their keys name no entity, generation or epoch that the erasure moves: the
-            // tenant's `sug:` keys go, once however many entities were erased (03 §9.6
-            // step 2; 03 §9.1 principle 4).
-            tags.push(Tag::Suggest(tenant.to_owned()));
+            // 0126 §2 (A13): and so is each of those, whose rows held a copy of a
+            // statement that may be the erased one. Each is listed with whether a
+            // composition has written its rows already: a partner's was written with the
+            // entity's.
+            let mut work: Vec<(String, bool)> =
+                partners.iter().cloned().map(|m| (m, true)).collect();
+            for target in left.into_iter().chain(onto) {
+                if !work.iter().any(|(listed, _)| *listed == target) {
+                    work.push((target, false));
+                }
+            }
+            let mut next = 0;
+            while let Some((target, composed)) = work.get(next).cloned() {
+                next += 1;
+                let Ok(target_id) = super::EntityId::parse(&target) else {
+                    continue;
+                };
+                // A former partner and a target of a rule are composed now, whatever
+                // composed them earlier in this unit of work: their rows held this
+                // entity's statements until its own composition above. And the other
+                // members of the cluster each is in hold its fused body, which its
+                // composition wrote again with its own, so they are reported with it
+                // (0126 A23).
+                if !composed {
+                    compose(cx, e.tenant, &target_id).await?;
+                    for member in partners_of(cx, e.tenant, &target).await? {
+                        if !work.iter().any(|(listed, _)| *listed == member) {
+                            work.push((member, true));
+                        }
+                    }
+                }
+                if changed.recomposed.contains(&target) {
+                    continue;
+                }
+                changed.subject(Subject::Entity(target.clone()));
+                changed.recomposed.push(target);
+            }
         }
-        queue_new(cx, tenant, &mut out, tags, partition, erase_offset).await?;
+        Ok(())
     }
-    // Each thread whose records lost a part, once however many did: the links its posts
-    // write, from the text that is left; and the talk pages that list it, whose answers
-    // draw its posts, bumped and tagged as the thread's own page is (0019 A45).
-    for thread in threads {
-        crate::threads::relink(cx, tenant, partition, thread).await?;
-        let talks = crate::threads::talks(cx, tenant, thread).await?;
-        crate::generation::bump(cx, tenant, &[], &talks).await?;
-        let mut tags = Vec::with_capacity(talks.len());
-        for talk in talks {
-            tags.push(crate::moderation::page_tag(talk)?);
+
+    /// A page's tables: a page erased whole loses its row, its redirect, its search
+    /// text, its links and categories and its stored texts, as a rebuild leaves a page
+    /// none of whose records it applies (0006 A39).
+    pub(super) async fn pages(
+        cx: &PgCx,
+        e: &Erasure<'_>,
+        changed: &mut Changed,
+    ) -> Result<(), String> {
+        if let Some(Gone::Page(page)) = e.gone {
+            let reported = crate::pages::clear(cx, e.tenant, page).await?;
+            changed.reported.extend(reported);
         }
-        queue_new(cx, tenant, &mut out, tags, partition, erase_offset).await?;
+        Ok(())
     }
-    // Each entity whose change sets lost their content, once however many did: its states
-    // and graph state folded again, its cursor moved to the newest change set left, and
-    // its composition queued, from which its resolved rows follow.
-    for id in refold {
-        let left = former.remove(id.as_str()).unwrap_or_default();
-        refold_entity(cx, tenant, partition, &id, &left, erase_offset, &mut out).await?;
+
+    /// The stored reports: the entries of every title and category that the rows taken
+    /// above named are computed again, here and not when the worker next runs (03 §9.6;
+    /// 0126 A7).
+    pub(super) async fn reports(
+        cx: &PgCx,
+        e: &Erasure<'_>,
+        changed: &mut Changed,
+    ) -> Result<(), String> {
+        crate::reports::recompute(cx, e.tenant, &changed.reported).await
     }
+}
+
+/// Applies to the views the erasure that the `erase` record at `erase_offset` of
+/// `partition` has just made of the targets at `offsets` (03 §9.10): brings them to what a
+/// rebuild would derive from the erased log (module docs). It calls each handler the
+/// registries name for an erasure whose entries hold a part the erasure took ([`due`]),
+/// in the order of [`handlers`], and then does itself what follows from what they
+/// changed: the generation of every subject bumped and its tags queued, each record's
+/// own among them, so that L1 deletes the record's `d:` keys by it and the erased bytes
+/// leave memory rather than wait out the TTL (03 §9.6 items 1 to 3; 0014 §5); an
+/// entity's public form queued for the update stream (item 6); and the tables this unit
+/// of work left old row versions in queued for the erasure worker's `VACUUM`
+/// (`crate::vacuum`; 01 §5.2). The handlers of the crates above this one that are due
+/// are named in the result, for the entry point to call. For a `packed` partition, its
+/// fragment candidates and the candidate and full sweeps (0058 §6) are not built yet,
+/// since no partition is packed yet.
+///
+/// `gone` is the page or the thread whose every record the erasure took the content of.
+///
+/// # Errors
+///
+/// The database's, a target that does not decode, or a registry file that does not read.
+pub async fn dispatch(
+    cx: &mut PgCx,
+    tenant: &str,
+    partition: u64,
+    offsets: &[u64],
+    erase_offset: u64,
+    gone: Option<Gone>,
+) -> Result<Rederived, String> {
+    let mut targets = Vec::with_capacity(offsets.len());
+    for &offset in offsets {
+        let slot = scatter_log_postgres::log::read(&*cx, partition, offset)
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Some(record) = slot.record() {
+            targets.push(record.clone());
+        }
+    }
+    let erasure = Erasure {
+        tenant,
+        partition,
+        erase_offset,
+        gone,
+        targets,
+    };
+    let mut changed = Changed::default();
+    // What the answers that showed each target are about, read before any handler runs,
+    // while an upload's version row still names its bytes: the record, the page or
+    // entity it was written to and, for an upload's, the file version (03 §10.5). And
+    // the talk pages that list a thread among them, whose answers draw its posts, their
+    // histories included (0019 A45): whatever part went, each is bumped and tagged.
+    for record in &erasure.targets {
+        let offset = record.header().offset;
+        for subject in crate::purges::subjects_of_record(&*cx, tenant, partition, offset).await? {
+            changed.subject(subject);
+        }
+    }
+    crate::purges::listed(cx, tenant, &mut changed.subjects).await?;
+    let mut above = Vec::new();
+    for handler in due(&erasure)? {
+        match handler.rederive {
+            Some(Rederive::Here(run)) => run(cx, &erasure, &mut changed).await?,
+            Some(Rederive::Above(handler)) => above.push(handler),
+            None => {}
+        }
+    }
+    crate::purges::bump(cx, tenant, &changed.subjects).await?;
+    let mut tags = tags_of(&changed.subjects);
+    let entities: Vec<&str> = changed
+        .subjects
+        .iter()
+        .filter_map(|s| match s {
+            Subject::Entity(id) => Some(id.as_str()),
+            Subject::Page(_) | Subject::Record { .. } | Subject::FileVersion { .. } => None,
+        })
+        .collect();
+    if !entities.is_empty() {
+        crate::rdf_work::queue(cx, tenant, &entities).await?;
+        // The tenant's suggestion lists may hold the erased labels and aliases, and
+        // their keys name no entity, generation or epoch that the erasure moves: the
+        // tenant's `sug:` keys go, once however many entities were erased (03 §9.6
+        // step 2; 03 §9.1 principle 4).
+        tags.push(Tag::Suggest(tenant.to_owned()));
+    }
+    queue(cx, tenant, &tags, partition, erase_offset).await?;
     // An export job's kept file is rewritten by none of the above: the erasure takes the
     // tenant's kept files with it, here, in its unit of work (03 §9.9; 0126 A20, A25).
     // A partition no export reads (`export = "private"`: the logins, the accounts) takes
@@ -639,7 +1076,33 @@ pub async fn rederive(
         crate::jobs::take_files(cx, tenant).await?;
     }
     crate::vacuum::queue(cx, Some(partition)).await?;
-    Ok(out)
+    Ok(Rederived {
+        tags,
+        recomposed: changed.recomposed,
+        partners: Vec::new(),
+        above,
+        targets: erasure
+            .targets
+            .iter()
+            .map(|r| (r.header().offset, r.header().payload_type.clone()))
+            .collect(),
+    })
+}
+
+/// [`dispatch`] for targets none of whose subjects is gone with them: what the tests of
+/// the projections call, and a mirror's takedown ([`rederive_mirror`]).
+///
+/// # Errors
+///
+/// [`dispatch`]'s.
+pub async fn rederive(
+    cx: &mut PgCx,
+    tenant: &str,
+    partition: u64,
+    offsets: &[u64],
+    erase_offset: u64,
+) -> Result<Rederived, String> {
+    dispatch(cx, tenant, partition, offsets, erase_offset, None).await
 }
 
 /// Whether `id` names an entity on `tenant` or in the shared view: one with a row, as
@@ -665,89 +1128,10 @@ async fn partners_of(cx: &PgCx, tenant: &str, id: &str) -> Result<Vec<String>, S
         .collect())
 }
 
-/// One entity whose change sets lost their content, for [`rederive`]: folded and composed
-/// again, with the other members of its cluster, those it was in a cluster with before
-/// the erasure (`former`), the targets of its inverse rules, and the members of the
-/// clusters those are in.
-async fn refold_entity(
-    cx: &mut PgCx,
-    tenant: &str,
-    partition: u64,
-    id: &EntityId,
-    former: &[String],
-    erase_offset: u64,
-    out: &mut Rederived,
-) -> Result<(), String> {
-    crate::revision_state::refold(cx, tenant, partition, id).await?;
-    crate::sources::reset_cursor(cx, partition, id).await?;
-    // The entities its statements are projected onto by an inverse rule, read
-    // before its composition replaces those rows (06 §7.5).
-    let onto = crate::inverse::targets_of(cx, tenant, id.as_str()).await?;
-    // 0126 §2 (A4): composed here, not queued for the worker.
-    compose(cx, tenant, id).await?;
-    out.recomposed.push(id.as_str().to_string());
-    // The other members of its cluster each hold the fused body, and the composition
-    // wrote theirs again with its own: what they showed held the erased content too,
-    // so they are bumped, tagged and taken out of the stream as it is (0126 A15).
-    let partners = partners_of(cx, tenant, id.as_str()).await?;
-    // And those it was in a cluster with until the erasure took the link (0126 A22): the
-    // composition above no longer reaches them, so each is composed here. One that names
-    // no entity has no rows and shows nothing, and its ID is what the erased link said:
-    // it is left out, so that no queue keeps it (0126 A14).
-    let mut left = Vec::new();
-    for member in former {
-        if !partners.contains(member) && names_entity(cx, tenant, member).await? {
-            left.push(member.clone());
-        }
-    }
-    // 0126 §2 (A13): and so is each of those, whose rows held a copy of a statement
-    // that may be the erased one; bumped and tagged as the entity itself is. Each is
-    // listed with whether a composition has written its rows already: a partner's was
-    // written with the entity's.
-    let mut tags = Vec::new();
-    let mut subjects = Vec::new();
-    let mut work: Vec<(String, bool)> = partners.iter().cloned().map(|m| (m, true)).collect();
-    for target in left.into_iter().chain(onto) {
-        if !work.iter().any(|(listed, _)| *listed == target) {
-            work.push((target, false));
-        }
-    }
-    let mut next = 0;
-    while let Some((target, composed)) = work.get(next).cloned() {
-        next += 1;
-        let Ok(target_id) = EntityId::parse(&target) else {
-            continue;
-        };
-        // A former partner and a target of a rule are composed now, whatever composed
-        // them earlier in this unit of work: their rows held this entity's statements
-        // until its own composition above. And the other members of the cluster each is
-        // in hold its fused body, which its composition wrote again with its own, so
-        // they are bumped, tagged and taken out of the stream with it (0126 A23).
-        if !composed {
-            compose(cx, tenant, &target_id).await?;
-            for member in partners_of(cx, tenant, &target).await? {
-                if !work.iter().any(|(listed, _)| *listed == member) {
-                    work.push((member, true));
-                }
-            }
-        }
-        if out.recomposed.contains(&target) {
-            continue;
-        }
-        crate::rdf_work::queue(cx, tenant, &[target.as_str()]).await?;
-        tags.push(Tag::Entity(target.clone()));
-        subjects.push(Subject::Entity(target.clone()));
-        out.recomposed.push(target);
-    }
-    crate::purges::bump(cx, tenant, &subjects).await?;
-    queue_new(cx, tenant, out, tags, partition, erase_offset).await?;
-    Ok(())
-}
-
 /// [`rederive`] for a takedown in a mirror partition (01 §5.4; 0006 A66): the targets at
 /// `offsets` of the mirror `partition` are every record of the entity `id` there, erased
 /// whole by the `erase` record at `erase_offset`. The shared rows are brought to what a
-/// rebuild derives, as [`rederive`] does for a tenant's; then every tenant that overlays
+/// rebuild derives, as [`dispatch`] does for a tenant's; then every tenant that overlays
 /// the entity composes it again without the mirror's state, with its generation bumped,
 /// and the entity's tag is queued for every tenant, since each serves the shared rows.
 ///
@@ -892,27 +1276,6 @@ async fn queue(
     .await
 }
 
-/// [`queue`] for the tags of `tags` that `out` does not hold yet, which it then holds: a
-/// tag is queued once for an erasure, however many of its targets name it.
-async fn queue_new(
-    cx: &PgCx,
-    tenant: &str,
-    out: &mut Rederived,
-    tags: Vec<Tag>,
-    partition: u64,
-    erase_offset: u64,
-) -> Result<(), String> {
-    let mut new: Vec<Tag> = Vec::new();
-    for tag in tags {
-        if !out.tags.contains(&tag) && !new.contains(&tag) {
-            new.push(tag);
-        }
-    }
-    queue(cx, tenant, &new, partition, erase_offset).await?;
-    out.tags.extend(new);
-    Ok(())
-}
-
 /// Whether `id` is a keyed entity's, whose records are filed under a surrogate rather
 /// than the ID (0009 §7), which erasure by subject does not reach yet.
 #[must_use]
@@ -932,7 +1295,7 @@ fn entity_of(record: &Record) -> Option<EntityId> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     // 0126 §1 (A28); 03 §9.9: the registries and the handlers agree, and each handler of
@@ -941,10 +1304,116 @@ mod tests {
     fn the_registries_and_the_handlers_agree() {
         check_handlers().unwrap();
         let here: Vec<&str> = HERE.iter().map(|h| h.name).collect();
-        assert_eq!(here.len(), 15);
+        assert_eq!(here.len(), 14);
         assert!(here.contains(&"activity") && here.contains(&"moderation"));
         let activity = handlers().find(|h| h.name == "activity").unwrap();
-        assert!(activity.rederives && !activity.flags);
+        assert!(activity.rederive.is_some() && activity.flag.is_none());
+    }
+
+    /// A change set, a page record or a thread's record at offset 7 of partition 3, with
+    /// the parts of `erased` gone.
+    pub(crate) fn target(payload: &str, key: Option<&str>, erased: &[usize]) -> Record {
+        use scatter_log::body::{Body, Part as BodyPart};
+        use scatter_log::cbor::Value;
+        let text = Value::text("words");
+        let mut body = Body::core(&text, &text, &text).unwrap();
+        if payload != PAYLOAD_CHANGESET {
+            body.push(BodyPart::of(&text).unwrap()).unwrap();
+        }
+        for &part in erased {
+            body.erase(part).unwrap();
+        }
+        Record::seal(
+            scatter_log::header::Header {
+                version: 1,
+                partition: 3,
+                offset: 7,
+                appended_at: 1,
+                payload_type: payload.into(),
+                key: key.map(String::from),
+                commitment: [0; 32],
+                revid: None,
+                logid: None,
+                page_id: None,
+            },
+            body,
+        )
+    }
+
+    fn erasure(targets: Vec<Record>) -> Erasure<'static> {
+        Erasure {
+            tenant: "t",
+            partition: 3,
+            erase_offset: 8,
+            gone: None,
+            targets,
+        }
+    }
+
+    fn names(e: &Erasure<'_>) -> Vec<&'static str> {
+        due(e).unwrap().iter().map(|h| h.name).collect()
+    }
+
+    // 0126 §2; 03 §9.10: the erasure calls the handlers the registries name for it, each
+    // when its entries hold a part that went, in the list's order; and a handler of a
+    // crate above this one is among them, for the entry point to call.
+    #[test]
+    fn an_erasure_calls_the_handlers_whose_entries_hold_what_went() {
+        // A comment: the tables that keep one, which are the activity's and a file
+        // version's.
+        let comment = erasure(vec![target(PAYLOAD_CHANGESET, Some("Q1"), &[COMMENT])]);
+        assert!(comment.took(Part::Comment) && !comment.took(Part::Content));
+        assert_eq!(names(&comment), ["activity", "files"]);
+        // An attestation, which an actor's name is kept for: a post's row holds one.
+        let who = erasure(vec![target(PAYLOAD_CHANGESET, Some("Q1"), &[ATTESTATION])]);
+        assert!(who.took(Part::Attestation) && who.took(Part::Name));
+        assert_eq!(names(&who), ["activity", "actors", "threads", "files"]);
+        // Content: every handler that re-derives, in the order the erasure needs, the
+        // identity tables before the entities are folded and composed and the reports
+        // last; then the three of the crates above.
+        let content = erasure(vec![target(PAYLOAD_CHANGESET, Some("Q1"), &[CONTENT])]);
+        assert_eq!(
+            names(&content),
+            [
+                "activity",
+                "actors",
+                "registry",
+                "jobs",
+                "threads",
+                "files",
+                "identity",
+                "revision_state",
+                "sources",
+                "entities",
+                "pages",
+                "reports",
+                "bindings",
+                "logins",
+                "updates",
+            ]
+        );
+        assert_eq!(content.folded().len(), 1);
+        // A part a payload type adds is content: a page record's text.
+        let text = erasure(vec![target(
+            scatter_pages::PAYLOAD_PAGE,
+            None,
+            &[scatter_pages::TEXT_PART],
+        )]);
+        assert!(text.took(Part::Content) && text.folded().is_empty());
+        // Nothing gone, nothing called: the handlers are the registry's, not the caller's.
+        let none = erasure(vec![target(PAYLOAD_CHANGESET, Some("Q1"), &[])]);
+        assert!(names(&none).is_empty());
+        // Every handler that re-derives is called for some part, so none is in the list
+        // and out of the erasure's reach.
+        let all = erasure(vec![target(
+            PAYLOAD_CHANGESET,
+            Some("Q1"),
+            &[CONTENT, COMMENT, ATTESTATION],
+        )]);
+        let called = names(&all);
+        for h in handlers().filter(|h| h.rederive.is_some()) {
+            assert!(called.contains(&h.name), "{} is never called", h.name);
+        }
     }
 
     // 0126 §2 (A4): a key an erasure queued before it composed in its own unit of work
