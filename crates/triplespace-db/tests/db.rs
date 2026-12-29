@@ -203,9 +203,9 @@ async fn an_unclassified_private_table_is_caught() {
     ));
 }
 
-/// 0126 §1 (A37); 03 §9.9: every table of `view`, `private` and `ops` in a migrated database says what
-/// erasure and hiding do to it, or is listed as not yet declared; a table added with no
-/// decision is caught, and so is a registry name with no table.
+/// 0126 §1 (A37, A39); 03 §9.9: every table of `view`, `private` and `ops` in a migrated
+/// database says what erasure and hiding do to it; a table added with no decision is caught,
+/// and so is a registry name with no table.
 #[tokio::test]
 async fn a_table_with_no_erasure_declaration_is_caught() {
     use triplespace_db::stores::{self, StoreError};

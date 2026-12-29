@@ -170,6 +170,38 @@ pub async fn page_of_record<C: PgClient>(
     Ok(row.and_then(|r| r.get::<_, Option<String>>(0)?.parse::<u64>().ok()))
 }
 
+/// The page or the entity a record of the tenant was written to, as the subject its
+/// answers are about: an answer that shows the record carries that subject's tag beside
+/// the record's, so that what restricts the page or the entity reaches it (03 §10.5; 0127
+/// A14). `None` for a record that was written to neither.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn written_to<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    partition: u64,
+    offset: u64,
+) -> Result<Option<triplespace_cache_control::Subject>, Error> {
+    use triplespace_cache_control::Subject;
+    let row = client
+        .query_opt(
+            "SELECT target_kind, target_id FROM view.activity
+             WHERE tenant = $1 AND partition = $2 AND \"offset\" = $3",
+            &[&tenant, &partition_to_db(partition), &db(offset)],
+        )
+        .await?;
+    Ok(row.and_then(|r| {
+        let id = r.get::<_, Option<String>>(1)?;
+        match r.get::<_, Option<i16>>(0)? {
+            target_kind::ENTITY => Some(Subject::Entity(id)),
+            target_kind::PAGE => id.parse().ok().map(Subject::Page),
+            _ => None,
+        }
+    }))
+}
+
 /// The activity row of one record, for the parts a diff of it does not hold.
 #[derive(Debug, Clone)]
 pub struct Facts {

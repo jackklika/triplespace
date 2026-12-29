@@ -122,6 +122,31 @@ fn record_subject(partition: u64, offset: u64) -> http_cache::Subject {
     http_cache::Subject::Record { partition, offset }
 }
 
+/// What the answer that shows a record is about: the record, and the page or the entity
+/// it was written to. A restriction on that page or entity, or on what encloses it,
+/// queues the subject's tag and no record's, so the answer carries it too, and a proxy
+/// drops the record's answer with the page's (03 §10.5; 0127 A14). Only an answer that
+/// shows the record carries it: one that is the leaf alone says nothing of what the
+/// record was written to, in a header as in its body.
+async fn subjects_of(
+    o: &Opened,
+    partition: u64,
+    offset: u64,
+) -> Result<Vec<http_cache::Subject>, Response> {
+    let mut about = vec![record_subject(partition, offset)];
+    about.extend(
+        triplespace_projections::queries::activity::written_to(
+            &**o.client,
+            &o.tenant,
+            partition,
+            offset,
+        )
+        .await
+        .map_err(|e| internal(&e))?,
+    );
+    Ok(about)
+}
+
 fn respond(
     method: &Method,
     headers: &HeaderMap,
@@ -257,6 +282,14 @@ pub async fn get(
         Ok(s) => s,
         Err(e) => return internal(&e),
     };
+    let about = if matches!(shown, Shown::Leaf(_)) {
+        vec![record_subject(partition, offset)]
+    } else {
+        match subjects_of(&o, partition, offset).await {
+            Ok(a) => a,
+            Err(r) => return r,
+        }
+    };
     match shown {
         Shown::Leaf(leaf) => {
             if wants_cbor(&headers) {
@@ -270,13 +303,7 @@ pub async fn get(
                 "partition": partition.to_string(), "offset": offset, "leaf": B64.encode(leaf),
                 "header": null, "parts": null, "withheld": null, "record": null, "signature": null,
             });
-            respond(
-                &method,
-                &headers,
-                o.credentialed,
-                &body,
-                &[record_subject(partition, offset)],
-            )
+            respond(&method, &headers, o.credentialed, &body, &about)
         }
         Shown::Record { record, withheld } => {
             if wants_cbor(&headers) {
@@ -289,7 +316,7 @@ pub async fn get(
                     "application/cbor",
                     record.encode(),
                     class,
-                    &[record_subject(partition, offset)],
+                    &about,
                 );
             }
             respond(
@@ -297,7 +324,7 @@ pub async fn get(
                 &headers,
                 o.credentialed,
                 &record_json(partition, &record, &withheld),
-                &[record_subject(partition, offset)],
+                &about,
             )
         }
     }

@@ -44,7 +44,7 @@ impl Reason {
 /// offset) made, or a reader's with no record.
 ///
 /// This is the only statement that writes the queue, so that it holds nothing but what
-/// the one type wrote: implements 0127 §2 (A9).
+/// the one type wrote: implements 0127 §2 (A14).
 ///
 /// # Errors
 ///
@@ -232,11 +232,20 @@ pub(crate) async fn subjects_of_record<C: PgClient>(
     Ok(out)
 }
 
-/// Adds to `subjects` the talk pages that list each thread among them, or ever did: a
-/// record of a thread is written to the thread, and the talk pages draw its posts in
-/// their own answers, their histories among them, so each is bumped and tagged as the
-/// thread is, by an erasure and by a restriction alike (03 §9.10; 0019 A45; 0127 A7). A
-/// page that is no thread adds none.
+/// Adds to `subjects` the pages whose answers show what the subjects among them hold,
+/// under a tag of their own, so each is bumped and tagged as its subject is. Its callers
+/// are an erasure ([`crate::erasure`]), what a restriction makes stale
+/// (`crate::moderation`), for a restriction on a record, on an entity and on a set, and
+/// the members a set took or gave up ([`crate::hiding::dispatch`]):
+///
+/// - the talk pages that list each thread among them, or ever did: a record of a thread
+///   is written to the thread, and the talk pages draw its posts in their own answers,
+///   their histories among them (03 §9.10; 0019 A45; 0127 A7). A page that is no thread
+///   adds none;
+/// - the page each entity among them is filed under: an answer about that page, as a
+///   comparison of two of its revisions is, shows the entity's change sets and carries
+///   the page's tag and not the entity's (03 §10.5; 0127 A13). An entity with no row,
+///   or no page, adds none, so an erasure calls this before it takes an entity's row.
 ///
 /// # Errors
 ///
@@ -248,15 +257,86 @@ pub(crate) async fn listed(
 ) -> Result<(), String> {
     let mut listing = Vec::new();
     for s in subjects.iter() {
-        if let Subject::Page(thread) = s {
-            for talk in crate::threads::talks(cx, tenant, *thread).await? {
-                listing.extend(u64::try_from(talk).ok().map(Subject::Page));
+        match s {
+            Subject::Page(thread) => {
+                for talk in crate::threads::talks(cx, tenant, *thread).await? {
+                    listing.extend(u64::try_from(talk).ok().map(Subject::Page));
+                }
             }
+            Subject::Entity(id) => {
+                let page: Option<i64> = cx
+                    .query_opt(
+                        "SELECT page_id FROM view.entity WHERE tenant = $1 AND id = $2",
+                        &[&tenant, id],
+                    )
+                    .await
+                    .map_err(|e| describe(&e))?
+                    .and_then(|r| r.get(0));
+                listing.extend(page.and_then(|p| u64::try_from(p).ok()).map(Subject::Page));
+            }
+            Subject::Record { .. } | Subject::FileVersion { .. } => {}
         }
     }
-    for talk in listing {
-        if !subjects.contains(&talk) {
-            subjects.push(talk);
+    for page in listing {
+        if !subjects.contains(&page) {
+            subjects.push(page);
+        }
+    }
+    Ok(())
+}
+
+/// Adds to `subjects` what the pages among them enclose (09 §4.4), for a `read`
+/// restriction written on a page or on a set that holds one: the page's subpages, where
+/// its namespace has them, and the threads whose home the page is. The restriction hides
+/// each with the page, and each one's answers carry its own tag and not the page's, so
+/// each is bumped and tagged as the page is (03 §10.5; 0127 A14). Its callers are what a
+/// restriction on a page or a set makes stale (`crate::moderation`) and the members a
+/// set took or gave up ([`crate::hiding::dispatch`]); a restriction on a record or an
+/// erasure, which reach one page and nothing it encloses, do not call it.
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn enclosed(
+    cx: &PgCx,
+    tenant: &str,
+    subjects: &mut Vec<Subject>,
+) -> Result<(), String> {
+    let pages: Vec<u64> = subjects
+        .iter()
+        .filter_map(|s| match s {
+            Subject::Page(p) => Some(*p),
+            _ => None,
+        })
+        .collect();
+    if pages.is_empty() {
+        return Ok(());
+    }
+    let mut found: Vec<u64> = crate::acl_read::subpages(cx, tenant, pages.iter().copied())
+        .await?
+        .into_iter()
+        .map(|(_, sub)| sub)
+        .collect();
+    let homes: Vec<i64> = pages
+        .iter()
+        .chain(&found)
+        .filter_map(|p| i64::try_from(*p).ok())
+        .collect();
+    let threads = cx
+        .query(
+            "SELECT page_id FROM view.thread WHERE tenant = $1 AND talk_page_id = ANY($2)",
+            &[&tenant, &homes],
+        )
+        .await
+        .map_err(|e| describe(&e))?;
+    found.extend(
+        threads
+            .iter()
+            .filter_map(|r| u64::try_from(r.get::<_, i64>(0)).ok()),
+    );
+    for page in found.into_iter().map(Subject::Page) {
+        if !subjects.contains(&page) {
+            subjects.push(page);
         }
     }
     Ok(())

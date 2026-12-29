@@ -298,7 +298,7 @@ An adopted revision is an `edit` row at its source time, with the `bot` flag, th
 
 ### 4.1 A feed is activity rows filtered by a target set
 
-*Sources: [0020](../decisions/0020-change-feeds.md) §1.*
+*Sources: [0020](../decisions/0020-change-feeds.md) §1, A26, A27.*
 
 A **feed** is defined by three things:
 
@@ -310,7 +310,11 @@ A feed also filters by a change tag, and by **what an entity edit changed** ([00
 
 Its rows are the activity rows of §3.1, redacted for the viewer as [0012](../decisions/0012-api-requirements.md) §8 requires ([09](09-security-and-moderation.md) §5.7), ordered by (time, partition, offset) with the continuation tokens of [0012](../decisions/0012-api-requirements.md) §2.3 when paged, and in commit order when streamed (§4.4). Contributions are the actor filter over the everything set, so they are a feed too.
 
+**A row whose user is hidden is no account's** ([0020](../decisions/0020-change-feeds.md) A27). A record whose user is hidden ([09](09-security-and-moderation.md) §6.2) gives a row that names no actor to any viewer. So a feed asked for by its actor, as contributions are or by the actor filter, does not hold the row, for any viewer: the list it was in would say whose it is, as the name would. And a feed that leaves an account's rows out keeps it, since its absence would say the same.
+
 **A deleted target's changes leave the lists** ([0020](../decisions/0020-change-feeds.md) §1, A19). Recent changes, contributions and watchlists, the everything, actor and watched sets, leave out the change rows (`edit`, `sync`, `erased`) of a page, thread or local entity that is deleted now, for every viewer, the deletion group included, as MediaWiki moves a deleted page's revisions out of `recentchanges`. Its log events stay, its deletion's among them. A one-target history and a talk page's composite history keep the rows, which is where `prop=deletedrevisions` and the deletion group read them ([09](09-security-and-moderation.md) §6.2). The test is made when the list is read, so an undeletion brings the rows back.
+
+**A history asked for by its target alone keeps them only for the deletion group** ([0020](../decisions/0020-change-feeds.md) A26). `GET /activity?target=` names a page or an entity and passes no gate of a route of its own, where a page's and an entity's history routes answer that a deleted one is gone. So for a caller without `deletedhistory` it leaves out a deleted target's change rows as a list does, and keeps its log events, the deletion's among them; a caller with the right is answered the rows as before.
 
 **Every list of changes the UI or the API shows is one of these.** No feature builds its own list. That is the rule that keeps a history, a watchlist and the downstream stream from drifting apart.
 

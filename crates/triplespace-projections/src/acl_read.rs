@@ -1312,7 +1312,7 @@ async fn talk_pages<C: PgClient>(
 /// has subpages. The subpages of a root are a range of the byte-order title index
 /// (migration 0020): `Root/` up to the character after `/`, one index scan per root,
 /// rather than a prefix test against every page.
-async fn subpages<C: PgClient>(
+pub(crate) async fn subpages<C: PgClient>(
     client: &C,
     tenant: &str,
     roots: impl Iterator<Item = u64>,

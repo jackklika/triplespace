@@ -341,6 +341,7 @@ pub(crate) async fn prepare(
         max_page_history,
         max_entity_history,
         templates,
+        beside: std::collections::BTreeMap::new(),
     };
     portable::select_talk(client, tenant, &reader.viewer.hidden, &mut selection)
         .await

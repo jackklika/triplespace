@@ -26,13 +26,13 @@ fn sql(e: &tokio_postgres::Error) -> String {
 /// (0126 A32); `scatter-ingest` writes it.
 const REJECTED_LINES: &str = "rejected-lines";
 
-/// Takes the uploaded file of every job of `tenant` that a runner has claimed, for an
-/// erasure in its unit of work (03 §9.9; 0126 A38). The file is a copy of what the job
-/// writes as records, and no re-derivation reaches it: a job whose runner died is run
-/// again from it, and would write an erased revision again, since it would not find it
-/// present. The run under way keeps the copy it read when it claimed the row and goes on;
-/// a later claim of the row finds no file and fails the job. A job no runner has claimed
-/// has written nothing an erasure could take, and keeps its file.
+/// Takes the uploaded file of every job of `tenant`, claimed or not, for an erasure in
+/// its unit of work (03 §9.9; 0126 A38, A48). The file is a copy of what the job writes as
+/// records, and no re-derivation reaches it: a job run from it after the erasure would
+/// write an erased revision again, since it would not find it present, whether it is a
+/// job whose runner died, one still waiting that holds the same pages as an earlier
+/// import, or the run under way. A claim of a row with no file fails the job, and the
+/// run under way looks at its row in each unit of work it writes in and stops.
 ///
 /// # Errors
 ///
@@ -40,7 +40,7 @@ const REJECTED_LINES: &str = "rejected-lines";
 pub(crate) async fn take_files(cx: &PgCx, tenant: &str) -> Result<(), String> {
     cx.execute(
         "UPDATE ops.job_queue SET payload = NULL
-          WHERE tenant = $1 AND claimed_at IS NOT NULL AND payload IS NOT NULL",
+          WHERE tenant = $1 AND payload IS NOT NULL",
         &[&tenant],
     )
     .await

@@ -154,6 +154,12 @@ impl Flag {
 /// The filters of 16 §4.1.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Filters {
+    /// Leave a deleted target's change rows out of a single target's history too, as a
+    /// list leaves them out (16 §4.1; 0020 A26): for a caller that reads a history by its
+    /// target alone and has not decided that the viewer may read deleted revisions.
+    /// A history's rows of a deleted page or entity are the deletion group's to read (09
+    /// §6.2); its log events, the deletion's among them, stay for everyone.
+    pub live_only: bool,
     /// Row kinds ([`KINDS`]); every kind when empty. Recent changes leaves `sync` out by
     /// default (16 §4.2), a history keeps it.
     pub kinds: Vec<String>,
@@ -704,7 +710,7 @@ fn build_in(tenant: &str, feed: &Feed, viewer: &Viewer, window: Option<&Window>)
             let ids: Vec<String> = std::iter::once(id).chain(members).cloned().collect();
             push(&mut sql, "a.target_id = ANY($n)", Box::new(ids));
         }
-        TargetSet::Actor(key) => push(&mut sql, "a.actor_key = $n", Box::new(key.clone())),
+        TargetSet::Actor(key) => push(&mut sql, BY_ACTOR, Box::new(key.clone())),
         TargetSet::Talk(id) => {
             push(&mut sql, "a.target_kind = $n", Box::new(target_kind::PAGE));
             push(&mut sql, TALK_ROWS, Box::new(id.to_string()));
@@ -748,16 +754,18 @@ fn build_in(tenant: &str, feed: &Feed, viewer: &Viewer, window: Option<&Window>)
     // single target's history keeps them: `prop=deletedrevisions` reads it there, for the
     // deletion group (0023 §8). Read-time, so an undeletion brings them back (16 §4.1;
     // 0020 §1, A19).
-    if !matches!(
-        feed.set,
-        TargetSet::Target { .. }
-            | TargetSet::Cluster { .. }
-            | TargetSet::Talk(_)
-            | TargetSet::Titled { .. }
-    ) {
+    let f = &feed.filters;
+    if f.live_only
+        || !matches!(
+            feed.set,
+            TargetSet::Target { .. }
+                | TargetSet::Cluster { .. }
+                | TargetSet::Talk(_)
+                | TargetSet::Titled { .. }
+        )
+    {
         sql.push_str(DELETED_TARGETS_LEFT_OUT);
     }
-    let f = &feed.filters;
     if !f.kinds.is_empty() && f.log_events {
         push(
             &mut sql,
@@ -778,14 +786,10 @@ fn build_in(tenant: &str, feed: &Feed, viewer: &Viewer, window: Option<&Window>)
         );
     }
     if let Some(a) = &f.actor {
-        push(&mut sql, "a.actor_key = $n", Box::new(a.clone()));
+        push(&mut sql, BY_ACTOR, Box::new(a.clone()));
     }
     for a in [&f.exclude_actor, &f.exclude_own].into_iter().flatten() {
-        push(
-            &mut sql,
-            "(a.actor_key IS NULL OR a.actor_key <> $n)",
-            Box::new(a.clone()),
-        );
+        push(&mut sql, NOT_BY_ACTOR, Box::new(a.clone()));
     }
     if let Some(t) = &f.tag {
         push(&mut sql, "$n = ANY(a.tags)", Box::new(t.clone()));
@@ -998,6 +1002,16 @@ fn row_of(r: &tokio_postgres::Row) -> Result<Row, String> {
 /// home in a list as at its own address (09 §4.4, §9.2;
 /// [`crate::acl_read::HOME_STANDS`]). The page ID is cast only for a page target, inside
 /// `CASE`, since SQL does not promise to evaluate the target kind's test first.
+/// The rows that are an account's to a reader: those it performed whose record's user is
+/// not hidden (0023 §5; [`crate::moderation::bits::USER`]). A row whose user is hidden
+/// names no actor to anyone ([`withhold`]), so a feed asked for by its actor does not
+/// hold it either: it would say whose the row is, as the name would (16 §4.1; 0020 A27).
+const BY_ACTOR: &str = "(a.actor_key = $n AND a.visibility & 4 = 0)";
+
+/// The rows a feed keeps when it leaves an account's out: a row whose user is hidden
+/// stays, since a feed without it would say whose it is ([`BY_ACTOR`]; 0020 A27).
+const NOT_BY_ACTOR: &str = "(a.actor_key IS NULL OR a.actor_key <> $n OR a.visibility & 4 <> 0)";
+
 const DELETED_TARGETS_LEFT_OUT: &str = "
      AND NOT (a.kind IN ('edit', 'sync', 'erased') AND (
           EXISTS (SELECT 1 FROM view.page dp
@@ -1569,6 +1583,62 @@ mod tests {
             Changed::parse("sitelinks").unwrap().pattern(),
             "(^| )sitelinks:"
         );
+    }
+
+    // 16 §4.1; 0020 §1 (A19, A26): a list leaves out the change rows of a deleted page,
+    // of a thread whose home is deleted and of a deleted entity; a single target's
+    // history keeps them, unless its caller asks for the live ones only.
+    #[test]
+    fn a_single_targets_history_keeps_a_deleted_targets_changes_unless_asked() {
+        let sql = |feed: &Feed| build_in("librarybase", feed, &Viewer::default(), None).sql;
+        assert!(sql(&Feed::everything(50)).contains(DELETED_TARGETS_LEFT_OUT));
+        for (kind, id) in [(target_kind::PAGE, "7"), (target_kind::ENTITY, "Q7")] {
+            let mut feed = Feed::everything(50);
+            feed.set = TargetSet::Target {
+                kind,
+                id: id.into(),
+            };
+            let kept = sql(&feed);
+            assert!(!kept.contains(DELETED_TARGETS_LEFT_OUT), "{kept}");
+            feed.filters.live_only = true;
+            let left_out = sql(&feed);
+            assert!(left_out.contains(DELETED_TARGETS_LEFT_OUT), "{left_out}");
+            // The clause leaves out change rows alone: a log event, the deletion's
+            // among them, is of none of its kinds.
+            assert!(
+                DELETED_TARGETS_LEFT_OUT.contains("a.kind IN ('edit', 'sync', 'erased')"),
+                "{DELETED_TARGETS_LEFT_OUT}"
+            );
+        }
+    }
+
+    // 16 §4.1; 0020 §1 (A27); 0023 §5: a feed asked for by its actor, as its set or as a
+    // filter, has no row whose user is hidden, and one that leaves an account's rows out
+    // keeps such a row.
+    #[test]
+    fn a_row_whose_user_is_hidden_is_no_accounts() {
+        assert_eq!(
+            crate::moderation::bits::USER,
+            4,
+            "the bit the clauses spell"
+        );
+        let sql = |feed: &Feed| build_in("librarybase", feed, &Viewer::default(), None).sql;
+        let mut of = Feed::everything(50);
+        of.set = TargetSet::Actor("iss:7".into());
+        let mut by = Feed::everything(50);
+        by.filters.actor = Some("iss:7".into());
+        for feed in [&of, &by] {
+            let s = sql(feed);
+            assert!(
+                s.contains("a.actor_key = $") && s.contains("a.visibility & 4 = 0"),
+                "{s}"
+            );
+        }
+        let mut without = Feed::everything(50);
+        without.filters.exclude_actor = Some("iss:7".into());
+        let s = sql(&without);
+        assert!(s.contains("OR a.visibility & 4 <> 0)"), "{s}");
+        assert!(!sql(&Feed::everything(50)).contains("a.visibility & 4"));
     }
 
     // 16 §4.4 (0020 A23): a stream's event ID is the vector of per-partition marks.

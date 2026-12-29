@@ -723,6 +723,39 @@ async fn max_attempts<C: GenericClient>(client: &C) -> Result<u32, IngestError> 
         }))
 }
 
+/// What a job whose file an erasure took fails with.
+const TAKEN: &str =
+    "its file went with an erasure made in its wiki before it had finished: submit it again";
+
+/// Refuses where an erasure has taken the file of import job `job_id` (03 §9.9; 0126
+/// A48): a run under way asks in each unit of work it writes in, after it has read what
+/// the page holds, so that it writes nothing from the copy of the file it keeps once an
+/// erasure it did not see has committed. A job with no row in the queue, which an import
+/// run outside it is, is not asked about.
+///
+/// # Errors
+///
+/// The store's, and a `Store` error where the file is gone.
+pub async fn file_stands<C: GenericClient>(
+    client: &C,
+    tenant: &str,
+    job_id: u64,
+) -> Result<(), IngestError> {
+    let id = i64::try_from(job_id).map_err(store_err)?;
+    let row = client
+        .query_opt(
+            "SELECT payload IS NOT NULL FROM ops.job_queue
+              WHERE tenant = $1 AND job_id = $2 AND kind = 'import'",
+            &[&tenant, &id],
+        )
+        .await
+        .map_err(store_err)?;
+    match row {
+        Some(r) if !r.get::<_, bool>(0) => Err(IngestError::Store(TAKEN.into())),
+        _ => Ok(()),
+    }
+}
+
 /// What one transaction of [`claim`] came to.
 enum Step {
     /// A job to run.
@@ -846,7 +879,10 @@ async fn claim_step(
     let attempts = u32::try_from(row.get::<_, i32>(7)).unwrap_or(0);
     let failures = u32::try_from(row.get::<_, i32>(8)).unwrap_or(0);
     let old = u64::try_from(old_id).map_err(store_err)?;
-    if !was_claimed {
+    // An erasure took the file the job was submitted with (03 §9.9; 0126 A38, A48): the
+    // job is not run, whether it had been claimed before or not.
+    let taken = kind == Kind::Import && payload.is_none();
+    if !was_claimed && !taken {
         cx.conn()
             .execute(
                 "UPDATE ops.job_queue SET claimed_by = $3, claimed_at = now(), heartbeat = now(),
@@ -871,9 +907,6 @@ async fn claim_step(
     // The earlier runner died. Its job is interrupted where it had started, and the
     // work runs again under a new ID (0104 §4), unless it has had its attempts.
     let started = status_of(cx.conn(), &tenant, old).await?.as_deref() == Some("running");
-    // An erasure took the file the job was submitted with (03 §9.9; 0126 A38): the job
-    // is not run from it again.
-    let taken = kind == Kind::Import && payload.is_none();
     let give_up = taken || attempts >= max_attempts(cx.conn()).await?;
     // A dead run that wrote no start record keeps its ID when it is failed: the ID the
     // submitter was answered with is then the failed job.
@@ -891,7 +924,7 @@ async fn claim_step(
     if give_up {
         // 0104 A7: a job that takes its runner down with it is not run for ever.
         let error = if taken {
-            "its file went with an erasure made while it ran, and the run ended without a result: submit it again".to_string()
+            TAKEN.to_string()
         } else {
             format!(
                 "given up after {attempts} runs that ended without a result (jobs.max_attempts)"

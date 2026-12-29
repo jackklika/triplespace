@@ -2,6 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-28
+- **Updated:** 2026-12-29 (A1)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0017](0017-entity-id-grammar.md), [0019](0019-discussions.md), [0035](0035-adopting-a-wikibase.md), [0047](0047-special-pages.md), [0103](0103-export-transfer-and-backup.md)
 
@@ -102,3 +103,14 @@ Wikibase is gaining **Federated Items** (its ADRs 33 and 36, accepted in Novembe
 - `tools/mw_roundtrip.sh`, the check of §6.
 - [Leaving for MediaWiki](../guides/leaving-for-mediawiki.md), the steps.
 - Wikibase's ADRs on Federated Items: [33, the MVP](https://github.com/wikimedia/mediawiki-extensions-Wikibase/blob/master/docs/adr/0033-federated_items-MVP.md), and [36, remote items as values](https://github.com/wikimedia/mediawiki-extensions-Wikibase/blob/master/docs/adr/0036-federated_items-Remote_Items_as_Values.md).
+
+## Amendment log
+
+### A1. The reader's file has the revisions the public's file lacks of a page both hold
+
+- **Date:** 2026-12-29
+- **Source:** Direct: Claude, while fixing a finding of the daily review of 2026-12-28, 2026-12-29; unconfirmed
+- **Change:** corrects §1
+- **Summary:** Of a page or an entity that `pages.xml` holds, `restricted.xml` has the revisions that file left out or wrote with a part hidden that the `--reader` account may read, and the manifest counts them. The export had left every such page out of the second file, so a revision by an account whose name is hidden was nowhere with its name, though §1 says the file holds what the account may read and the public may not. James chose that the file carry those revisions alone and not the page's whole history. The rest is Claude's: a revision is taken when the first file did not write it as this reader would have it; a talk page is still written whole in one file or the other, since its text is made of all its threads; the revision an export adds to a stand-in is written once, in the file that holds the page whole; and a part hidden by `action=revisiondelete` stays hidden in both files, because the export withholds it from every reader as every other read of a live revision does (0126 Q16), so the review's own example, a hidden revision's text, is not in the second file until that question is settled. Imported after `pages.xml`, such a revision stands in the page's history beside its revision-deleted copy. Changed: 08 §6.9.
+
+Replaced text: 08 §6.9.

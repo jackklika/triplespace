@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-27
-- **Updated:** 2026-12-06 (A25)
+- **Updated:** 2026-12-29 (A27)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0002](0002-source-graphs-and-mass-ingest.md), [0004](0004-identity-clusters-and-equivalence.md), [0006](0006-log-integrity-and-erasure.md), [0011](0011-logs.md), [0018](0018-tenants.md), [0022](0022-federation.md)
 
@@ -281,3 +281,16 @@ Replaced text: 16 §4.4.
 
 Replaced text: 16 §4.4.
 
+### A26. A history asked for by its target alone keeps a deleted target's changes only for the deletion group
+
+- **Date:** 2026-12-29
+- **Source:** Direct: Claude, while building the completion of 0126, 2026-12-29; unconfirmed
+- **Change:** amends §1
+- **Summary:** `GET /activity?target=` leaves out the change rows of a deleted page or entity for a caller without `deletedhistory`, as a list does, and keeps its log events. A19 had every single target's history keep the rows, because `prop=deletedrevisions` and the deletion group read them there, and the routes of a page's and an entity's own history refuse a deleted one first; the feed's own route takes a target in its query and has no such gate, so it answered everyone with a deleted page's revisions' rows, their summaries and authors among them. The hiding battery's test of a deleted page found it (0126 A46). A call of Claude's: the rows are left out by a filter of the feed (`live_only`), set by the route from the caller's right, where the alternative was a gate on the route that answers a deleted target as gone, which would also have withheld the deletion's own public event. A caller with the right, and every other reader of a single target's history, is answered as before. Replaced text: 16 §4.1.
+
+### A27. A row whose user is hidden is no account's in a feed
+
+- **Date:** 2026-12-29
+- **Source:** Direct: Claude, while building the completion of 0126, 2026-12-29; unconfirmed
+- **Change:** amends §1
+- **Summary:** A feed asked for by its actor, as its target set (contributions) or as its actor filter (`rcuser`, `GET /activity?actor=`), leaves out a row whose record's user is hidden, and a feed that leaves an account's rows out (`rcexcludeuser`, `exclude_actor`, the reader's own exclusion) keeps such a row. §1 had contributions as the actor filter over the everything set with nothing said of a hidden user, and the filter compared the row's stored actor key, so `list=usercontribs` of an account listed, to everyone, a revision whose user `action=revisiondelete` had hidden: the row showed no actor, and the list it was in said whose it was. The hiding battery's test of a record's parts found it (0126 A46). Two calls of Claude's: the rule is the same for every viewer, the group the hiding leaves the user to included, because the feed's rows already withhold a hidden user from every viewer and a list that held the row for some would have to say so in a way the row does not; and the exclusion keeps the row, where leaving it out would say whose it is by its absence, as a hidden account's exclusion is run with nothing left out (0128 A13). The account itself no longer sees such a revision among its own contributions. `prop=revisions` with `rvuser` goes through the same filter and was found to list nothing before or after, since it passes the name where the filter takes a key; that is not changed here. Replaced text: 16 §4.1.

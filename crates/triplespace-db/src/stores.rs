@@ -1,4 +1,4 @@
-//! What erasure and hiding do to every table of `view`, `private` and `ops` (03 §9.9; 0126 §1).
+//! What erasure and hiding do to every table of `view`, `private` and `ops` (03 §9.9).
 //!
 //! The declarations are data: `docs/registry/view-tables.toml`, `private-tables.toml` and
 //! `ops-tables.toml`, embedded here. [`declared`] reads them and refuses an entry that holds a part of a
@@ -18,6 +18,8 @@
 //!
 //! The handlers the entries name are held against the handlers that exist by
 //! `triplespace_projections::erasure::check_handlers`, which is above this crate (0126 A28).
+//!
+//! implements 0126 §1 (A48)
 
 use serde::Deserialize;
 use tokio_postgres::GenericClient;
@@ -92,7 +94,9 @@ pub enum Reach {
     ReadTime,
     /// The handler that sets a stored flag.
     Flag(String),
-    /// Dropped by tag or key through the purge queue (03 §9.6).
+    /// Dropped by tag or key through the purge queue (03 §9.6), or, for what a process
+    /// keeps in memory (L0), by its epoch, a notice or a version's stamp, as its entry
+    /// says of each kind of entry (03 §12.2; 0126 A43).
     Purge,
     /// Kept until a ceiling: a setting's key, or a duration.
     Expires(String),
@@ -119,6 +123,49 @@ pub struct Output {
     pub hide: Option<Reach>,
     /// What it holds and how it is reached, or why it holds nothing.
     pub why: String,
+}
+
+/// What reaches a store: an erasure, or a hiding (a deletion, a hiding of a part, a `read`
+/// restriction).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Act {
+    /// An erasure (01 §5.3).
+    Erase,
+    /// A hiding (09 §6.3).
+    Hide,
+}
+
+/// What an output may still hold of a record once an act has reached it and the work the
+/// act queued has run (03 §9.11).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Allowance {
+    /// Nothing: a part found in it is a leak.
+    Nothing,
+    /// What it held before, until this ceiling has passed: a setting's key, or a duration.
+    Until(String),
+}
+
+impl Output {
+    /// What this output may still hold of what `act` reached, once the queues the act
+    /// wrote to have been consumed: an output that says `expires` for the act keeps it
+    /// until its ceiling, and every other holds nothing, whichever way it is reached. The
+    /// erasure battery asks this of each output it finds a marker in (03 §9.11), so the
+    /// allowance is read from the registry and written in no test. It is the one piece of
+    /// the battery that is not a test: the tests are `triplespace-server`'s `moderation`
+    /// tests (`battery`, `hiding`).
+    ///
+    /// implements 0126 §3 (A47)
+    #[must_use]
+    pub fn may_hold_after(&self, act: Act) -> Allowance {
+        let reach = match act {
+            Act::Erase => &self.erase,
+            Act::Hide => &self.hide,
+        };
+        match reach {
+            Some(Reach::Expires(ceiling)) => Allowance::Until(ceiling.clone()),
+            _ => Allowance::Nothing,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -482,6 +529,56 @@ mod tests {
         );
         assert!(of("statistics").holds.is_empty());
         assert!(!OUTPUTS_TOML.contains("\ngap = "));
+    }
+
+    // 0126 §3; 03 §9.11: an output that says `expires` is the only one allowed a marker
+    // after the act it says it of, and until the ceiling it names; an output that holds
+    // nothing, or is reached any other way, is allowed none.
+    #[test]
+    fn only_an_output_that_expires_may_hold_a_part_after() {
+        let outputs = outputs().unwrap();
+        let allowed = |act: Act| -> Vec<(String, Allowance)> {
+            outputs
+                .iter()
+                .map(|o| (o.name.clone(), o.may_hold_after(act)))
+                .filter(|(_, a)| *a != Allowance::Nothing)
+                .collect()
+        };
+        assert_eq!(
+            allowed(Act::Erase),
+            vec![("web-cache".to_string(), Allowance::Until("PT1H".into()))]
+        );
+        assert_eq!(
+            allowed(Act::Hide),
+            vec![
+                (
+                    "export-files".to_string(),
+                    Allowance::Until("export.keep_days".into())
+                ),
+                ("web-cache".to_string(), Allowance::Until("PT1H".into())),
+            ]
+        );
+        // Every way but `expires` allows nothing, for either act.
+        let entry = |erase: &str, hide: &str| {
+            let toml = format!(
+                "[[output]]\nname = \"o\"\naudience = \"public\"\nstored = \"s\"\nwhy = \"w\"\n\
+                 holds = [\"content\"]\nerase = {erase}\nhide = {hide}\n"
+            );
+            parse_outputs(&toml).unwrap().remove(0)
+        };
+        for (erase, hide) in [
+            ("\"purge\"", "\"purge\""),
+            ("\"withdrawn\"", "\"withdrawn\""),
+            ("{ rederive = \"h\" }", "{ flag = \"h\" }"),
+            ("{ rederive = \"h\" }", "\"read-time\""),
+        ] {
+            let o = entry(erase, hide);
+            assert_eq!(o.may_hold_after(Act::Erase), Allowance::Nothing, "{erase}");
+            assert_eq!(o.may_hold_after(Act::Hide), Allowance::Nothing, "{hide}");
+        }
+        let o = entry("\"withdrawn\"", "{ expires = \"P7D\" }");
+        assert_eq!(o.may_hold_after(Act::Erase), Allowance::Nothing);
+        assert_eq!(o.may_hold_after(Act::Hide), Allowance::Until("P7D".into()));
     }
 
     // 0126 §1 (A27): an output that holds a part says both `erase` and `hide`; one that

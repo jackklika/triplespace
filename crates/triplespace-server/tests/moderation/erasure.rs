@@ -7,7 +7,7 @@ use super::*;
 
 /// Runs the projection worker until no queued work is left: composition, resolution and
 /// RDF follow an erasure there.
-async fn drain(database: &str) {
+pub(super) async fn drain(database: &str) {
     triplespace_cli::worker::run(triplespace_cli::worker::WorkerCommand::Run(
         triplespace_cli::worker::Run {
             at: triplespace_cli::worker::At {
@@ -94,8 +94,24 @@ async fn rebuilds_alike(database: &str) {
     }
 }
 
+/// [`rebuilds_alike`], where a rebuild leaves work for the worker: it queues the
+/// statements an inverse rule projects (06 §7.5), so the views are compared once the
+/// worker has run.
+pub(super) async fn rebuilds_alike_once_worked(database: &str) {
+    let before = views(database).await;
+    let farm = triplespace_cli::common::farm_at(database).await.unwrap();
+    triplespace_cli::status::rebuild_database(database, &farm)
+        .await
+        .expect("the rebuild");
+    drain(database).await;
+    let after = views(database).await;
+    for (i, (b, a)) in before.iter().zip(&after).enumerate() {
+        assert_eq!(a, b, "view {i}: a rebuild derives what the erasure wrote");
+    }
+}
+
 /// The record of a revision, as `rvprop=record` names it.
-async fn record_of(c: &mut Client, revid: u64) -> (u64, u64) {
+pub(super) async fn record_of(c: &mut Client, revid: u64) -> (u64, u64) {
     let r = c
         .api(&format!(
             "action=query&prop=revisions&revids={revid}&rvprop=ids|record"
@@ -289,14 +305,17 @@ async fn an_erasure_leaves_the_revision_and_takes_its_parts() {
         .map(|r| r.get(0))
         .collect();
     // 03 §9.6 steps 2 and 3: the page's tag, and the record's, by which L1 deletes the
-    // record's `d:` keys and L2 the answers about it.
+    // record's `d:` keys and L2 the answers about it; and the tenant's suggestion lists',
+    // which an erasure that reaches a page queues as one that reaches an entity does
+    // (0119 A15).
     let mut tags = tags;
     tags.sort();
     assert_eq!(
         tags,
         [
             format!("page:{page}"),
-            format!("record:{}:{}", first.0, first.1)
+            format!("record:{}:{}", first.0, first.1),
+            format!("suggest:{TENANT}")
         ],
         "its tags are queued"
     );
@@ -2232,18 +2251,34 @@ async fn a_mirrored_entity_is_taken_down_and_held() {
     assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
     assert_eq!(r.body["code"], "ts-not-held", "{}", r.body);
 
-    // The takedown.
+    // The takedown. 0126 §3; 03 §9.11 step 3: what upstream said is in some column before
+    // it, and in none of any table when it answers.
+    common::held_first(&database, &["Defamatory label"]).await;
     let r = alice
         .rest("POST", "/entity/XDQ21/mirror/erase", Some(body(&t)))
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(r.body["erased"]["entity"], "XDQ21", "{}", r.body);
+    common::held_only(
+        &database,
+        &["Defamatory label"],
+        &[],
+        "when the takedown answers",
+    )
+    .await;
     assert!(r.body["erase"]["offset"].is_u64(), "{}", r.body);
     // The takedown withdraws the dump, which every tenant's could hold.
     let listed = anon.send("GET", "/dumps/", None, None, &[]).await;
     assert_eq!(listed.body["dumps"], json!([]), "{}", listed.body);
     assert!(r.body["hold"]["offset"].is_u64(), "{}", r.body);
     drain(&database).await;
+    common::held_only(
+        &database,
+        &["Defamatory label"],
+        &[],
+        "after the worker ran",
+    )
+    .await;
     let after = mirror_records(&database, "XDQ21").await;
     assert_eq!(
         after.len(),
@@ -3062,7 +3097,7 @@ async fn job_row(db: &tokio_postgres::Client, job: i64) -> (String, bool, i64) {
 }
 
 /// The record of a job's event of an action.
-async fn job_event(db: &tokio_postgres::Client, job: i64, action: &str) -> (u64, u64) {
+pub(super) async fn job_event(db: &tokio_postgres::Client, job: i64, action: &str) -> (u64, u64) {
     let r = db
         .query_one(
             "SELECT partition, \"offset\" FROM view.activity

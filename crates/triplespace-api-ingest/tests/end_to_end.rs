@@ -1528,7 +1528,7 @@ async fn an_import_writes_each_page_as_a_block() {
         let out = run_import(
             &store,
             &p,
-            &PgImportHost,
+            &PgImportHost::default(),
             TENANT,
             Attestation::by("librarybase:2"),
             import(),

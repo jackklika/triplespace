@@ -30,8 +30,8 @@
 //!
 //! **Keys.** An entry's key is a title as `view.page_link` writes one, `{ns}:{title}`, so a
 //! category's is `14:{name}`. Work keys are `title:{ns}:{title}`, `category:{name}`,
-//! `page:{id}` (a page whose visibility changed: its title, subpages, link targets and
-//! categories) and `tenant` (rebuild).
+//! `page:{id}` (a page whose visibility changed: its title, subpages, the threads homed
+//! on them, and the link targets and categories of each) and `tenant` (rebuild).
 //!
 //! **Public form** (0047 §4.5). Entries never list what an anonymous reader could not
 //! see: a deleted page, a page behind a read restriction (its namespace's, a set's, its
@@ -597,8 +597,12 @@ pub async fn recompute_category<C: PgClient>(
     Ok(())
 }
 
-/// The keys a page whose visibility changed reaches: its title and its subpages', its link
-/// targets and its categories.
+/// The keys a page whose visibility changed reaches: its title and its subpages', the
+/// titles of the threads it and they are home to, and the link targets and categories of
+/// all of them. A thread is hidden and shown with its home (09 §4.4) and is a page of
+/// its own, whose posts link and are categorised under its own ID: without it a report
+/// went on listing a title that only a thread behind the restriction links to (21 §2.5;
+/// 0047 A47).
 async fn expand_page<C: PgClient>(
     c: &C,
     tenant: &str,
@@ -624,8 +628,21 @@ async fn expand_page<C: PgClient>(
         )
         .await
         .map_err(|e| sql(&e))?;
-    let ids: Vec<i64> = rows.iter().map(|r| r.get(0)).collect();
+    let mut ids: Vec<i64> = rows.iter().map(|r| r.get(0)).collect();
     for r in &rows {
+        keys.insert(title_key(r.get(1), &r.get::<_, String>(2)));
+    }
+    let threads = c
+        .query(
+            "SELECT p.page_id, p.ns, p.title FROM view.thread t
+             JOIN view.page p ON p.tenant = t.tenant AND p.page_id = t.page_id
+             WHERE t.tenant = $1 AND t.talk_page_id = ANY($2)",
+            &[&tenant, &ids],
+        )
+        .await
+        .map_err(|e| sql(&e))?;
+    for r in &threads {
+        ids.push(r.get(0));
         keys.insert(title_key(r.get(1), &r.get::<_, String>(2)));
     }
     for r in c

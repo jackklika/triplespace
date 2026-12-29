@@ -24,6 +24,14 @@
 //! longer one. Only the IDs that no open content names are looked for: an open item whose
 //! statement names a confidential one shows that ID to every reader, as its own content
 //! (09 §5.3).
+//!
+//! **The fixtures are planted open and then restricted.** [`plant_open`] writes every
+//! fixture with no restriction on it and runs the worker, so each stored public form holds
+//! it; [`restrict`] then writes the restrictions ([`Hiding`]), each through the route that
+//! writes it on a live instance; and [`fixtures`], which is both, adds a reply posted once
+//! its thread is confidential. So this test also holds every hiding to what was already
+//! served, and the erasure battery (`battery.rs`; 0126 §3, 03 §9.11) plants the same
+//! fixtures with [`plant_open`] alone and sends this test's reads with [`read_open`].
 
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,29 +45,29 @@ type Dict = BTreeMap<&'static str, String>;
 
 /// Tokens of the confidential fixtures: no reader outside the `board` group, and for the
 /// hidden account outside `suppress`, is sent one.
-const SEALED_TITLE: &str = "Sealedtitle8841";
-const SEALED_BODY: &str = "sealedbody8842";
-const SEALED_WORD: &str = "quokkasealed";
-const SEALED_SUMMARY: &str = "sealedsummary8843";
-const SUB_TITLE: &str = "Subleaf8844";
-const SUB_BODY: &str = "subbody8845";
-const ITEM_LABEL: &str = "itemlabel8846";
-const ITEM_DESCRIPTION: &str = "itemdesc8847";
-const ITEM_ALIAS: &str = "itemalias8848";
-const ITEM_VALUE: &str = "itemvalue8849";
-const THREAD_SUBJECT: &str = "Threadsubject8850";
-const THREAD_TEXT: &str = "threadtext8851";
+pub(super) const SEALED_TITLE: &str = "Sealedtitle8841";
+pub(super) const SEALED_BODY: &str = "sealedbody8842";
+pub(super) const SEALED_WORD: &str = "quokkasealed";
+pub(super) const SEALED_SUMMARY: &str = "sealedsummary8843";
+pub(super) const SUB_TITLE: &str = "Subleaf8844";
+pub(super) const SUB_BODY: &str = "subbody8845";
+pub(super) const ITEM_LABEL: &str = "itemlabel8846";
+pub(super) const ITEM_DESCRIPTION: &str = "itemdesc8847";
+pub(super) const ITEM_ALIAS: &str = "itemalias8848";
+pub(super) const ITEM_VALUE: &str = "itemvalue8849";
+pub(super) const THREAD_SUBJECT: &str = "Threadsubject8850";
+pub(super) const THREAD_TEXT: &str = "threadtext8851";
 pub(super) const HIDDEN_USER: &str = "Hiddenuser8852";
 const RESERVED_TITLE: &str = "Reservedtitle8853";
-const SEALED_SECOND: &str = "sealedsecond8855";
-const SEALED_CATEGORY: &str = "Sealedcat8856";
+pub(super) const SEALED_SECOND: &str = "sealedsecond8855";
+pub(super) const SEALED_CATEGORY: &str = "Sealedcat8856";
 const MESSAGE_BODY: &str = "messagebody8857";
 const SET_NAME: &str = "Setname8854";
 const BLOCK_REASON: &str = "blockreason8858";
-const SEALED_WANTED: &str = "Sealedwanted8863";
+pub(super) const SEALED_WANTED: &str = "Sealedwanted8863";
 const GONE_TITLE: &str = "Sealedgone8864";
 const GONE_BODY: &str = "sealedgonebody8865";
-const REPLY_TEXT: &str = "replytext8866";
+pub(super) const REPLY_TEXT: &str = "replytext8866";
 const GONE_SUMMARY: &str = "sealedgonesummary8867";
 const FINAL_TITLE: &str = "Finalstop8868";
 const SET_ITEM_LABEL: &str = "setitemlabel8869";
@@ -70,7 +78,38 @@ const LOADED_LABEL: &str = "loadedlabel8873";
 /// The confidential item's identifier: what `GET /identifiers` is asked for. A request
 /// carries it, so it is not looked for; the item's ID in the answer is.
 const SEALED_KEY: &str = "sealedkey8874";
-const SEALED: &[&str] = &[
+/// What the first change set of the sealed item and the first revision of the sealed page
+/// say that their second ones do not: an erasure of the first alone takes these and leaves
+/// the rest (0126 §3; 03 §9.11 step 2).
+pub(super) const ITEM_FIRST_LABEL: &str = "itemfirstlabel8875";
+pub(super) const ITEM_FIRST_DESC: &str = "itemfirstdesc8876";
+pub(super) const FIRST_BODY: &str = "sealedfirstbody8879";
+pub(super) const FIRST_LINK: &str = "Sealedfirstlink8880";
+pub(super) const FIRST_CATEGORY: &str = "Sealedfirstcat8881";
+/// The sealed item's value of the `external-id` property, and the summary of each of its
+/// change sets.
+pub(super) const ITEM_EXTERNAL: &str = "itemextid8877";
+pub(super) const ITEM_SUMMARY: &str = "itemsummary8878";
+/// A page the thread's first post links to.
+pub(super) const THREAD_LINK: &str = "Threadlink8882";
+/// What [`fixtures`] writes once the restrictions stand, so that each is folded with its
+/// restriction already there: a reply in the confidential thread, a subpage made under the
+/// confidential page with its text, and the reason of a change to the groups of the
+/// account whose name is hidden.
+const LATE_REPLY: &str = "latereply8883";
+const LATE_SUB_TITLE: &str = "Lateleaf8887";
+const LATE_SUB_BODY: &str = "latesubbody8888";
+const LATE_RIGHTS_REASON: &str = "laterightsreason8889";
+/// An uploaded file: its title without the extension, the upload's comment and the text of
+/// its page (12 §3.1).
+pub(super) const FILE_TITLE: &str = "Sealedfile8884";
+pub(super) const FILE_COMMENT: &str = "filecomment8885";
+pub(super) const FILE_TEXT: &str = "filetext8886";
+/// The item of the source `lb` that an open item, minted for it, is linked to by a same-as
+/// (05 §6.6): the identity tables hold IDs and no text, so the marker is an ID. Nothing is
+/// loaded for it, and every reader may read the link, so it is no token of [`SEALED`].
+pub(super) const ITEM_SAME: &str = "Q73009109";
+pub(super) const SEALED: &[&str] = &[
     SEALED_TITLE,
     SEALED_BODY,
     SEALED_WORD,
@@ -101,6 +140,21 @@ const SEALED: &[&str] = &[
     UNNAMED_LABEL,
     MAIN_TITLE,
     LOADED_LABEL,
+    ITEM_FIRST_LABEL,
+    ITEM_FIRST_DESC,
+    FIRST_BODY,
+    FIRST_LINK,
+    FIRST_CATEGORY,
+    ITEM_EXTERNAL,
+    ITEM_SUMMARY,
+    THREAD_LINK,
+    LATE_REPLY,
+    LATE_SUB_TITLE,
+    LATE_SUB_BODY,
+    LATE_RIGHTS_REASON,
+    FILE_TITLE,
+    FILE_COMMENT,
+    FILE_TEXT,
 ];
 
 /// Where the fixtures' items and pages are numbered from, and the confidential item of the
@@ -257,10 +311,6 @@ const UNFILLED: &[(&str, &str)] = &[
         "GET /credential/{id}",
         "an award's stored credential (25 §5.2): the fixtures' wiki is no registry",
     ),
-    (
-        "GET /file/{title}",
-        "a file's versions, with who uploaded each and why (12 §5.3): no fixture uploads a file",
-    ),
 ];
 
 /// Reads that name an entity by its ID to every reader, by design, with the reason: the
@@ -286,15 +336,30 @@ const KNOWN: &[(&str, &str, &str)] = &[];
 /// ways, as [`KNOWN`] is.
 const ERRORS: &[(&str, &str)] = &[];
 
-struct Got {
-    status: u16,
+pub(super) struct Got {
+    pub(super) status: u16,
     /// The headers and the body, in lower case.
-    text: String,
+    pub(super) text: String,
+    /// The headers as they were sent, a line each: a `Cache-Tag` keeps its case there
+    /// (`entity:Q5`), which the purge queue's tags have.
+    headers: String,
+}
+
+/// The `Cache-Tag`s of an answer, whole and in the case they were sent in (03 §10.2).
+pub(super) fn tags(got: &Got) -> Vec<String> {
+    got.headers
+        .lines()
+        .filter_map(|l| l.split_once(": "))
+        .filter(|(name, _)| name.eq_ignore_ascii_case("cache-tag"))
+        .flat_map(|(_, v)| v.split(','))
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect()
 }
 
 /// One request, with no session kept from its answer. An event stream is read for a
 /// moment and then left.
-async fn ask(
+pub(super) async fn ask(
     router: &Router,
     cookie: Option<&str>,
     method: &str,
@@ -325,12 +390,14 @@ async fn ask(
             return Got {
                 status: 599,
                 text: format!("the handler panicked: {panic}"),
+                headers: String::new(),
             };
         }
         _ => {
             return Got {
                 status: 0,
                 text: String::new(),
+                headers: String::new(),
             };
         }
     };
@@ -358,18 +425,20 @@ async fn ask(
             break;
         }
     }
+    let headers = text.clone();
     text.push_str(&String::from_utf8_lossy(&bytes));
     Got {
         status,
         text: text.to_lowercase(),
+        headers,
     }
 }
 
 /// What is looked for in an answer: the fixtures' tokens, found anywhere, and their IDs,
 /// found whole.
-struct Marks {
-    tokens: Vec<&'static str>,
-    ids: Vec<&'static str>,
+pub(super) struct Marks {
+    pub(super) tokens: Vec<&'static str>,
+    pub(super) ids: Vec<&'static str>,
 }
 
 /// `text` with its percent-escapes read, in lower case: a request names `Item:Q5` as
@@ -431,7 +500,7 @@ impl Marks {
 
     /// The tokens `got` holds that `request` did not carry, and the IDs where the
     /// operation, `key`, is not one that names them by design ([`NAMES`]).
-    fn leaked(&self, key: &str, request: &str, got: &Got) -> Vec<&'static str> {
+    pub(super) fn leaked(&self, key: &str, request: &str, got: &Got) -> Vec<&'static str> {
         let named = NAMES.iter().any(|(k, _)| *k == key);
         let ids = if named {
             Vec::new()
@@ -455,7 +524,7 @@ impl Marks {
 
 /// A reader: a name for the report, whose first word is the account's, and the session
 /// it reads with.
-struct Who {
+pub(super) struct Who {
     name: &'static str,
     password: Option<&'static str>,
     client: Client,
@@ -463,7 +532,11 @@ struct Who {
 }
 
 impl Who {
-    async fn new(name: &'static str, password: Option<&'static str>, mut client: Client) -> Self {
+    pub(super) async fn new(
+        name: &'static str,
+        password: Option<&'static str>,
+        mut client: Client,
+    ) -> Self {
         let csrf = client.csrf().await;
         // The anonymous reader sends no cookie, as [`Who::ensure`] leaves it: fetching a
         // token began a session, and a session's answers are private (03 §10.1).
@@ -521,7 +594,7 @@ struct Param {
 }
 
 /// An Action API module as `action=paraminfo` describes it.
-struct Module {
+pub(super) struct Module {
     /// How the report and the lists above name it: `action=parse`, `list=allpages`.
     key: String,
     head: String,
@@ -584,7 +657,7 @@ fn every_value(p: &Param) -> Option<String> {
 }
 
 /// Every module the Action API serves, from `action=paraminfo`.
-async fn modules(alice: &mut Client) -> Vec<Module> {
+pub(super) async fn modules(alice: &mut Client) -> Vec<Module> {
     let mut out = Vec::new();
     let main = paraminfo(alice, "main").await;
     for action in values_of(&main, "action") {
@@ -681,23 +754,33 @@ fn request(m: &Module, dict: &Dict, pick: Option<(&str, &str)>) -> String {
 
 /// What the fixtures are called and numbered.
 pub(super) struct Fixtures {
-    sealed: String,
-    sealed_id: u64,
-    sealed_revs: Vec<u64>,
+    pub(super) sealed: String,
+    pub(super) sealed_id: u64,
+    pub(super) sealed_revs: Vec<u64>,
     sub: String,
-    sub_id: u64,
-    talk_id: u64,
-    thread_id: u64,
-    post_rev: u64,
-    entity: String,
+    pub(super) sub_id: u64,
+    pub(super) talk_id: u64,
+    pub(super) thread_id: u64,
+    pub(super) post_rev: u64,
+    pub(super) entity: String,
+    /// An open item minted as the same thing as the source's [`ITEM_SAME`].
+    pub(super) linked: String,
+    /// An open item the sealed one is *part of*, which an inverse rule projects *has part*
+    /// onto (06 §7.5).
+    pub(super) whole: String,
+    /// The uploaded file's title, without its namespace, and its page.
+    pub(super) file: String,
+    pub(super) file_page: u64,
+    /// The page an open thread is also listed on, by its title.
+    listed: String,
     /// An `external-id` property, which the unnamed item holds [`SEALED_KEY`] for:
     /// `GET /identifiers` answers with the item's ID.
     catalog: String,
     /// An item that is confidential through the set it is in.
     set_entity: String,
-    entity_page: u64,
-    entity_revs: Vec<u64>,
-    hidden_key: String,
+    pub(super) entity_page: u64,
+    pub(super) entity_revs: Vec<u64>,
+    pub(super) hidden_key: String,
     reserved: String,
     namespaces: BTreeSet<i64>,
     /// The log positions of the confidential targets' records.
@@ -706,7 +789,8 @@ pub(super) struct Fixtures {
     /// A deleted page that was confidential to the group.
     gone: String,
     /// Export jobs of the insider's that name the sealed page: one finished, one waiting.
-    jobs: Vec<u64>,
+    /// The battery adds the job it plants a page through.
+    pub(super) jobs: Vec<u64>,
     /// The update stream's position before the first fixture.
     cursor: String,
     /// Threads on an open page that an outsider reads: one listed on a talk page
@@ -726,7 +810,14 @@ pub(super) struct Fixtures {
     main_id: u64,
     /// The IDs of the confidential targets that no open content names: looked for in
     /// every answer, as the tokens are.
-    ids: Vec<&'static str>,
+    pub(super) ids: Vec<&'static str>,
+    /// Tokens the fixtures made as they were built, looked for beside [`SEALED`]: the
+    /// hash of the uploaded file's bytes.
+    pub(super) tokens: Vec<&'static str>,
+    /// The pages made once the restrictions stood ([`fixtures`]), by title and ID: none as
+    /// planted open. The battery adds the page a job of its own wrote, so that the reads
+    /// name it.
+    pub(super) late_pages: Vec<(String, u64)>,
 }
 
 impl Fixtures {
@@ -741,8 +832,10 @@ impl Fixtures {
             self.listed_id,
             self.main_id,
             self.unnamed_page,
+            self.file_page,
         ];
         ids.extend(&self.open_threads);
+        ids.extend(self.late_pages.iter().map(|(_, id)| *id));
         ids
     }
 
@@ -772,7 +865,7 @@ fn dict(pairs: &[(&'static str, String)]) -> Dict {
 /// way, in each.
 fn bundles(f: &Fixtures) -> Vec<Dict> {
     let mut out = vec![Dict::new()];
-    let titles = [
+    let mut titles = vec![
         f.sealed.clone(),
         f.sub.clone(),
         f.reserved.clone(),
@@ -786,7 +879,9 @@ fn bundles(f: &Fixtures) -> Vec<Dict> {
         f.gone.clone(),
         "Project:Midway".to_string(),
         MAIN_TITLE.to_string(),
+        format!("File:{}", f.file),
     ];
+    titles.extend(f.late_pages.iter().map(|(title, _)| title.clone()));
     for t in &titles {
         out.push(dict(&[
             ("titles", t.clone()),
@@ -926,6 +1021,7 @@ fn rest_bundles(f: &Fixtures) -> Vec<Dict> {
         format!("entity:{LOADED}"),
         format!("actor:{}", f.hidden_key),
     ];
+    targets.extend(f.late_pages.iter().map(|(_, id)| format!("page:{id}")));
     for (partition, offset) in &f.records {
         targets.push(format!("record:{partition}:{offset}"));
     }
@@ -978,6 +1074,7 @@ fn paths(path: &str, f: &Fixtures) -> Vec<String> {
         LOADED.to_string(),
     ];
     ids.extend(f.open_threads.iter().map(u64::to_string));
+    ids.extend(f.late_pages.iter().map(|(_, id)| id.to_string()));
     ids.dedup();
     let mut names = vec![
         HIDDEN_USER.to_string(),
@@ -1007,8 +1104,10 @@ fn paths(path: &str, f: &Fixtures) -> Vec<String> {
             .map(str::to_string)
             .to_vec(),
             "slug" => vec![TENANT.to_string()],
-            // A file's title (12 §5.3): no fixture uploads one.
-            "title" if path.starts_with("/file/") => vec!["Example.png".to_string()],
+            // A file's title (12 §5.3): the uploaded one, and one no file has.
+            "title" if path.starts_with("/file/") => {
+                vec![f.file.clone(), "Example.png".to_string()]
+            }
             // A status list's number (25 §5.2): the fixtures' wiki is no registry.
             "n" => vec!["0".to_string()],
             "issuer" => vec!["password".to_string()],
@@ -1101,12 +1200,12 @@ fn choices(m: &Module) -> Vec<Option<(&str, &str)>> {
 }
 
 /// One read, however it is addressed: the operation it probes and the request.
-struct Probe {
-    key: String,
-    uri: String,
+pub(super) struct Probe {
+    pub(super) key: String,
+    pub(super) uri: String,
 }
 
-fn reads(f: &Fixtures, modules: &[Module]) -> Vec<Probe> {
+pub(super) fn reads(f: &Fixtures, modules: &[Module]) -> Vec<Probe> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     let queries = contract_queries();
@@ -1536,6 +1635,52 @@ async fn read_all(
     }
 }
 
+/// What one read answered a reader with no credential ([`read_open`]).
+pub(super) struct Seen {
+    /// The operation, as [`Probe::key`] names it, and the request.
+    pub(super) key: String,
+    pub(super) uri: String,
+    /// The answer's `Cache-Tag`s, whole ([`tags`]).
+    pub(super) tags: Vec<String>,
+    /// Its `Cache-Control`, in lower case, where it carried one.
+    pub(super) cache_control: Option<String>,
+    /// The markers the answer held that its request did not carry.
+    pub(super) held: BTreeSet<&'static str>,
+}
+
+/// Sends every read once with no credential, [`READS_AT_ONCE`] at a time, and answers
+/// with what each was answered: its tags and the markers of `marks` it held (0126 §3; 03
+/// §9.11 steps 1 and 4). Fails if any read did not run, refused by a limit, timed out or
+/// ended by a panic: a read that did not run holds no marker, and would pass as clean.
+pub(super) async fn read_open(router: &Router, probes: &[Probe], marks: &Marks) -> Vec<Seen> {
+    let answers = futures_util::stream::iter(
+        probes
+            .iter()
+            .map(|p| async move { (p, ask(router, None, "GET", &p.uri, None).await) }),
+    )
+    .buffered(READS_AT_ONCE);
+    let mut answers = std::pin::pin!(answers);
+    let mut out = Vec::with_capacity(probes.len());
+    let mut vacuous = Vec::new();
+    while let Some((p, got)) = answers.next().await {
+        if matches!(got.status, 0 | 429 | 599) || got.text.contains("\"code\":\"ratelimited\"") {
+            vacuous.push(format!("{} {}", got.status, p.uri));
+        }
+        out.push(Seen {
+            key: p.key.clone(),
+            uri: p.uri.clone(),
+            tags: tags(&got),
+            cache_control: Caching::of(&got).cache_control,
+            held: marks.leaked(&p.key, &p.uri, &got).into_iter().collect(),
+        });
+    }
+    assert!(
+        vacuous.is_empty(),
+        "reads that did not run (a limit, a timeout or a panic): {vacuous:#?}"
+    );
+    out
+}
+
 /// Sends every write as each outsider, with that reader's own token: the modules that
 /// must be posted, and the REST operations that are not `GET`. None should do anything to
 /// a target its sender may not read, and none should answer with a token.
@@ -1595,14 +1740,394 @@ async fn write_all(
     }
 }
 
-/// Builds the fixtures as Alice, who is in `board` and `suppress`.
-#[allow(clippy::too_many_lines)]
+/// One restriction of the fixtures: what [`restrict`] writes, each through the route that
+/// writes it on a live instance, but for the account's, which no route of this test's
+/// writes alone.
+#[derive(Debug, Clone)]
+pub(super) enum Hiding {
+    /// `action=protect` of a title; `talk` takes its talk page with it (`tstalk`).
+    Protect {
+        title: String,
+        protections: &'static str,
+        talk: bool,
+    },
+    /// `action=delete` of a title.
+    Delete { title: String },
+    /// `PUT /acl/entity/{id}`, confidential to `board`.
+    Entity { id: String },
+    /// `PUT /acl/page/{id}`, confidential to `board`.
+    Page { id: u64 },
+    /// The account's name hidden from all but `suppress`, as a row of `view.acl` written
+    /// directly ([`common::write_acl`]): it reaches no handler of a hiding (03 §9.10).
+    Actor { key: String },
+    /// `POST /acl/set`: a set confidential to `board`, with its members.
+    Set { name: &'static str, members: Value },
+}
+
+impl Fixtures {
+    /// The restrictions that make the fixtures confidential, in the order [`restrict`]
+    /// writes them.
+    pub(super) fn hidings(&self) -> Vec<Hiding> {
+        let protect = |title: &str, protections: &'static str, talk: bool| Hiding::Protect {
+            title: title.to_string(),
+            protections,
+            talk,
+        };
+        let mut out = vec![
+            protect(&self.sealed, "read=board", false),
+            protect(MAIN_TITLE, "read=board", false),
+            // A page confidential to the group and then deleted: its group's sysops read
+            // its deleted revisions, and a sysop outside the group does not (09 §5.2).
+            protect(&self.gone, "read=board", false),
+            Hiding::Delete {
+                title: self.gone.clone(),
+            },
+            protect("Project:Midway", "read=board", false),
+            // A reserved title confidential to the group.
+            protect(&self.reserved, "create=sysop|read=board", false),
+        ];
+        // The loaded source's first item is confidential too (the mirror, and every read
+        // of an entity that a load wrote).
+        for id in [self.entity.as_str(), self.unnamed.as_str(), LOADED] {
+            out.push(Hiding::Entity { id: id.to_string() });
+        }
+        out.extend([
+            // The thread's talk page; its subject stays open.
+            Hiding::Page { id: self.talk_id },
+            Hiding::Actor {
+                key: self.hidden_key.clone(),
+            },
+            // The page an open thread is also listed on, with its talk page.
+            protect(&self.listed, "read=board", true),
+            // A message of the interface overridden on a page confidential to the group.
+            protect("Interface:Ts-new", "read=board", false),
+            protect(&format!("File:{}", self.file), "read=board", false),
+            // A set confidential to the group, which holds the sealed page.
+            Hiding::Set {
+                name: SET_NAME,
+                members: json!([{"kind": "page", "id": self.sealed_id},
+                    {"kind": "entity", "id": self.set_entity}]),
+            },
+        ]);
+        out
+    }
+}
+
+/// Writes one restriction as Alice.
+pub(super) async fn hide(alice: &mut Client, db: &tokio_postgres::Client, h: &Hiding) {
+    let at = alice.csrf().await;
+    let t = enc(&at);
+    let read = json!({"read": {"group": "board"}});
+    match h {
+        Hiding::Protect {
+            title,
+            protections,
+            talk,
+        } => {
+            let r = alice
+                .api_post(&format!(
+                    "action=protect&title={}&protections={}{}&token={t}",
+                    enc(title),
+                    enc(protections),
+                    if *talk { "&tstalk=1" } else { "" }
+                ))
+                .await;
+            assert!(r.get("error").is_none(), "{h:?}: {r}");
+        }
+        Hiding::Delete { title } => {
+            let r = alice
+                .api_post(&format!(
+                    "action=delete&title={}&reason=ordinary&token={t}",
+                    enc(title)
+                ))
+                .await;
+            assert!(r.get("error").is_none(), "{h:?}: {r}");
+        }
+        Hiding::Entity { id } => {
+            let r = alice
+                .rest(
+                    "PUT",
+                    &format!("/acl/entity/{}", enc(id)),
+                    Some(json!({"restrictions": read, "token": at})),
+                )
+                .await;
+            assert_eq!(r.status, StatusCode::OK, "{h:?}: {}", r.body);
+        }
+        Hiding::Page { id } => {
+            let r = alice
+                .rest(
+                    "PUT",
+                    &format!("/acl/page/{id}"),
+                    Some(json!({"restrictions": read, "token": at})),
+                )
+                .await;
+            assert_eq!(r.status, StatusCode::OK, "{h:?}: {}", r.body);
+        }
+        Hiding::Actor { key } => {
+            common::write_acl(
+                db,
+                TENANT,
+                &format!("acl:actor:{key}"),
+                "suppress",
+                "moderation",
+                None,
+            )
+            .await;
+        }
+        Hiding::Set { name, members } => {
+            let r = alice
+                .rest(
+                    "POST",
+                    "/acl/set",
+                    Some(
+                        json!({"name": name, "restrictions": read, "members": members,
+                        "token": at}),
+                    ),
+                )
+                .await;
+            assert_eq!(r.status, StatusCode::OK, "{h:?}: {}", r.body);
+        }
+    }
+}
+
+/// Makes the fixtures [`plant_open`] planted confidential: writes each of
+/// [`Fixtures::hidings`] and answers with them. The records the restrictions wrote are
+/// then among the fixtures' positions.
+pub(super) async fn restrict(
+    alice: &mut Client,
+    db: &tokio_postgres::Client,
+    f: &mut Fixtures,
+) -> Vec<Hiding> {
+    let hidings = f.hidings();
+    for h in &hidings {
+        hide(alice, db, h).await;
+    }
+    let (records, namespaces) = positions(db, f).await;
+    f.records = records;
+    f.namespaces = namespaces;
+    hidings
+}
+
+/// The marker test's fixtures, built as Alice, who is in `board` and `suppress`: planted
+/// open ([`plant_open`]), made confidential ([`restrict`]), and then written to again, so
+/// that there is content folded when its restriction already stood, as most of a live
+/// instance's is: a reply in the confidential thread by another member of the group, a
+/// subpage made under the confidential page, a change to the groups of the account whose
+/// name is hidden, and a second imported thread whose first post that account signed.
+/// Their records are among the fixtures' positions.
 pub(super) async fn fixtures(
+    database: &str,
     alice: &mut Client,
     colleague: &mut Client,
     db: &tokio_postgres::Client,
     app: &App,
 ) -> Fixtures {
+    let mut f = plant_open(database, alice, colleague, db, app).await;
+    restrict(alice, db, &mut f).await;
+    // The insider is notified of the reply, and the reader it mentions must not be.
+    let dt = colleague.csrf().await;
+    let r = colleague
+        .rest(
+            "POST",
+            &format!("/thread/{}/post", f.thread_id),
+            Some(json!({"inReplyTo": f.post_rev,
+                "text": format!("{LATE_REPLY} [[User:Carol]] [[User:Alice]]"), "token": dt})),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // A page made under the confidential one, which encloses it from its first record.
+    let t = enc(&alice.csrf().await);
+    let late_sub = format!("{}/{LATE_SUB_TITLE}", f.sealed);
+    let r = alice
+        .api_post(&format!(
+            "action=edit&title={}&text={LATE_SUB_BODY}&summary=ordinary&token={t}",
+            enc(&late_sub)
+        ))
+        .await;
+    assert_eq!(r["edit"]["result"], "Success", "{r}");
+    let late_id = r["edit"]["pageid"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{r}"));
+    assert!(late_id > PAGE_FLOOR, "numbered from the floor: {late_id}");
+    f.ids.push(kept(late_id.to_string()));
+    f.late_pages.push((late_sub, late_id));
+    // A log event that names the account once its name is hidden, and a post it signed
+    // upstream, imported then. The event is a change to its groups and no second block:
+    // a `reblock` without `hidename` by one who holds `hideuser` lifts the hide (09 §4.3).
+    let r = alice
+        .userrights(&format!(
+            "user={HIDDEN_USER}&add=autopatrolled&reason={LATE_RIGHTS_REASON}"
+        ))
+        .await;
+    assert!(r.get("error").is_none(), "{r}");
+    let commons = commons_id(db).await;
+    let imported = imported_thread(app, &f.hidden_key, commons, "Later plans").await;
+    f.open_threads.push(imported);
+    let before = f.records.len();
+    let (records, namespaces) = positions(db, &f).await;
+    assert!(
+        records.len() >= before + 3,
+        "the reply's record, the subpage's and the event's are among the positions: {} then, \
+         {} now",
+        before,
+        records.len()
+    );
+    f.records = records;
+    f.namespaces = namespaces;
+    f
+}
+
+/// A small image whose bytes no other upload has.
+fn png(fill: u8) -> Vec<u8> {
+    let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    b.extend_from_slice(&[0, 0, 0, 32, 0, 0, 0, 16, 8, 6, 0, 0, 0]);
+    b.extend_from_slice(&[fill; 40]);
+    b
+}
+
+/// `action=upload` of `bytes` as `filename`, in a multipart body.
+async fn upload(
+    c: &mut Client,
+    token: &str,
+    filename: &str,
+    comment: &str,
+    text: &str,
+    bytes: &[u8],
+) -> Value {
+    const B: &str = "----triplespace-test-boundary";
+    let mut body = Vec::new();
+    for (k, v) in [
+        ("filename", filename),
+        ("comment", comment),
+        ("text", text),
+        ("token", token),
+    ] {
+        body.extend_from_slice(
+            format!("--{B}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n")
+                .as_bytes(),
+        );
+    }
+    body.extend_from_slice(
+        format!(
+            "--{B}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"upload.bin\"\r\n\
+             Content-Type: application/octet-stream\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(bytes);
+    body.extend_from_slice(format!("\r\n--{B}--\r\n").as_bytes());
+    let mut req = Request::builder()
+        .method("POST")
+        .uri("/w/api.php?action=upload&format=json&formatversion=2")
+        .header(header::HOST, HOST)
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={B}"),
+        );
+    if let Some(cookie) = &c.cookie {
+        req = req.header(header::COOKIE, format!("triplespace_session={cookie}"));
+    }
+    let mut req = req.body(Body::from(body)).unwrap();
+    req.extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([203, 0, 113, 9], 50000))));
+    let response = c.router.clone().oneshot(req).await.unwrap();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&bytes)
+        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+/// Binds `property` to `role` on the tenant.
+async fn bind(database: &str, role: &str, property: &str) {
+    use triplespace_cli::role;
+    role::run(role::RoleCommand::Set(role::Set {
+        at: role::At {
+            key_file: super::key_file(database),
+            database: database.to_string(),
+            tenant: TENANT.into(),
+        },
+        role: role.into(),
+        properties: vec![property.to_string()],
+        reason: "the fixtures".into(),
+    }))
+    .await
+    .expect("the role is bound");
+}
+
+/// The log positions of the fixtures' targets' records, and the namespaces their pages
+/// are in.
+async fn positions(db: &tokio_postgres::Client, f: &Fixtures) -> (Vec<(u64, i64)>, BTreeSet<i64>) {
+    let ids: Vec<String> = [f.sealed_id, f.sub_id, f.talk_id, f.thread_id]
+        .into_iter()
+        .chain(f.late_pages.iter().map(|(_, id)| *id))
+        .map(|id| id.to_string())
+        .collect();
+    let rows = db
+        .query(
+            "SELECT partition, \"offset\", revid, target_kind, ns FROM view.activity a
+             LEFT JOIN view.page p ON p.tenant = a.tenant AND a.target_kind = 2
+                                  AND p.page_id::text = a.target_id
+             WHERE a.tenant = $1 AND ((target_kind = 2 AND target_id = ANY($2))
+                                   OR (target_kind = 1 AND target_id = $3)
+                                   OR (target_kind = 3 AND target_id = $4))
+             ORDER BY a.\"offset\"",
+            &[&TENANT, &ids, &f.entity, &f.hidden_key],
+        )
+        .await
+        .unwrap();
+    let mut namespaces: BTreeSet<i64> = [2, 4, 5, 6, 14, 120].into();
+    let mut records = Vec::new();
+    for r in &rows {
+        records.push((r.get::<_, i64>(0).cast_unsigned(), r.get::<_, i64>(1)));
+        if let Some(ns) = r.get::<_, Option<i32>>(4) {
+            namespaces.insert(i64::from(ns));
+        }
+    }
+    assert!(!records.is_empty(), "the fixtures have no log positions");
+    // The records a load wrote for the source's confidential item, which the activity
+    // projection keeps no row for.
+    let loaded = db
+        .query(
+            "SELECT partition, \"offset\" FROM log.record WHERE key = $1 ORDER BY \"offset\"",
+            &[&LOADED],
+        )
+        .await
+        .unwrap();
+    assert!(
+        !loaded.is_empty(),
+        "the load wrote no record keyed {LOADED}"
+    );
+    for r in &loaded {
+        records.push((r.get::<_, i64>(0).cast_unsigned(), r.get::<_, i64>(1)));
+    }
+    (records, namespaces)
+}
+
+/// Plants the fixtures as Alice, with no restriction on any of them: every reader may read
+/// what [`restrict`] then makes confidential, and what the erasure battery erases (0126
+/// §3; 03 §9.11). The source `lb` is loaded before ([`loaded_source`]), and the worker
+/// has run when this returns, so every projection that folds the fixtures has.
+///
+/// The sealed item has two change sets and the sealed page two revisions, the first of
+/// each saying what the second does not; an open item is minted as the same thing as a
+/// source's; the sealed item is part of an open one under an inverse rule, so that item's
+/// composed row holds a statement projected from it (06 §7.5); a file is uploaded; and a
+/// second account replies in the thread, so its mention reaches the first one's inbox.
+#[allow(clippy::too_many_lines)]
+pub(super) async fn plant_open(
+    database: &str,
+    alice: &mut Client,
+    colleague: &mut Client,
+    db: &tokio_postgres::Client,
+    app: &App,
+) -> Fixtures {
+    // Where the uploaded file's bytes are kept, unless the test set a store of its own.
+    if app.blobs().is_none() {
+        let name = database.rsplit('/').next().unwrap_or_default();
+        let blobs =
+            std::env::temp_dir().join(format!("ts-fixture-blobs-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&blobs);
+        app.set_blobs(scatter_blob::BlobStore::filesystem(&blobs).unwrap());
+    }
     let at = alice.csrf().await;
     let t = enc(&at);
     let edit = |title: &str, text: &str, summary: &str| {
@@ -1634,7 +2159,8 @@ pub(super) async fn fixtures(
         ok(&alice.api_post(&edit(title, &text, "ordinary")).await);
     }
 
-    // A page confidential to a group, with two revisions, and a subpage it encloses.
+    // The page that will be confidential to a group, with two revisions, the first with a
+    // text, a link and a category of its own, and a subpage it encloses.
     let sealed = format!("Project:{SEALED_TITLE}");
     let body = |extra: &str| {
         format!(
@@ -1642,51 +2168,29 @@ pub(super) async fn fixtures(
         )
     };
     ok(&alice
-        .api_post(&edit(&sealed, &body(""), SEALED_SUMMARY))
+        .api_post(&edit(
+            &sealed,
+            &body(&format!(
+                "{FIRST_BODY} [[Project:{FIRST_LINK}]] [[Category:{FIRST_CATEGORY}]]"
+            )),
+            SEALED_SUMMARY,
+        ))
         .await);
     ok(&alice
         .api_post(&edit(&sealed, &body(SEALED_SECOND), SEALED_SUMMARY))
         .await);
-    let r = alice
-        .api_post(&format!(
-            "action=protect&title={}&protections=read%3Dboard&token={t}",
-            enc(&sealed)
-        ))
-        .await;
-    assert!(r.get("error").is_none(), "{r}");
     let sub = format!("{sealed}/{SUB_TITLE}");
     ok(&alice.api_post(&edit(&sub, SUB_BODY, "ordinary")).await);
 
-    // A main-namespace page confidential to the group: `GET /resolve` names a page by
-    // its title there.
+    // A main-namespace page: `GET /resolve` names a page by its title there.
     ok(&alice.api_post(&edit(MAIN_TITLE, "Main.", "ordinary")).await);
-    let r = alice
-        .api_post(&format!(
-            "action=protect&title={MAIN_TITLE}&protections=read%3Dboard&token={t}"
-        ))
-        .await;
-    assert!(r.get("error").is_none(), "{r}");
 
-    // A page confidential to the group and then deleted: its group's sysops read its
-    // deleted revisions, and a sysop outside the group does not (09 §5.2).
+    // A page that will be confidential to the group and then deleted.
     let gone = format!("Project:{GONE_TITLE}");
     ok(&alice.api_post(&edit(&gone, GONE_BODY, GONE_SUMMARY)).await);
-    for request in [
-        format!(
-            "action=protect&title={}&protections=read%3Dboard&token={t}",
-            enc(&gone)
-        ),
-        format!(
-            "action=delete&title={}&reason=ordinary&token={t}",
-            enc(&gone)
-        ),
-    ] {
-        let r = alice.api_post(&request).await;
-        assert!(r.get("error").is_none(), "{r}");
-    }
 
-    // An open redirect to a confidential one: where the second leads is the confidential
-    // page's content, which a report of double redirects must not carry.
+    // An open redirect to one that will be confidential: where the second leads is the
+    // confidential page's content, which a report of double redirects must not carry.
     ok(&alice
         .api_post(&edit(
             "Project:Hop",
@@ -1701,79 +2205,111 @@ pub(super) async fn fixtures(
             "ordinary",
         ))
         .await);
-    let r = alice
-        .api_post(&format!(
-            "action=protect&title=Project:Midway&protections=read%3Dboard&token={t}"
-        ))
-        .await;
-    assert!(r.get("error").is_none(), "{r}");
 
-    // A reserved title confidential to the group.
+    // A title that will be reserved, confidential to the group: nothing is written for it
+    // until then.
     let reserved = format!("Project:{RESERVED_TITLE}");
-    let r = alice
-        .api_post(&format!(
-            "action=protect&title={}&protections=create%3Dsysop%7Cread%3Dboard&token={t}",
-            enc(&reserved)
-        ))
-        .await;
-    assert!(r.get("error").is_none(), "{r}");
 
-    // An item confidential to the group, with a statement, and an open item and page
-    // that name it by its ID.
-    let property = alice
-        .api_post(&format!(
-            "action=wbeditentity&new=property&data={}&token={t}",
-            enc(r#"{"labels":{"en":{"language":"en","value":"Notes"}},"datatype":"string"}"#)
-        ))
-        .await;
-    let notes = property["entity"]["id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{property}"));
-    let catalog = alice
-        .api_post(&format!(
+    // The properties: a string, an identifier, a link to an item, and *part of*, which
+    // names *has part* as its inverse under the role bound to it (06 §7.5).
+    let property = |label: &str, datatype: &str| {
+        format!(
             "action=wbeditentity&new=property&data={}&token={t}",
             enc(
-                r#"{"labels":{"en":{"language":"en","value":"Catalog"}},"datatype":"external-id"}"#
+                &json!({"labels": {"en": {"language": "en", "value": label}},
+                    "datatype": datatype})
+                .to_string()
             )
-        ))
-        .await;
-    let catalog = catalog["entity"]["id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{catalog}"))
-        .to_string();
-    let related = alice
+        )
+    };
+    let id_of = |made: &Value| {
+        made["entity"]["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{made}"))
+            .to_string()
+    };
+    let notes = id_of(&alice.api_post(&property("Notes", "string")).await);
+    let catalog = id_of(&alice.api_post(&property("Catalog", "external-id")).await);
+    let related = id_of(&alice.api_post(&property("Related", "wikibase-item")).await);
+    let part_of = id_of(&alice.api_post(&property("Part of", "wikibase-item")).await);
+    let has_part = id_of(&alice.api_post(&property("Has part", "wikibase-item")).await);
+    let inverse = id_of(
+        &alice
+            .api_post(&property("Inverse property", "wikibase-property"))
+            .await,
+    );
+    let pair = json!({"claims": [
+        {"mainsnak": {"snaktype": "value", "property": inverse,
+            "datavalue": {"value": {"entity-type": "property", "id": has_part},
+                "type": "wikibase-entityid"}},
+         "type": "statement", "rank": "normal"},
+    ]});
+    let paired = alice
         .api_post(&format!(
-            "action=wbeditentity&new=property&data={}&token={t}",
-            enc(r#"{"labels":{"en":{"language":"en","value":"Related"}},"datatype":"wikibase-item"}"#)
+            "action=wbeditentity&id={part_of}&data={}&token={t}",
+            enc(&pair.to_string())
         ))
         .await;
-    let related = related["entity"]["id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{related}"))
-        .to_string();
-    let made = alice
-        .api_post(&format!(
-            "action=wbeditentity&new=item&data={}&token={t}",
-            enc(&json!({"labels": {"en": {"language": "en", "value": ITEM_LABEL}}}).to_string())
-        ))
-        .await;
-    let entity = made["entity"]["id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{made}"))
-        .to_string();
-    let first = made["entity"]["lastrevid"]
-        .as_u64()
-        .unwrap_or_else(|| panic!("{made}"));
+    assert!(paired.get("error").is_none(), "{paired}");
+    bind(database, "inverse-property", &inverse).await;
+    let whole = id_of(
+        &alice
+            .api_post(&format!(
+                "action=wbeditentity&new=item&data={}&token={t}",
+                enc(&json!({"labels": {"en": {"language": "en", "value": "A whole"}}}).to_string())
+            ))
+            .await,
+    );
+
+    // The item that will be confidential to the group, in two change sets: the first says
+    // a label and a description the second replaces, and the second its statements. An
+    // open item and page then name it by its ID.
     let data = json!({
-        "descriptions": {"en": {"language": "en", "value": ITEM_DESCRIPTION}},
-        "aliases": {"en": [{"language": "en", "value": ITEM_ALIAS}]},
-        "claims": [{"mainsnak": {"snaktype": "value", "property": notes,
-            "datavalue": {"value": ITEM_VALUE, "type": "string"}},
-            "type": "statement", "rank": "normal"}],
+        "labels": {"en": {"language": "en", "value": ITEM_FIRST_LABEL}},
+        "descriptions": {"en": {"language": "en", "value": ITEM_FIRST_DESC}},
     });
     let made = alice
         .api_post(&format!(
-            "action=wbeditentity&id={entity}&data={}&token={t}",
+            "action=wbeditentity&new=item&data={}&summary={ITEM_SUMMARY}&token={t}",
+            enc(&data.to_string())
+        ))
+        .await;
+    let entity = id_of(&made);
+    let first = made["entity"]["lastrevid"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{made}"));
+    // An open item minted as the same thing as an item of the loaded source.
+    let linked = id_of(
+        &alice
+            .api_post(&format!(
+                "action=wbeditentity&new=item&data={}&ts-sameas=lb:{ITEM_SAME}&token={t}",
+                enc(
+                    &json!({"labels": {"en": {"language": "en", "value": "A linked item"}}})
+                        .to_string()
+                )
+            ))
+            .await,
+    );
+    let data = json!({
+        "labels": {"en": {"language": "en", "value": ITEM_LABEL}},
+        "descriptions": {"en": {"language": "en", "value": ITEM_DESCRIPTION}},
+        "aliases": {"en": [{"language": "en", "value": ITEM_ALIAS}]},
+        "claims": [
+            {"mainsnak": {"snaktype": "value", "property": notes,
+                "datavalue": {"value": ITEM_VALUE, "type": "string"}},
+             "type": "statement", "rank": "normal"},
+            {"mainsnak": {"snaktype": "value", "property": catalog,
+                "datavalue": {"value": ITEM_EXTERNAL, "type": "string"}},
+             "type": "statement", "rank": "normal"},
+            {"mainsnak": {"snaktype": "value", "property": part_of,
+                "datavalue": {"value": {"entity-type": "item", "id": whole},
+                    "type": "wikibase-entityid"}},
+             "type": "statement", "rank": "normal"},
+        ],
+    });
+    let made = alice
+        .api_post(&format!(
+            "action=wbeditentity&id={entity}&data={}&summary={ITEM_SUMMARY}&token={t}",
             enc(&data.to_string())
         ))
         .await;
@@ -1798,10 +2334,7 @@ pub(super) async fn fixtures(
             enc(&data.to_string())
         ))
         .await;
-    let open_entity = made["entity"]["id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{made}"))
-        .to_string();
+    let open_entity = id_of(&made);
     ok(&alice
         .api_post(&edit(
             "Project:Mentions",
@@ -1841,10 +2374,7 @@ pub(super) async fn fixtures(
                 enc(&data.to_string())
             ))
             .await;
-        let id = made["entity"]["id"]
-            .as_str()
-            .unwrap_or_else(|| panic!("{made}"))
-            .to_string();
+        let id = id_of(&made);
         assert!(id.starts_with("Q7100000"), "numbered from the floor: {id}");
         unnamed_rev = made["entity"]["lastrevid"]
             .as_u64()
@@ -1856,20 +2386,8 @@ pub(super) async fn fixtures(
     // The worker runs while the items are still open, as it does on a live instance:
     // their triples are in the update stream before they are restricted.
     app.work_until_idle(100_000).await.unwrap();
-    // The loaded source's first item is confidential too (the mirror, and every read of
-    // an entity that a load wrote).
-    for id in [entity.as_str(), unnamed.as_str(), LOADED] {
-        let r = alice
-            .rest(
-                "PUT",
-                &format!("/acl/entity/{}", enc(id)),
-                Some(json!({"restrictions": {"read": {"group": "board"}}, "token": at})),
-            )
-            .await;
-        assert_eq!(r.status, StatusCode::OK, "{id}: {}", r.body);
-    }
 
-    // A thread on a talk page confidential to the group; its subject stays open.
+    // A thread on a page whose talk page will be confidential; its subject stays open.
     let page_id = |v: &Value| v["query"]["pages"][0]["pageid"].as_u64();
     let info = |title: &str| format!("action=query&prop=info&titles={}", enc(title));
     let hush = page_id(&alice.api(&info("Project:Hush")).await).expect("a page");
@@ -1880,7 +2398,9 @@ pub(super) async fn fixtures(
             Some(
                 // It mentions two readers who will not be able to read it.
                 json!({"target": {"kind": "page", "id": hush}, "subject": THREAD_SUBJECT,
-                "text": format!("{THREAD_TEXT} [[User:Carol]] [[User:Bob]]"), "token": at}),
+                "text": format!(
+                    "{THREAD_TEXT} [[Project:{THREAD_LINK}]] [[User:Carol]] [[User:Bob]]"
+                ), "token": at}),
             ),
         )
         .await;
@@ -1893,16 +2413,8 @@ pub(super) async fn fixtures(
         .body["home"]["talk_page_id"]
         .as_u64()
         .unwrap();
-    let r = alice
-        .rest(
-            "PUT",
-            &format!("/acl/page/{talk_id}"),
-            Some(json!({"restrictions": {"read": {"group": "board"}}, "token": at})),
-        )
-        .await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    // A reply from another member of the group, once the thread is confidential: the
-    // insider is notified of it, and the reader it mentions must not be.
+    // A reply from a second account, which mentions the first: the first is notified of
+    // it (0126 §3: an inbox row and a delivery hold what the reply says).
     let dt = colleague.csrf().await;
     let r = colleague
         .rest(
@@ -1914,7 +2426,8 @@ pub(super) async fn fixtures(
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
 
-    // An account whose name is hidden, and an edit it made to an open page.
+    // The account whose name will be hidden, an edit it made to an open page, and its
+    // block.
     let mut hidden = account(&alice.router, HIDDEN_USER, "hidden-secret-1234").await;
     let ht = enc(&hidden.csrf().await);
     let r = hidden
@@ -1931,16 +2444,6 @@ pub(super) async fn fixtures(
         .await
         .unwrap()
         .get(0);
-    common::write_acl(
-        db,
-        TENANT,
-        &format!("acl:actor:{hidden_key}"),
-        "suppress",
-        "moderation",
-        None,
-    )
-    .await;
-
     let r = alice
         .api_post(&format!(
             "action=block&user={HIDDEN_USER}&reason={BLOCK_REASON}&token={t}"
@@ -1948,24 +2451,35 @@ pub(super) async fn fixtures(
         .await;
     assert!(r.get("error").is_none(), "{r}");
 
-    let (open_threads, listed_id) = open_threads(alice, db, app, &hidden_key).await;
+    let (open_threads, listed, listed_id) = open_threads(alice, db, app, &hidden_key).await;
 
-    // A message of the interface overridden on a page confidential to the group.
+    // A message of the interface overridden on a page.
     ok(&alice
         .api_post(&edit("Interface:Ts-new", MESSAGE_BODY, "ordinary"))
         .await);
-    let r = alice
-        .api_post(&format!(
-            "action=protect&title=Interface:Ts-new&protections=read%3Dboard&token={t}"
-        ))
-        .await;
-    assert!(r.get("error").is_none(), "{r}");
+
+    // An uploaded file, with the upload's comment and its page's text (12 §3.1).
+    let file = format!("{FILE_TITLE}.png");
+    let r = upload(
+        alice,
+        &at,
+        &format!("File:{file}"),
+        FILE_COMMENT,
+        FILE_TEXT,
+        &png(0x5e),
+    )
+    .await;
+    assert_eq!(r["upload"]["result"], "Success", "{r}");
+    let file_sha = r["upload"]["imageinfo"]["sha256"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{r}"))
+        .to_string();
 
     let pages = alice
         .api(&format!(
             "action=query&prop=info%7Crevisions&rvprop=ids&titles={}",
             enc(&format!(
-                "{sealed}|{sub}|Item:{entity}|{MAIN_TITLE}|Item:{unnamed}"
+                "{sealed}|{sub}|Item:{entity}|{MAIN_TITLE}|Item:{unnamed}|File:{file}"
             ))
         ))
         .await;
@@ -1983,60 +2497,19 @@ pub(super) async fn fixtures(
     let entity_page = find(&entity)["pageid"].as_u64().unwrap();
     let main_id = find(MAIN_TITLE)["pageid"].as_u64().unwrap();
     let unnamed_page = find(&unnamed)["pageid"].as_u64().unwrap();
-    let ids: Vec<String> = [sealed_id, sub_id, talk_id, thread_id]
-        .iter()
-        .map(u64::to_string)
-        .collect();
-    let rows = db
-        .query(
-            "SELECT partition, \"offset\", revid, target_kind, ns FROM view.activity a
-             LEFT JOIN view.page p ON p.tenant = a.tenant AND a.target_kind = 2
-                                  AND p.page_id::text = a.target_id
-             WHERE a.tenant = $1 AND ((target_kind = 2 AND target_id = ANY($2))
-                                   OR (target_kind = 1 AND target_id = $3)
-                                   OR (target_kind = 3 AND target_id = $4))
-             ORDER BY a.\"offset\"",
-            &[&TENANT, &ids, &entity, &hidden_key],
-        )
-        .await
-        .unwrap();
-    let mut sealed_revs = Vec::new();
-    let mut namespaces: BTreeSet<i64> = [2, 4, 5, 14, 120].into();
-    let mut records = Vec::new();
-    for r in &rows {
-        records.push((r.get::<_, i64>(0).cast_unsigned(), r.get::<_, i64>(1)));
-        if let Some(ns) = r.get::<_, Option<i32>>(4) {
-            namespaces.insert(i64::from(ns));
-        }
-    }
+    let file_page = find(&file)["pageid"].as_u64().unwrap();
     let revs = alice
         .api(&format!(
             "action=query&prop=revisions&rvprop=ids&rvlimit=10&titles={}",
             enc(&sealed)
         ))
         .await;
+    let mut sealed_revs = Vec::new();
     for r in revs["query"]["pages"][0]["revisions"].as_array().unwrap() {
         sealed_revs.push(r["revid"].as_u64().unwrap());
     }
     sealed_revs.sort_unstable();
     assert_eq!(sealed_revs.len(), 2, "{revs}");
-    assert!(!records.is_empty(), "the fixtures have no log positions");
-    // The records a load wrote for the source's confidential item, which the activity
-    // projection keeps no row for.
-    let loaded = db
-        .query(
-            "SELECT partition, \"offset\" FROM log.record WHERE key = $1 ORDER BY \"offset\"",
-            &[&LOADED],
-        )
-        .await
-        .unwrap();
-    assert!(
-        !loaded.is_empty(),
-        "the load wrote no record keyed {LOADED}"
-    );
-    for r in &loaded {
-        records.push((r.get::<_, i64>(0).cast_unsigned(), r.get::<_, i64>(1)));
-    }
     // The confidential targets' IDs that no open content names. Two are not among them:
     // the sealed item, which an open item's statement and an open page's link name, and
     // the page an open thread is listed on, which that thread's `attach` event and
@@ -2050,30 +2523,24 @@ pub(super) async fn fixtures(
         entity_page,
         main_id,
         unnamed_page,
+        file_page,
     ] {
         assert!(id > PAGE_FLOOR, "numbered from the floor: {id}");
         marked.push(kept(id.to_string()));
     }
-    // A set confidential to the group, which holds the sealed page.
-    let r = alice
-        .rest(
-            "POST",
-            "/acl/set",
-            Some(json!({
-                "name": SET_NAME,
-                "restrictions": {"read": {"group": "board"}},
-                "members": [{"kind": "page", "id": sealed_id},
-                    {"kind": "entity", "id": set_entity}],
-                "token": at,
-            })),
-        )
+    // The stored reports are built on their first read and kept from then on (21 §2), so
+    // the wanted pages and categories of the fixtures are rows of a table.
+    let wanted = alice
+        .api("action=query&list=querypage&qppage=Wantedpages&qplimit=max")
         .await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(wanted.get("error").is_none(), "{wanted}");
     let reports = alice.rest("GET", "/reports", None).await;
     let mut names = Vec::new();
     collect_names(&reports.body, &mut names);
     assert!(!names.is_empty(), "no report is listed: {}", reports.body);
-    Fixtures {
+    // The worker: every projection has folded what was planted.
+    app.work_until_idle(100_000).await.unwrap();
+    let mut f = Fixtures {
         sealed,
         sealed_id,
         sealed_revs,
@@ -2083,14 +2550,20 @@ pub(super) async fn fixtures(
         thread_id,
         post_rev,
         entity,
+        linked,
+        whole,
+        tokens: vec![kept(file_sha)],
+        file,
+        file_page,
+        listed,
         catalog,
         set_entity,
         entity_page,
         entity_revs,
         hidden_key,
         reserved,
-        namespaces,
-        records,
+        namespaces: BTreeSet::new(),
+        records: Vec::new(),
         reports: names,
         gone,
         jobs: Vec::new(),
@@ -2103,22 +2576,26 @@ pub(super) async fn fixtures(
         unnamed_rev,
         main_id,
         ids: marked,
-    }
+        late_pages: Vec::new(),
+    };
+    let (records, namespaces) = positions(db, &f).await;
+    f.records = records;
+    f.namespaces = namespaces;
+    f
 }
 
 /// Two threads on an open page, which every reader may read, and the page the first is
-/// also listed on (the audit's R16): that page and its talk page are confidential to the
-/// group, so the listing, which carries the talk page's title, is the group's; and the
-/// second is imported, its first post signed upstream by the account whose name is hidden,
-/// so the DiscussionTools name and ID made of that name are the suppression group's.
+/// also listed on, by its title and its ID (the audit's R16): once that page and its talk
+/// page are confidential to the group ([`restrict`]), the listing, which carries the talk
+/// page's title, is the group's; and the second is imported, its first post signed
+/// upstream by the account whose name is hidden, so the DiscussionTools name and ID made
+/// of that name are the suppression group's.
 async fn open_threads(
     alice: &mut Client,
     db: &tokio_postgres::Client,
     app: &App,
     hidden_key: &str,
-) -> (Vec<u64>, u64) {
-    use scatter_threads::{ImportedFrom, Limits, Target, ThreadOp, Writer};
-    use triplespace_api_ingest::threads::{ThreadWrite, write};
+) -> (Vec<u64>, String, u64) {
     let at = alice.csrf().await;
     let t = enc(&at);
     let listed = format!("Project:{LISTED_TITLE}");
@@ -2131,15 +2608,7 @@ async fn open_threads(
     let listed_id = r["edit"]["pageid"]
         .as_u64()
         .unwrap_or_else(|| panic!("{r}"));
-    let commons: i64 = db
-        .query_one(
-            "SELECT page_id FROM view.page WHERE tenant = $1 AND ns = 4 AND title = 'Commons'",
-            &[&TENANT],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    let commons = commons.cast_unsigned();
+    let commons = commons_id(db).await;
     let r = alice
         .rest(
             "POST",
@@ -2161,14 +2630,31 @@ async fn open_threads(
         )
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let r = alice
-        .api_post(&format!(
-            "action=protect&title={}&protections=read%3Dboard&tstalk=1&token={t}",
-            enc(&listed)
-        ))
-        .await;
-    assert!(r.get("error").is_none(), "{r}");
 
+    let imported = imported_thread(app, hidden_key, commons, "Old plans").await;
+    (vec![thread, imported], listed, listed_id)
+}
+
+/// The open page `Project:Commons`.
+async fn commons_id(db: &tokio_postgres::Client) -> u64 {
+    let commons: i64 = db
+        .query_one(
+            "SELECT page_id FROM view.page WHERE tenant = $1 AND ns = 4 AND title = 'Commons'",
+            &[&TENANT],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    commons.cast_unsigned()
+}
+
+/// Imports a thread named `name` on the open page `commons`, its first post signed
+/// upstream by the account whose name is hidden: the DiscussionTools name and ID made of
+/// that name are the suppression group's.
+async fn imported_thread(app: &App, hidden_key: &str, commons: u64, name: &str) -> u64 {
+    use scatter_threads::{ImportedFrom, Limits, Target, ThreadOp, Writer};
+    use triplespace_api_ingest::threads::{ThreadWrite, write};
+    let underscored = name.replace(' ', "_");
     let time = "2019-04-12T09:30:00.000Z";
     let store = app.store();
     let mut cx = scatter_projection::Backend::begin(store).await.unwrap();
@@ -2184,7 +2670,7 @@ async fn open_threads(
         ThreadWrite {
             thread: None,
             op: ThreadOp::Create {
-                name: "Old plans".into(),
+                name: name.into(),
                 target: Target::Page(commons),
                 also: Vec::new(),
                 status: None,
@@ -2192,8 +2678,8 @@ async fn open_threads(
                 media_type: Some(scatter_threads::WIKITEXT.to_string()),
                 imported_from: Some(ImportedFrom {
                     name: Some(format!("c-{HIDDEN_USER}-{time}")),
-                    id: Some(format!("c-{HIDDEN_USER}-{time}-Old_plans")),
-                    legacy_id: Some(format!("c-{HIDDEN_USER}_-{time}-Old_plans")),
+                    id: Some(format!("c-{HIDDEN_USER}-{time}-{underscored}")),
+                    legacy_id: Some(format!("c-{HIDDEN_USER}_-{time}-{underscored}")),
                     signed_as: Some(HIDDEN_USER.to_string()),
                     timestamp: Some(time.to_string()),
                     ..ImportedFrom::default()
@@ -2211,10 +2697,10 @@ async fn open_threads(
     scatter_projection::Backend::commit(store, cx)
         .await
         .unwrap();
-    (vec![thread, imported.thread], listed_id)
+    imported.thread
 }
 
-async fn set_setting(database: &str, key: &str, value: &str) {
+pub(super) async fn set_setting(database: &str, key: &str, value: &str) {
     settings::run(settings::Settings::Set(settings::Set {
         at: settings::Where {
             key_file: super::key_file(database),
@@ -2235,7 +2721,12 @@ async fn set_setting(database: &str, key: &str, value: &str) {
 
 /// Two exports of the sealed page, queued by the insider: one run to its end, whose file
 /// holds the page, and one left waiting. Their parameters name the page.
-async fn exports(alice: &mut Client, database: &str, app: &App, sealed: &str) -> Vec<u64> {
+pub(super) async fn exports(
+    alice: &mut Client,
+    database: &str,
+    app: &App,
+    sealed: &str,
+) -> Vec<u64> {
     use triplespace_api_ingest::jobs;
     // Over this many revisions an export is a job (21 §4.2).
     set_setting(database, "export.sync_revisions", "1").await;
@@ -2410,6 +2901,29 @@ async fn intact(alice: &mut Client, f: &Fixtures, when: &str) {
     for t in [THREAD_SUBJECT, THREAD_TEXT] {
         assert!(thread.contains(t), "{when}: {t} is not in {thread}");
     }
+    // What was written once the restrictions stood ([`fixtures`]) is there for the insider
+    // too: were it not, no reader being sent it would show nothing.
+    if let Some((late, _)) = f.late_pages.first() {
+        assert!(thread.contains(LATE_REPLY), "{when}: {thread}");
+        let page = alice
+            .api(&format!(
+                "action=query&prop=revisions&rvprop=content&rvslots=main&titles={}",
+                enc(late)
+            ))
+            .await
+            .to_string();
+        assert!(page.contains(LATE_SUB_BODY), "{when}: {page}");
+        let log = alice
+            .api("action=query&list=logevents&leprop=comment%7Ctitle&lelimit=500")
+            .await
+            .to_string();
+        assert!(log.contains(LATE_RIGHTS_REASON), "{when}: {log}");
+        assert_eq!(
+            f.open_threads.len(),
+            3,
+            "{when}: the second imported thread"
+        );
+    }
     let history = alice
         .api("action=query&prop=revisions&rvprop=user&rvlimit=10&titles=Project:Commons")
         .await
@@ -2439,24 +2953,10 @@ async fn no_operation_answers_with_a_marker_its_reader_may_not_read() {
     // A second server on the database with no rate limits, which are set before a
     // server's first request: a probe refused for being one of many proves nothing, and
     // the report counts any that is. Alice's session is the database's, and holds.
-    let app = App::new(
-        // Fewer connections than probes in flight ([`READS_AT_ONCE`]), so that a handler
-        // that takes a second connection from a pool while holding one, rather than its
-        // request's ([`triplespace_db::lease`]), deadlocks this test rather than a server.
-        triplespace_db::scratch::pools(&database, 4),
-        Secret::derive(&[7u8; 32]),
-        ServerConfig {
-            mode: Mode::Production,
-            trusted_proxies: vec![],
-            dev_tenant: None,
-            farm: triplespace_cli::common::farm_at(&database).await.unwrap(),
-            auth_base: None,
-            generator: "Triplespace test".into(),
-            version: None,
-        },
-    )
-    .unwrap();
-    assert!(app.set_rate_limits(scatter_actors::ratelimit::RateLimitPolicy::default()));
+    let app = super::unlimited(
+        &database,
+        triplespace_cli::common::farm_at(&database).await.unwrap(),
+    );
     alice.router = router_with(app.clone(), triplespace_api_rest::routes());
     let router = alice.router.clone();
     let db = direct(&database).await;
@@ -2484,7 +2984,7 @@ async fn no_operation_answers_with_a_marker_its_reader_may_not_read() {
         .unwrap()
         .expect("the update stream is on")
         .cursor;
-    let mut f = fixtures(&mut alice, &mut dana, &db, &app).await;
+    let mut f = fixtures(&database, &mut alice, &mut dana, &db, &app).await;
     f.jobs = exports(&mut alice, &database, &app, &f.sealed).await;
     // The worker: the stored reports, the update stream and every other queue.
     app.work_until_idle(100_000).await.unwrap();
@@ -2504,7 +3004,7 @@ async fn no_operation_answers_with_a_marker_its_reader_may_not_read() {
     // and then the writes.
     let mut report = Report::default();
     let sealed = Marks {
-        tokens: SEALED.to_vec(),
+        tokens: SEALED.iter().chain(&f.tokens).copied().collect(),
         ids: f.ids.clone(),
     };
     read_all(
@@ -2536,7 +3036,12 @@ async fn no_operation_answers_with_a_marker_its_reader_may_not_read() {
         who.ensure().await;
     }
     let every = Marks {
-        tokens: SEALED.iter().chain(OPEN).copied().collect(),
+        tokens: SEALED
+            .iter()
+            .chain(&f.tokens)
+            .chain(OPEN)
+            .copied()
+            .collect(),
         ids: f.ids.clone(),
     };
     let mut private = Report::default();

@@ -134,6 +134,11 @@ pub(crate) async fn feed_of(
     } else if let Some(t) = q.get("target") {
         feed.set = target_of(t).ok_or_else(|| bad("target", t))?;
         targeted = true;
+        // A target named in the query passed no gate of its own, as a page's or an
+        // entity's history route has: the change rows of a deleted page or entity are
+        // for those who may read deleted revisions, and for no one else (16 §4.1; 09
+        // §6.2; 0020 A26).
+        feed.filters.live_only = ctx.caller.require("deletedhistory").is_err();
     }
     if let Some(sources) = q.get("source") {
         feed.filters.sources = sources

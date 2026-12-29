@@ -592,15 +592,16 @@ async fn a_large_import_runs_through_the_queue() {
     assert_eq!(interrupted["status"], "interrupted");
     assert_eq!(interrupted["interrupted_by"], again.job_id);
 
-    // 0126 §1 (A38); 03 §9.9: an erasure takes the file of a job a runner holds, since
-    // the job run again would write from it what the erasure took; a job nobody has
-    // claimed keeps its file. The held job, its runner dead, is then failed and not run.
+    // 0126 §1 (A38, A48); 03 §9.9: an erasure takes the file of every job of its tenant,
+    // since a job run from it would write what the erasure took: the held job, its runner
+    // dead, and the one nobody has claimed are both failed and not run.
+    let importer = owner_key(&database).await;
     let import = |payload: &[u8]| jobs::Submission {
         tenant: TENANT.into(),
         kind: jobs::Kind::Import,
         params: serde_json::json!({"source": "upload", "prefix": "librarybase", "issuer": "librarybase"}),
         payload: Some(payload.to_vec()),
-        actor: "local:1".into(),
+        actor: importer.clone(),
     };
     let held = jobs::submit(store, &import(&xml)).await.expect("submit");
     let claimed = jobs::claim(
@@ -659,8 +660,8 @@ async fn a_large_import_runs_through_the_queue() {
     assert_eq!(erased.status, StatusCode::OK, "{}", erased.text());
     assert_eq!(
         files(database.clone()).await,
-        [(held_id, false), (unclaimed_id, true)],
-        "the erasure took the claimed job's file alone"
+        [(held_id, false), (unclaimed_id, false)],
+        "the erasure took both files"
     );
     stale(&database, held, 1).await;
     let step = jobs::claim(
@@ -670,27 +671,64 @@ async fn a_large_import_runs_through_the_queue() {
         triplespace_cli::common::now(),
     )
     .await
+    .expect("claim");
+    assert!(step.is_none(), "a job with no file is not run");
+    for id in [held, unclaimed] {
+        let failed = owner.rest(&format!("/jobs/{id}")).await.json();
+        assert_eq!(failed["status"], "failed", "{failed}");
+        assert!(
+            failed["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("erasure")),
+            "{failed}"
+        );
+    }
+    assert_eq!(files(database.clone()).await, []);
+    // The run under way keeps the copy of the file it claimed the row with, and writes
+    // nothing from it once the file is taken: it looks at its row in each unit of work.
+    let running = jobs::submit(store, &import(&xml)).await.expect("submit");
+    let runner = jobs::Runner::new("runner test");
+    let claimed = jobs::claim(
+        store,
+        app.pipeline(),
+        &runner,
+        triplespace_cli::common::now(),
+    )
+    .await
     .expect("claim")
-    .expect("the unclaimed job waited");
-    assert_eq!(
-        (step.job_id, step.resumes, step.payload.is_some()),
-        (unclaimed, None, true),
-        "a job with no file is not run, and the next is claimed with its file"
-    );
-    let failed = owner.rest(&format!("/jobs/{held}")).await.json();
-    assert_eq!(failed["status"], "failed", "{failed}");
-    assert!(
-        failed["error"]
-            .as_str()
-            .is_some_and(|e| e.contains("erasure")),
-        "{failed}"
-    );
-    assert_eq!(files(database.clone()).await, [(unclaimed_id, true)]);
+    .expect("the running job waited");
+    assert!(claimed.payload.is_some());
     query(
         &database,
-        &format!("DELETE FROM ops.job_queue WHERE job_id = {unclaimed}"),
+        &format!("UPDATE ops.job_queue SET payload = NULL WHERE job_id = {running}"),
     )
     .await;
+    let revisions = "SELECT count(*) FROM view.entity_revision WHERE tenant = 'wiki'";
+    let before = query(&database, revisions).await[0].get::<_, i64>(0);
+    let ran = jobs::run_claimed(
+        store,
+        app.pipeline(),
+        &runner,
+        claimed,
+        triplespace_cli::common::now,
+    )
+    .await
+    .expect("the run");
+    assert!(
+        ran.error.as_deref().is_some_and(|e| e.contains("erasure")),
+        "{:?}",
+        ran.error
+    );
+    assert_eq!(
+        query(&database, revisions).await[0].get::<_, i64>(0),
+        before,
+        "nothing written from the copy"
+    );
+    assert_eq!(
+        owner.rest(&format!("/jobs/{running}")).await.json()["status"],
+        "failed"
+    );
+    assert_eq!(files(database.clone()).await, []);
 
     // Cancelling: a queued job is removed; a finished one is not in the queue.
     let waiting = jobs::submit(
