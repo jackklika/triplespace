@@ -683,6 +683,13 @@ pub async fn convert_all(
                 page.header.id, page.header.title
             );
         } else {
+            // A job whose file an erasure took writes no more from it (0126 A48).
+            if let Some(job) = ctx.job
+                && let Err(e) = crate::jobs::file_stands(cx.conn(), ctx.tenant, job).await
+            {
+                let _ = Backend::rollback(store, cx).await;
+                return Err(e.into());
+            }
             Backend::commit(store, cx).await?;
         }
         counts.add(&outcome);

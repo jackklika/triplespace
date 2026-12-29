@@ -543,8 +543,16 @@ pub async fn census_for<C: Partitions>(
 
 /// The tenant's title index, for the job: the page a title names and the timestamps and
 /// text hashes of its revisions, read from its records.
+///
+/// For a job of the queue it also refuses once an erasure has taken the job's file
+/// (0126 A48): it is asked in the unit of work that writes the page, and looks at the
+/// job's row after it has read the page, so a run that no longer finds an erased
+/// revision present does not write it back from the copy of the file it keeps.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct PgImportHost;
+pub struct PgImportHost {
+    /// The job of the queue this import runs as, if it is one.
+    pub job: Option<u64>,
+}
 
 impl ImportHost<PgIngest> for PgImportHost {
     async fn existing(
@@ -555,46 +563,61 @@ impl ImportHost<PgIngest> for PgImportHost {
         ns: i32,
         title: &str,
     ) -> Result<Option<HeldPage>, IngestError> {
-        let db = |e: tokio_postgres::Error| IngestError::Store(e.to_string());
-        let Some((page_id, model)) =
-            triplespace_projections::queries::pages::live_with_model(cx, tenant, ns, title)
-                .await
-                .map_err(db)?
-        else {
-            return Ok(None);
-        };
-        let page_id = u64::try_from(page_id).unwrap_or_default();
-        let mut model: String = model.unwrap_or_default();
-        let Some(partition) = store.partition(cx, tenant, "pages").await? else {
-            return Ok(None);
-        };
-        let records =
-            scatter_log_postgres::log::read_by_key(cx, partition, &page_id.to_string()).await?;
-        let mut revisions = Vec::new();
-        let mut current_text = None;
-        for (_, record) in &records {
-            let page = PageRecord::read(record).map_err(IngestError::Store)?;
-            let Some(op) = page.op else { continue };
-            match &op {
-                PageOp::Create { model: m, .. } | PageOp::Edit { model: Some(m), .. } => {
-                    model.clone_from(m);
-                }
-                PageOp::Edit { model: None, .. } => {}
-                PageOp::Move { .. } => continue,
-            }
-            revisions.push(HeldRevision {
-                time: shown_time(record.header(), &op),
-                sha1: page.text.as_deref().map(sha1_base36).unwrap_or_default(),
-            });
-            current_text = page.text;
+        let held = held(store, cx, tenant, ns, title).await?;
+        if let Some(job) = self.job {
+            crate::jobs::file_stands(cx.conn(), tenant, job).await?;
         }
-        Ok(Some(HeldPage {
-            page_id,
-            model,
-            revisions,
-            current_text,
-        }))
+        Ok(held)
     }
+}
+
+/// The page `title` names, with its revisions.
+async fn held(
+    store: &PgIngest,
+    cx: &mut PgCx,
+    tenant: &str,
+    ns: i32,
+    title: &str,
+) -> Result<Option<HeldPage>, IngestError> {
+    let db = |e: tokio_postgres::Error| IngestError::Store(e.to_string());
+    let Some((page_id, model)) =
+        triplespace_projections::queries::pages::live_with_model(cx, tenant, ns, title)
+            .await
+            .map_err(db)?
+    else {
+        return Ok(None);
+    };
+    let page_id = u64::try_from(page_id).unwrap_or_default();
+    let mut model: String = model.unwrap_or_default();
+    let Some(partition) = store.partition(cx, tenant, "pages").await? else {
+        return Ok(None);
+    };
+    let records =
+        scatter_log_postgres::log::read_by_key(cx, partition, &page_id.to_string()).await?;
+    let mut revisions = Vec::new();
+    let mut current_text = None;
+    for (_, record) in &records {
+        let page = PageRecord::read(record).map_err(IngestError::Store)?;
+        let Some(op) = page.op else { continue };
+        match &op {
+            PageOp::Create { model: m, .. } | PageOp::Edit { model: Some(m), .. } => {
+                model.clone_from(m);
+            }
+            PageOp::Edit { model: None, .. } => {}
+            PageOp::Move { .. } => continue,
+        }
+        revisions.push(HeldRevision {
+            time: shown_time(record.header(), &op),
+            sha1: page.text.as_deref().map(sha1_base36).unwrap_or_default(),
+        });
+        current_text = page.text;
+    }
+    Ok(Some(HeldPage {
+        page_id,
+        model,
+        revisions,
+        current_text,
+    }))
 }
 
 /// What a run of the job over a file came to, beside the job's own outcome.
@@ -696,7 +719,7 @@ pub async fn import_pages_then(
     let outcome = run_import_then(
         store,
         pipeline,
-        &PgImportHost,
+        &PgImportHost { job: import.job_id },
         tenant,
         attestation,
         import,

@@ -27,7 +27,8 @@ protection, blocks, the logs, and deleted pages. Authors stay on their edits by 
     MediaWiki has no way to keep a page from being read. A page that only some may read here
     becomes readable by everyone who can read the new wiki. The dump therefore puts such pages in a
     file of their own, `restricted.xml`, and only when you ask. Import it only into a wiki that is
-    itself private.
+    itself private. The file also holds single revisions of public pages where the account you
+    named may read more of them than the public, such as the name of a hidden account.
 
 ## 1. Write the dump
 

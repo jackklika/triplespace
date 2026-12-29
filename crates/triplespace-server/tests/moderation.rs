@@ -3817,7 +3817,7 @@ async fn moderation_completeness() {
         eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
         return;
     }
-    let (_database, app, mut alice) = instance("completeness").await;
+    let (database, app, mut alice) = instance("completeness").await;
     let mut bob = account(&alice.router, "Bob", "bob-secret-1234").await;
     let mut mallory = account(&alice.router, "Mallory", "mallory-secret-1234").await;
     let mut anon = Client {
@@ -3845,6 +3845,18 @@ async fn moderation_completeness() {
             "action=edit&title=User:Mallory/Notes&text=Notes.&token={mt}"
         ))
         .await;
+    alice
+        .api_post(&format!(
+            "action=edit&title=Project:Plain&text=Plain.&token={t}"
+        ))
+        .await;
+    let hers = mallory
+        .api_post(&format!(
+            "action=edit&title=Project:Plain&appendtext=%20Hers.&token={mt}"
+        ))
+        .await["edit"]["newrevid"]
+        .as_u64()
+        .expect("her edit to a page anyone reads");
 
     // inprop=protection: the page's own, and an enclosing namespace's with its source.
     alice
@@ -4024,6 +4036,54 @@ async fn moderation_completeness() {
     }
     let a = anon.api("action=query&list=allpages&apnamespace=2").await;
     assert!(!a.to_string().contains("Mallory"), "{a}");
+
+    // 0130 §1 (A1); 08 §6.9: the MediaWiki export writes her revision of a page anyone reads with its
+    // user hidden in the public's file, and in the file of a reader who may see the name
+    // it writes that revision, alone of its page: that file holds what the account may
+    // read and the public may not, of a page the public's file has too, and the manifest
+    // counts it.
+    let out = std::env::temp_dir().join(format!("tsmod-mwdump-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out);
+    triplespace_cli::mediawiki_dump::run(triplespace_cli::mediawiki_dump::MediawikiDump {
+        database: database.clone(),
+        tenant: TENANT.into(),
+        out: out.clone(),
+        reader: Some("Alice".into()),
+    })
+    .await
+    .expect("the dump");
+    let public = std::fs::read_to_string(out.join("pages.xml")).unwrap();
+    let restricted = std::fs::read_to_string(out.join("restricted.xml")).unwrap();
+    let page_of = |file: &str| {
+        file.split("<page>")
+            .find(|p| p.contains("<title>Library Base:Plain</title>"))
+            .map(str::to_owned)
+    };
+    let theirs = page_of(&public).expect("the page is in the public's file");
+    assert!(theirs.contains(&format!("<id>{hers}</id>")), "{theirs}");
+    assert!(!public.contains("Mallory"), "{public}");
+    let ours = page_of(&restricted).expect("the page is in the reader's file too");
+    assert_eq!(
+        ours.matches("<revision>").count(),
+        1,
+        "only the revision the public's file wrote with a part hidden: {ours}"
+    );
+    assert!(ours.contains(&format!("<id>{hers}</id>")), "{ours}");
+    assert!(ours.contains("<username>Mallory</username>"), "{ours}");
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(out.join("manifest.json")).unwrap()).unwrap();
+    let counted = manifest["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["file"] == "restricted.xml")
+        .expect("the file is in the manifest");
+    assert_eq!(
+        counted["revisions"].as_u64(),
+        u64::try_from(restricted.matches("<revision>").count()).ok(),
+        "{manifest}"
+    );
+    let _ = std::fs::remove_dir_all(&out);
 }
 
 /// A thread is listed on a talk page only by those who may edit that page (0019 §12, A32; 09 §4.4):

@@ -379,14 +379,14 @@ B's instance attestation signs it ([0040](../decisions/0040-instance-prerogative
 
 ### 6.9 Leaving for MediaWiki
 
-*Sources: [0130](../decisions/0130-leaving-for-mediawiki.md) §1, §5.*
+*Sources: [0130](../decisions/0130-leaving-for-mediawiki.md) §1, §5, A1.*
 
 **A tenant can be written whole as a MediaWiki dump that a stock MediaWiki with Wikibase imports**, so that a wiki is not lost if Triplespace is. `triplespace mediawiki-dump --tenant {slug} --out {directory}` reads the database, or a replica of it, in one snapshot, and needs no server. It writes every document page, talk page and local entity with full history, as `Special:Export` writes a revision ([21](21-special-pages.md) §4.2) but with no limit on pages or revisions, and with what only Triplespace has written as something MediaWiki or Wikibase has (§6.10). The new wiki is taken to have the MediaWiki extensions whose content the tenant uses; the dump names them. It is not a transfer (§6.2) or a backup (§6.7): what it changes cannot be changed back, and it proves nothing about the log.
 
 The directory holds:
 
 - **`pages.xml`**: what anyone may read. Parts hidden from the public are written as MediaWiki writes revision-deleted content.
-- **`restricted.xml`**, only where `--reader` names an account: what that account may read and the public may not. It is a file of its own because MediaWiki has no restriction on reading a page: once imported, it is as public as the wiki. A tenant the public may not read ([0018](../decisions/0018-tenants.md); §4.3) is refused without `--reader`, and is written wholly here with it.
+- **`restricted.xml`**, only where `--reader` names an account: what that account may read and the public may not. Of a page or an entity that `pages.xml` holds, it has the revisions that file left out or wrote with a part hidden that the account may read, such as the name of a hidden account, and no other: imported after `pages.xml`, they join the page's history beside the revision-deleted ones (0130 A1). A part hidden by `action=revisiondelete` is written hidden in both files, since no read gives one of a live revision to anyone ([0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) Q16). A talk page is written whole in one file or the other. It is a file of its own because MediaWiki has no restriction on reading a page: once imported, it is as public as the wiki. A tenant the public may not read ([0018](../decisions/0018-tenants.md); §4.3) is refused without `--reader`, and is written wholly here with it.
 - **`LocalSettings.triplespace.php`**: the site's Project namespace, and each namespace that holds pages and that neither MediaWiki nor an extension defines, with its number, name and case, those of other wikis' entities (§6.10) included. Without them the importer puts `Table:Journals` in the main namespace.
 - **`after-import.sql`**: Wikibase's ID counters, set to the last item and property ID the tenant has given out. An import leaves them at 1, and the first item made afterwards would be refused as `Q1`.
 - **`stand-ins.tsv`**: the local ID each other wiki's entity was given (§6.10).

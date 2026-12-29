@@ -283,6 +283,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0129 A1](0129-one-owner-per-table-and-one-type-per-normal-form.md#a1-emailkey-is-built) | 2026-12-22 | `EmailKey` is built |
 | [0129 A2](0129-one-owner-per-table-and-one-type-per-normal-form.md#a2-username-is-built-and-the-talk-parsers-normalizer-is-left) | 2026-12-22 | `UserName` is built, and the talk parser's normalizer is left |
 | [0129 A4](0129-one-owner-per-table-and-one-type-per-normal-form.md#a4-the-owners-are-named-and-checked-and-the-talk-parsers-normalizer-agrees-with-username) | 2026-12-26 | The owners are named and checked, and the talk parser's normalizer agrees with `UserName` |
+| [0130 A1](0130-leaving-for-mediawiki.md#a1-the-readers-file-has-the-revisions-the-publics-file-lacks-of-a-page-both-hold) | 2026-12-29 | The reader's file has the revisions the public's file lacks of a page both hold |
 
 ## Open questions
 

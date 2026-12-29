@@ -19,7 +19,7 @@
 //! The handlers the entries name are held against the handlers that exist by
 //! `triplespace_projections::erasure::check_handlers`, which is above this crate (0126 A28).
 //!
-//! implements 0126 §1 (A43)
+//! implements 0126 §1 (A48)
 
 use serde::Deserialize;
 use tokio_postgres::GenericClient;

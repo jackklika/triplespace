@@ -61,6 +61,11 @@ pub struct Selection {
     /// `templates`: accepted, and answered with a notice until `view.transclusion`
     /// exists (0047 A33).
     pub templates: bool,
+    /// What another document already holds ([`Plan::written`]): a revision of a page or
+    /// an entity that it wrote as this reader would have it is not written again, and a
+    /// page left with none is not written, nor counted as missing. A revision it left out,
+    /// or wrote with less than this reader may read, is written (08 §6.9).
+    pub beside: BTreeMap<(u64, u64), Option<Withhold>>,
 }
 
 /// The `<siteinfo>` of a tenant's export: its names for the namespaces, and what the
@@ -171,6 +176,9 @@ pub(crate) struct PagePlan {
     pub(crate) kind: Kind,
     pub(crate) model: String,
     pub(crate) revisions: Vec<RevisionPlan>,
+    /// Another document holds the page ([`Selection::beside`]): these are the revisions
+    /// it lacks, and what an export adds to a page it writes whole is not added again.
+    pub(crate) partial: bool,
 }
 
 /// An export planned: what [`crate::portable::write_chunks`] writes.
@@ -186,6 +194,17 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// The records the export writes, each with what it withholds of it: what a second
+    /// document for a reader who may read more takes as [`Selection::beside`].
+    #[must_use]
+    pub fn written(&self) -> BTreeMap<(u64, u64), Option<Withhold>> {
+        self.pages
+            .iter()
+            .flat_map(|p| &p.revisions)
+            .map(|r| ((r.partition, r.offset), r.withhold.clone()))
+            .collect()
+    }
+
     /// The revisions the export holds.
     #[must_use]
     pub fn revisions(&self) -> usize {
@@ -514,6 +533,28 @@ pub async fn plan<C: Partitions + GenericClient>(
         revisions.retain(|r| !matches!(r.withhold, Some(Withhold::Record)));
     }
     by_target.retain(|_, revisions| !revisions.is_empty());
+    // What another document holds as this reader would have it is not written again
+    // (08 §6.9). A talk page's threads are left whole: its text is made of them all.
+    let mut partial = BTreeSet::new();
+    if !selection.beside.is_empty() {
+        let threads: BTreeSet<String> = selection
+            .talk
+            .iter()
+            .flat_map(|(_, _, t)| t.iter().map(ToString::to_string))
+            .collect();
+        for (key, revisions) in &mut by_target {
+            if key.0 == target_kind::PAGE && threads.contains(&key.1) {
+                continue;
+            }
+            let all = revisions.len();
+            revisions
+                .retain(|r| selection.beside.get(&(r.partition, r.offset)) != Some(&r.withhold));
+            if revisions.len() < all {
+                partial.insert(key.clone());
+            }
+        }
+        by_target.retain(|_, revisions| !revisions.is_empty());
+    }
     gather_talk(&mut by_target, selection);
 
     // The pages' rows: title, namespace, model, redirect.
@@ -558,6 +599,7 @@ pub async fn plan<C: Partitions + GenericClient>(
                 },
                 model,
                 revisions: Vec::new(),
+                partial: false,
             },
         );
     }
@@ -591,6 +633,7 @@ pub async fn plan<C: Partitions + GenericClient>(
                 kind: Kind::Entity(id),
                 model: model.to_string(),
                 revisions: Vec::new(),
+                partial: false,
             },
         );
     }
@@ -621,8 +664,11 @@ pub async fn plan<C: Partitions + GenericClient>(
         match (heads.remove(&key), by_target.remove(&key)) {
             (Some(mut page), Some(revisions)) => {
                 page.revisions = revisions;
+                page.partial = partial.contains(&key);
                 pages.push(page);
             }
+            // The other document holds all of it that this reader may read.
+            _ if partial.contains(&key) => {}
             _ => missing.push(title),
         }
     }

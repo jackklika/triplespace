@@ -106,8 +106,11 @@ pub type Left = BTreeMap<&'static str, u64>;
 
 /// Everything of `tenant` that has a page or an entity: what the export asks for, and what
 /// it leaves out, which is what is deleted and what has no form in the document. `hidden` is
-/// what the export's reader may not read. With `beyond`, only what that other reader may not
-/// read is asked for, the entities apart, which the caller knows from the other's plan.
+/// what the export's reader may not read. With `beyond`, the reader of a document already
+/// written, a talk page or a thread that reader may read is not asked for again. A page or
+/// an entity is, since a revision of it may be hidden from that reader and not from this
+/// one: the caller gives the plan what the other document wrote ([`Selection::beside`]),
+/// and only what it lacks is written (08 §6.9).
 ///
 /// # Errors
 ///
@@ -176,7 +179,7 @@ pub async fn whole_tenant<C: GenericClient>(
                     selection.talk.push((id, title, of));
                 }
             }
-            _ if written => {}
+            "triplespace-thread" if written => {}
             "triplespace-thread" => threads.push((id, title)),
             _ => selection.pages.push((id, title)),
         }
@@ -1122,7 +1125,8 @@ where
                 datatypes.extend(e.datatype.as_ref().and_then(extension_of));
             }
         }
-        if let Some((id, s)) = stand_in {
+        // The document that holds the page whole has the stand-in's own revision.
+        if let Some((id, s)) = stand_in.filter(|_| !page.partial) {
             let (_, rev) = added(Some(head.id));
             let comment = format!("Stand-in for {id} ({})", s.iri);
             let text = stand_ins.last(id, s, last.as_ref());

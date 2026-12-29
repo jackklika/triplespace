@@ -150,7 +150,7 @@ pub async fn run(args: MediawikiDump) -> Result<()> {
     let mut documents: Vec<Document> = Vec::new();
     let mut left = Left::new();
     let mut before: Option<Hidden> = None;
-    let mut unread: Option<Vec<String>> = None;
+    let mut beside = std::collections::BTreeMap::new();
     for (file, effective) in readers {
         let who = effective.clone();
         let reader = match Reader::new(&client, tenant, effective).await {
@@ -163,9 +163,9 @@ pub async fn run(args: MediawikiDump) -> Result<()> {
             portable::whole_tenant(&client, tenant, hidden, before.as_ref(), &info)
                 .await
                 .map_err(anyhow::Error::msg)?;
-        if let Some(unread) = &unread {
-            selection.entities.retain(|(id, _)| unread.contains(id));
-        }
+        // What the document before wrote is not written again: of a page or an entity it
+        // holds, only the revisions it left out or wrote with a part hidden (08 §6.9).
+        selection.beside = std::mem::take(&mut beside);
         left = out_of_it;
         let plan = xml::plan(
             &client,
@@ -213,7 +213,7 @@ pub async fn run(args: MediawikiDump) -> Result<()> {
             written,
             missing: plan.missing.clone(),
         });
-        unread = Some(plan.missing);
+        beside = plan.written();
         before = Some(reader.viewer.hidden);
     }
     client.batch_execute("COMMIT").await?;
