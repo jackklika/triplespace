@@ -436,7 +436,7 @@ class Cast:
         a.edit("Project:Secret", "Hush. The password is swordfish. [[Category:Vault]]")
         a.edit("Project:Secret/Sub", "Subpage hush.")
         a.edit("Project:Open", "Public text linking [[Project:Secret]] and {{Project:Secret}}.")
-        self.secret = a.page_id("Project:Secret")
+        self.locked_page = a.page_id("Project:Secret")
         self.gem = a.new_item("Hidden Gem", "secretdesc")
         self.plain = a.new_item("Plain Item")
         self.plain_page = a.page_id(f"Item:{self.plain}")
@@ -470,7 +470,7 @@ LISTING = CONTENT + [":Secret"]
 
 def leaks(x):
     """Every route that could carry the confidential page's or entity's content or name."""
-    gem, pid = x.gem, x.secret
+    gem, pid = x.gem, x.locked_page
     # The page's own revisions, newest first: a probe by revision ID has to name real ones.
     revs = [r["revid"] for r in x.alice.api(action="query", prop="revisions", rvprop="ids", rvlimit=50,
                                             titles="Project:Secret")["query"]["pages"][0]["revisions"]]
@@ -569,7 +569,7 @@ def oracles(x):
     # editor to roll back.
     rt = b.token("rollback")
     for key, hidden, missing in (("title", "Project:Secret", "Project:Nonexistent123"),
-                                 ("pageid", x.secret, 99999999)):
+                                 ("pageid", x.locked_page, 99999999)):
         for user in ("Alice", "Mallory"):
             r = b.post(action="rollback", user=user, token=rt, **{key: hidden}).get("error", {})
             r2 = b.post(action="rollback", user=user, token=rt, **{key: missing}).get("error", {})
@@ -600,19 +600,19 @@ def escalation(x):
     deny("user defines a group", m.rest("PUT", "/group/evil", {"permissions": ["*"], "token": mt}))
     for path, body in [("/acl/tenant/librarybase", {"restrictions": {"read": {"group": "user"}}}),
                        ("/acl/namespace/4", {"restrictions": {"edit": {"group": "user"}}}),
-                       (f"/acl/page/{x.secret}", {"restrictions": {"edit": {"group": "user"}}})]:
+                       (f"/acl/page/{x.locked_page}", {"restrictions": {"edit": {"group": "user"}}})]:
         deny(f"user writes {path}", m.rest("PUT", path, dict(body, token=mt)))
     deny("user lists empty groups", m.rest("GET", "/acl/empty-groups"))
     deny("user blocks the owner", m.post(action="block", user="Alice", token=mt))
     deny("bureaucrat appoints an owner", c.userrights(user="Mallory", add="owner"))
     bt = b.token()
-    deny("sysop outside the group lifts the ACL", b.rest("DELETE", f"/acl/page/{x.secret}", {"token": bt}))
+    deny("sysop outside the group lifts the ACL", b.rest("DELETE", f"/acl/page/{x.locked_page}", {"token": bt}))
     deny("sysop outside the group re-points the ACL",
-         b.rest("PUT", f"/acl/page/{x.secret}", {"restrictions": {"read": {"group": "sysop"}}, "token": bt}))
+         b.rest("PUT", f"/acl/page/{x.locked_page}", {"restrictions": {"read": {"group": "sysop"}}, "token": bt}))
     deny("sysop outside the group unprotects", b.protect("Project:Secret", "read=all"))
     deny("sysop puts the hidden page in a set",
          b.rest("POST", "/acl/set", {"name": "s", "restrictions": {"edit": {"group": "sysop"}},
-                                     "members": [{"kind": "page", "id": x.secret}], "token": bt}))
+                                     "members": [{"kind": "page", "id": x.locked_page}], "token": bt}))
     deny("sysop defines a delegating group",
          b.rest("PUT", "/group/helpers", {"permissions": [], "adds": ["sysop"], "token": bt}))
     # Scoped group: delete within namespace 4 only.
@@ -674,7 +674,7 @@ def includes(x):
 def threads(x):
     """A thread on the confidential page's talk page: `tstalk=1` took the talk page along."""
     a, at = x.alice, x.alice.token()
-    st, r = a.rest("POST", "/thread", {"target": {"kind": "page", "id": x.secret},
+    st, r = a.rest("POST", "/thread", {"target": {"kind": "page", "id": x.locked_page},
                                        "subject": "Secret talk", "text": "The code is zq4711.", "token": at})
     must("board member opens a thread on the talk page", (st, r))
     thread, thread_title = r.get("thread"), r.get("title")
@@ -736,7 +736,7 @@ def discussions(x):
     open_talk = a.rest("GET", f"/thread/{pub}")[1]["home"]["talk_page_id"]
     # A confidential thread: homed on the confidential page's talk page, listed on the public one.
     c = x.carol
-    st, r = c.rest("POST", "/thread", {"target": {"kind": "page", "id": x.secret}, "subject": "Board only",
+    st, r = c.rest("POST", "/thread", {"target": {"kind": "page", "id": x.locked_page}, "subject": "Board only",
                                        "text": "Ballot zq9931.", "also": [{"kind": "page", "id": open_id}],
                                        "token": c.token()})
     must("board member lists a confidential thread on the public talk page", (st, r))
@@ -842,7 +842,7 @@ def discussions(x):
     mover = r.get("thread")
     b = a.rest("GET", f"/thread/{mover}")[1]["base"]
     must("board member moves a public thread into the confidential talk page",
-         c.rest("POST", f"/thread/{mover}/move", {"target": {"kind": "page", "id": x.secret}, "base": b,
+         c.rest("POST", f"/thread/{mover}/move", {"target": {"kind": "page", "id": x.locked_page}, "base": b,
                                                  "token": c.token()}))
     b = c.rest("GET", f"/thread/{mover}")[1]["base"]
     must("and renames it there",
@@ -900,7 +900,7 @@ def watching(x):
     else:
         finding("ORACLE: the raw list tells a confidential page from a missing one", json.dumps(raw)[:300])
     gone = m.rest("PUT", "/watchlist/page/999999999", {"token": m.token()})
-    hid = m.rest("PUT", f"/watchlist/page/{x.secret}", {"token": m.token()})
+    hid = m.rest("PUT", f"/watchlist/page/{x.locked_page}", {"token": m.token()})
     if (gone[0], gone[1].get("code")) == (hid[0], hid[1].get("code")):
         ok("watching a hidden page ID answers as a missing one")
     else:
@@ -908,7 +908,7 @@ def watching(x):
     must("the owner, in board, watches it with notifications",
          a.post(action="watch", titles="Project:Secret", tsnotify="1", token=a.token("watch")))
     must("a board member who is a sysop changes it", c.edit("Project:Secret", "Hush. Watched 4242."))
-    st, r = c.rest("POST", "/thread", {"target": {"kind": "page", "id": x.secret}, "subject": "Watched 4242",
+    st, r = c.rest("POST", "/thread", {"target": {"kind": "page", "id": x.locked_page}, "subject": "Watched 4242",
                                        "text": "Watched 4242 in the talk.", "token": c.token()})
     must("and starts a thread on its talk page", (st, r))
     for who in x.outsiders:
@@ -1835,10 +1835,10 @@ def account(x):
             return r.status_code, r.text
 
     # Preferences. Bob's time zone is a word nothing else on the wiki says.
-    secret = "Pacific/Kiritimati"
+    bobs_zone = "Pacific/Kiritimati"
     must("Bob sets a preference",
-         b.rest("PATCH", prefs, {"set": {"timezone": secret}, "token": b.token()}), secret)
-    same("and reads it back", zone(b), secret)
+         b.rest("PATCH", prefs, {"set": {"timezone": bobs_zone}, "token": b.token()}), bobs_zone)
+    same("and reads it back", zone(b), bobs_zone)
     actor = b.rest("GET", "/account")[1]["actor"]["key"]
     for who in (m, c, anon):
         probes = [
@@ -1875,7 +1875,7 @@ def account(x):
                                                                token=m.token()))
     deny("action=options without its token", b.post(action="options", optionname="timezone",
                                                     optionvalue="UTC"))
-    same("after all that Bob's preference stands", zone(b), secret)
+    same("after all that Bob's preference stands", zone(b), bobs_zone)
     # A key is its bot: its preferences are the bot's, not its operator's.
     bot = f"BobPrefBot{stamp}"
     must("Bob creates a subsidiary", b.rest("POST", "/account/subsidiaries", {"name": bot, "token": b.token()}))
@@ -1889,7 +1889,7 @@ def account(x):
            k.api(action="query", meta="userinfo", uiprop="options"), ["Kiritimati"])
     k.rest("PATCH", prefs, {"set": {"timezone": "UTC"}, "reset_all": True, "token": k.token()})
     k.post(action="options", reset=1, token=k.token())
-    same("whatever the key did to preferences, Bob's stands", zone(b), secret)
+    same("whatever the key did to preferences, Bob's stands", zone(b), bobs_zone)
     must("Bob resets his own", delete(b, "timezone"))
     same("the key still acts as the bot",
          k.api(action="query", meta="userinfo")["query"]["userinfo"].get("name"), bot)
@@ -2916,7 +2916,7 @@ def bearer(x):
            bot.api(action="query", prop="revisions", rvprop="content", titles="Project:Secret"), ["Hush"])
     deny("bot grants itself a group", bot.post(action="userrights", user="AliceBot", add="board",
                                              token=bot.token("userrights")))
-    deny("bot writes an ACL", bot.rest("PUT", f"/acl/page/{x.secret}",
+    deny("bot writes an ACL", bot.rest("PUT", f"/acl/page/{x.locked_page}",
                                        {"restrictions": {"edit": {"group": "bot"}}, "token": bot.token()}))
     deny("bot edits a page without the grant",
          bot.post(action="edit", title="Project:BotScratch", text="x", token=bot.token()))
