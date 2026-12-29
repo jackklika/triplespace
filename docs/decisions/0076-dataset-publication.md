@@ -107,13 +107,13 @@ Replaced text: §4 of this ADR; §6 of this ADR; §7 of this ADR.
 - **Date:** 2026-12-29
 - **Source:** Direct: James, design discussion of 2026-12-29
 - **Change:** extends §1
-- **Summary:** On a tenant that restricts reading, a scope's dump is made per group and never per person: few files to make, keep and erase from, with access checked again at download. Incremental dumps are wanted, for consumers that keep a copy without downloading the whole scope: the changes between two dumps, made from `view.rdf_delta`, with the removals of members that left the scope or were erased. Settles Q1 and Q3; Q2 stays open on purpose, until a destination wants to embed the data (SCA-573). Chapter text: 17 §5.1.
+- **Summary:** On a tenant that restricts reading, a scope's dump is made per group and never per person: few files to make, keep and erase from, with access checked again at download. Incremental dumps are wanted, for consumers that keep a copy without downloading the whole scope: the changes between two dumps, with the removals of members that left the scope. Settles Q1 and Q3; Q2 stays open on purpose, until a destination wants to embed the data (SCA-573). Chapter text: 17 §5.1.
 
 Replaced text: 17 §5.1.
 
-### A5. What a changes file holds
+### A5. A changes file is the difference between two dumps
 
 - **Date:** 2026-12-29
-- **Source:** Direct: Claude, while specifying the incremental dumps James asked for (A4), 2026-12-29; unconfirmed
+- **Source:** Direct: James, design discussion of 2026-12-29
 - **Change:** extends §1
-- **Summary:** A changes file goes with each public dump and applies to the one before it, which its manifest names. The JSON formats carry whole lines for members that changed or joined, N-Triples carries SPARQL Update requests as the update stream does, and removals are a list of IDs with no reason, so that an erasure is not announced as one. There is none where the deltas do not reach back to the earlier dump, or for a group's dump, since `view.rdf_delta` holds the public form only and is kept only while `updates.enabled` is on. Chapter text: 17 §5.1.
+- **Summary:** The changes that go with a dump are found by comparing its file with the previous dump's, and not from `view.rdf_delta` as Q3 supposed: the deltas exist only while `updates.enabled` is on, hold the public form only and are cleared by a rebuild, while both files are at hand, for a group's dumps as for the public ones. The JSON formats carry whole lines for members that changed or joined, with a list of the IDs to drop and no reason; N-Triples carries SPARQL Update requests, so that a consumer of the update stream can apply them. Each file follows one dump, and a consumer that is behind applies them in order, as far as `dumps.keep` reaches. A changes file is withdrawn with a dump it leads to or from, and the dump after a withdrawal has none, so that no changes file repeats what was erased and consumers reload. Chapter text: 17 §5.1.

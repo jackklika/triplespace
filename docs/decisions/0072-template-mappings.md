@@ -113,7 +113,7 @@ James's direction, from the design discussion of 2026-10-07:
 ### A3. Mappings are recursive, and unmapped strings get suggestions
 
 - **Date:** 2026-12-29
-- **Source:** Direct: James, design discussion of 2026-12-29
+- **Source:** Direct: James, design discussion of 2026-12-29; the form of `max_call_depth` and of `subject = none`, Claude, while recording it, 2026-12-29; confirmed by James, 2026-12-29
 - **Change:** amends §1; extends §2, §3, §4, §6
 - **Summary:** A parser that meets a template call in a value reads it through that template's own mapping, to a configured limit of calls, 6 by default; James asked whether mappings could be recursive and set the limit. A call mapped as a subject gives its item, and a new `subject = none` with a `value` gives a plain value, such as a date. Reading stays on the parse tree and expands nothing, so what a template computes is out of reach, and a call no mapping reads is reported. The limit is the source's `max_call_depth`, the outermost call counted. Unmapped strings come with Wikidata items found by label in the source's language, for a person to accept; the rule that strings are collected and not guessed stands. Positional parameters are named by number only: a TemplateData name can be changed on the source wiki, so the drafting command writes it as a comment. Settles Q1 and Q3, and withdraws Q2 (SCA-565). Chapter text: 13 §6.2, §7.1, §7.2, §7.3, §7.4, §7.5.
 

@@ -273,15 +273,12 @@ Each dump is gzip-compressed, stored as a blob ([0039](../decisions/0039-files-a
 
 **On a tenant that restricts reading, a dump is made for each group that `dumps` names**, holding what that group may read, and never for one person ([0076](../decisions/0076-dataset-publication.md) A4). Each download checks that the reader is in the group.
 
-**A public dump comes with the changes since the one before it** ([0076](../decisions/0076-dataset-publication.md) A4, A5), so that a consumer that holds that one need not download the whole scope again:
+**A dump comes with the changes since the one before it** ([0076](../decisions/0076-dataset-publication.md) A4, A5), so that a consumer that holds that one need not download the whole scope again. This holds for a group's dumps as for the public ones:
 
-- **What changed** is read from `view.rdf_delta` ([03](03-storage-caches-and-search.md) §4.11) and from the scope's membership: the members whose public form changed, those that joined, and those that left. It needs `updates.enabled`.
-- **One changes file per format.** For `wikibase.json` and `schema.jsonld` it holds the whole line of each member that changed or joined; for `wikibase.nt`, SPARQL Update requests, as the update stream writes them ([02](02-graphs-rdf-and-query.md) §6).
-- **Removals** are a list of the IDs to drop, with no reason given: a member that left the scope, or was deleted, hidden or erased.
-- **The manifest names the dump the changes apply to.** Where the deltas do not reach back to it, because of a new epoch or the end of `updates.retention`, there is no changes file, and the consumer loads the full dump.
-- **An erasure or a hiding reaches a kept changes file as it reaches a kept dump.**
-
-A group's dump has no changes file, since the deltas hold the public form only.
+- **The changes are found by comparing the two dumps' files**, not from the update stream's deltas ([03](03-storage-caches-and-search.md) §4.11), so they need no stream, serve any audience a dump is made for, and survive a rebuild.
+- **One changes file per format.** For `wikibase.json` and `schema.jsonld` it holds the whole line of each member that changed or joined, and a list of the IDs to drop, with no reason given. For `wikibase.nt` it holds SPARQL Update requests, as the update stream's do ([02](02-graphs-rdf-and-query.md) §6), over the dump's skolemized form (02 §4.3), since `DELETE DATA` cannot name a blank node.
+- **Each manifest names the dump its changes follow.** A consumer that is several dumps behind applies the files in order, as far back as `dumps.keep` reaches; one further behind loads the full dump.
+- **A changes file is withdrawn with a dump.** An erasure, a suppression or a restriction that withdraws a dump ([09](09-security-and-moderation.md) §9.7) withdraws the changes files that lead to it or from it. The next dump then has nothing to be compared with and no changes file, and consumers load it whole, so no changes file repeats what was erased.
 
 ### 5.2 The schema.org profile
 

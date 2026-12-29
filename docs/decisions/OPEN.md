@@ -157,7 +157,6 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0057 A22](0057-web-tier.md#a22-a-tables-row-as-a-region-and-purges-counted) | 2026-12-05 | A table's row as a region, and purges counted |
 | [0057 A25](0057-web-tier.md#a25-what-a-private-tenant-answers-an-outsider-is-not-stable) | 2026-12-10 | What a private tenant answers an outsider is not stable |
 | [0066 A3](0066-lexemes.md#a3-the-part-suffix-belongs-to-the-lexeme-entity-type-not-to-a-grammar) | 2026-11-04 | The part suffix belongs to the lexeme entity type, not to a grammar |
-| [0076 A5](0076-dataset-publication.md#a5-what-a-changes-file-holds) | 2026-12-29 | What a changes file holds |
 | [0077 A6](0077-special-version.md#a6-licensing-loose-ends-from-building-specialversion) | 2026-10-30 | Licensing: loose ends from building Special:Version |
 | [0078 A8](0078-entity-sources.md#a8-retiring-keeps-the-record-a-later-record-is-checked-against-it) | 2026-11-20 | Retiring keeps the record; a later record is checked against it |
 | [0078 A10](0078-entity-sources.md#a10-the-sources-namespace-its-resolution-and-minting-as-built) | 2026-11-23 | The source's namespace, its resolution and minting, as built |
