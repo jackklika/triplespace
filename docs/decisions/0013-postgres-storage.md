@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-26
-- **Updated:** 2026-12-27 (A128)
+- **Updated:** 2026-12-28 (A129)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0004](0004-identity-clusters-and-equivalence.md), [0007](0007-actor-identity.md), [0009](0009-keyed-entity-types-and-domain.md), [0014](0014-caches-and-search.md)
 
@@ -1197,3 +1197,12 @@ Replaced text: 05 §3.8.
 - **Summary:** `view.mirror_hold` gains `released`, and a `hold` operation that releases a key marks its row where A124 had it removed. The dump routes withdraw every dump taken before a takedown (0118 A25) and read when it was from this table, the only place a takedown is recorded outside a mirror's log; a row that went with the release would bring the dumps back while they still hold what was erased. A sync and a write into a mirror read the rows that are not released. A key held again takes the row over, with the later time, which reaches every dump the earlier one did. Migration `0083_mirror_hold_released`. Chapter text: 03 §4.2.
 
 Replaced text: 03 §4.2.
+
+### A129. `view.actor` marks the tenant's own accounts, and a name is looked up among them
+
+- **Date:** 2026-12-28
+- **Source:** Direct: Claude, while building the fix of names shared with imported authors that James asked for, 2026-12-28; unconfirmed
+- **Change:** amends §5.4
+- **Summary:** An import from a registered issuer writes its authors as that issuer's accounts, so a tenant's `view.actor` can hold several actors of one name (0007 §1). Lookups by name did not say whose, and failed on two: after one page by enwiki's Alice was imported, the tenant's Alice could not log in, `User:Alice` could not be edited, and the notifier stopped at the first record of her pages. `actor_local_name` said `issuer = 'local'`, a code no row has had since issuer codes were derived (0079 §1), so it held nothing. The actor projection now writes `local`, and logging in, renaming, mentions, watching, the command line, adoption's check for clashes and the check for a name that is taken all ask for it. A name is therefore free here when only another wiki's author has it, as on MediaWiki. Contributions and an actor's page prefer the tenant's own account and still find another issuer's by its name. A page under a name that only a hidden foreign actor has stays hidden. The call for James: the index is over the exact name, not `lower(name)`, since MediaWiki lets Alice and ALICE be two accounts and an index without case would refuse to adopt a wiki that has both. Two names that differ in case alone and are chosen at the same moment are the one thing it lets through. Migration `0088_actor_local`. Chapter text: 03 §4.5; 19 §2.3.
+
+Replaced text: 03 §4.5; 19 §2.3.

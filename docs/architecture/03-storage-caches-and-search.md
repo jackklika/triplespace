@@ -757,10 +757,13 @@ CREATE TABLE view.actor (                       -- 0007 §4; name and raw are NU
   groups text[] NOT NULL DEFAULT '{}',          -- 0016 §9
   editcount bigint NOT NULL DEFAULT 0,          -- local edit rows, erased included, job rows excluded (0024 §2)
   created_at timestamptz,
-  iri text NOT NULL
+  iri text NOT NULL,
+  local boolean NOT NULL DEFAULT false          -- one of the tenant's own accounts: its issuer code names it (0079 §1)
 );
--- The tenant's own accounts: `issuer` is the tenant's derived issuer code (0079 §1), which `local` names.
-CREATE UNIQUE INDEX actor_local_name ON view.actor (lower(name)) WHERE issuer = {the tenant's issuer code} AND name IS NOT NULL;
+-- A name belongs to the issuer that gave it (07 §1.1): an imported page's author may have the name of an
+-- account here. Every lookup of an account by name asks for `local`. The index is over the exact name, since an
+-- adopted wiki may have both Alice and ALICE; case is compared where a name is chosen (19 §2.3).
+CREATE UNIQUE INDEX actor_local_name ON view.actor (name) WHERE local AND name IS NOT NULL;
 -- Name tombstones (0010 A6) are not here: a vanished account's names are erased
 -- from the log, so they live as keyed hashes in private.name_tombstone (§4.16), which survives a rebuild.
 CREATE TABLE view.account_link (                -- public links only (0007 §7); a row is deleted on unlink

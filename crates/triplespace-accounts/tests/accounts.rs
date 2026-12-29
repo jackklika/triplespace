@@ -43,9 +43,9 @@ async fn fresh() -> (Client, String) {
     // The actors the accounts refer to, as the projection would write them.
     client
         .batch_execute(&format!(
-            "INSERT INTO view.actor (tenant, actor_key, issuer, subject, kind, name, status, iri, \"offset\") VALUES
-               ('{TENANT}', '{OWNER}', '{TENANT}', '7', 'registered', 'Alice', 'active', 'x', 1),
-               ('{TENANT}', '{BOT}', '{TENANT}', '12', 'bot', 'Alice-bot', 'active', 'x', 2);
+            "INSERT INTO view.actor (tenant, actor_key, issuer, subject, kind, name, status, iri, \"offset\", local) VALUES
+               ('{TENANT}', '{OWNER}', '{TENANT}', '7', 'registered', 'Alice', 'active', 'x', 1, true),
+               ('{TENANT}', '{BOT}', '{TENANT}', '12', 'bot', 'Alice-bot', 'active', 'x', 2, true);
              UPDATE view.actor SET operator = '{OWNER}' WHERE actor_key = '{BOT}';
              INSERT INTO view.membership (tenant, actor_key, \"group\", layer, \"offset\") VALUES
                ('{TENANT}', '{OWNER}', 'owner', 'tenant', 1);

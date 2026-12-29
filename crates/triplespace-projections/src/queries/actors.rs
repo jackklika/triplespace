@@ -109,8 +109,8 @@ pub(crate) type ToldActor = (
     Option<String>,
 );
 
-/// The actor key a user name or a key names, on the tenant before the instance, and
-/// whether it was found as a key.
+/// The actor key a user name or a key names, on the tenant before the instance and the
+/// tenant's own account before another issuer's, and whether it was found as a key.
 ///
 /// # Errors
 ///
@@ -124,14 +124,15 @@ pub async fn key_of<C: PgClient>(
         .query_opt(
             "SELECT actor_key, actor_key = $2 FROM view.actor
              WHERE tenant IN ($1, '') AND (lower(name) = lower($2) OR actor_key = $2)
-             ORDER BY (tenant = $1) DESC LIMIT 1",
+             ORDER BY (tenant = $1) DESC, local DESC, (name IS NOT DISTINCT FROM $2) DESC,
+                      actor_key LIMIT 1",
             &[&tenant, &name_or_key],
         )
         .await?;
     Ok(row.map(|r| (r.get(0), r.get(1))))
 }
 
-/// The key of the account or bot with exactly this name on the tenant.
+/// The key of the tenant's own account or bot with exactly this name.
 ///
 /// # Errors
 ///
@@ -144,7 +145,7 @@ pub async fn key_of_account<C: PgClient>(
     let row = client
         .query_opt(
             "SELECT actor_key FROM view.actor WHERE tenant = $1 AND name = $2
-               AND kind IN ('registered', 'bot')",
+               AND local AND kind IN ('registered', 'bot')",
             &[&tenant, &name],
         )
         .await?;
@@ -198,7 +199,7 @@ pub async fn account_by_user_id<C: PgClient>(
     Ok(row.map(|r| r.get(0)))
 }
 
-/// The key of the registered account of the tenant with this name, compared without
+/// The key of the tenant's own registered account with this name, compared without
 /// case. A row read for a caller that asks its viewer next: a name hidden from the caller
 /// leads to no account (09 §6.3, §9.9).
 ///
@@ -213,7 +214,7 @@ pub async fn registered_by_name<C: PgClient>(
     let row = client
         .query_opt(
             "SELECT actor_key FROM view.actor
-             WHERE tenant = $1 AND kind = 'registered' AND lower(name) = lower($2)",
+             WHERE tenant = $1 AND local AND kind = 'registered' AND lower(name) = lower($2)",
             &[&tenant, &name],
         )
         .await?;
@@ -1085,8 +1086,9 @@ pub async fn blocks_in_force<C: tokio_postgres::GenericClient>(
         .collect())
 }
 
-/// The actor of a normalized name on the tenant: its key, kind and status. A login's read
-/// of the account that is signing in.
+/// The tenant's own account of a normalized name: its key, kind and status. A login's read
+/// of the account that is signing in. An imported page's author may have the same name,
+/// from another issuer, and is nobody who logs in here.
 ///
 /// # Errors
 ///
@@ -1098,14 +1100,15 @@ pub async fn by_name<C: tokio_postgres::GenericClient>(
 ) -> Result<Option<(String, String, String)>, Error> {
     Ok(client
         .query_opt(
-            "SELECT actor_key, kind, status FROM view.actor WHERE tenant = $1 AND name = $2",
+            "SELECT actor_key, kind, status FROM view.actor
+             WHERE tenant = $1 AND name = $2 AND local",
             &[&tenant, &name],
         )
         .await?
         .map(|r| (r.get(0), r.get(1), r.get(2))))
 }
 
-/// Whether an account of the tenant has this name, compared in lower case. An account
+/// Whether an account of the tenant's own has this name, compared in lower case. An account
 /// request's check that the name it asks for is free.
 ///
 /// # Errors
@@ -1118,7 +1121,7 @@ pub async fn name_taken<C: tokio_postgres::GenericClient>(
 ) -> Result<bool, Error> {
     Ok(client
         .query_opt(
-            "SELECT 1 FROM view.actor WHERE tenant = $1 AND lower(name) = $2 LIMIT 1",
+            "SELECT 1 FROM view.actor WHERE tenant = $1 AND lower(name) = $2 AND local LIMIT 1",
             &[&tenant, &lower],
         )
         .await?
@@ -1151,7 +1154,7 @@ pub async fn names_of<C: tokio_postgres::GenericClient>(
         .collect())
 }
 
-/// The keys of the registered accounts and bots with these names on the tenant. The
+/// The keys of the tenant's own registered accounts and bots with these names. The
 /// notification consumer's read of who a mention addresses; it runs behind the write
 /// path and takes no viewer.
 ///
@@ -1166,7 +1169,7 @@ pub async fn accounts_named<C: PgClient>(
     Ok(client
         .query(
             "SELECT actor_key FROM view.actor WHERE tenant = $1 AND name = ANY($2)
-               AND kind IN ('registered', 'bot')",
+               AND local AND kind IN ('registered', 'bot')",
             &[&tenant, &names],
         )
         .await?
@@ -1238,7 +1241,7 @@ pub async fn is_owner<C: PgClient>(client: &C, tenant: &str, key: &str) -> Resul
         .is_some())
 }
 
-/// The tenant's registered accounts and bots that have a name, as `(key, name)`. An
+/// The tenant's own registered accounts and bots that have a name, as `(key, name)`. An
 /// adoption's read of the accounts the tenant already holds.
 ///
 /// # Errors
@@ -1251,7 +1254,7 @@ pub async fn named_accounts<C: PgClient>(
     Ok(client
         .query(
             "SELECT actor_key, name FROM view.actor
-             WHERE tenant = $1 AND kind IN ('registered', 'bot') AND name IS NOT NULL",
+             WHERE tenant = $1 AND local AND kind IN ('registered', 'bot') AND name IS NOT NULL",
             &[&tenant],
         )
         .await?

@@ -38,6 +38,7 @@ pub fn subject_ns(ns: i32) -> Option<i32> {
     scatter_titles::subject_number(ns)
 }
 
+/// The tenant's own account of this name, whose page `User:{name}` is.
 async fn actor_named<C: PgClient>(
     client: &C,
     tenant: &str,
@@ -45,7 +46,7 @@ async fn actor_named<C: PgClient>(
 ) -> Result<Option<String>, String> {
     Ok(client
         .query_opt(
-            "SELECT actor_key FROM view.actor WHERE tenant = $1 AND name = $2",
+            "SELECT actor_key FROM view.actor WHERE tenant = $1 AND name = $2 AND local",
             &[&tenant, &name],
         )
         .await
@@ -262,7 +263,7 @@ pub async fn expand<C: PgClient>(
     for r in client
         .query(
             "SELECT p.page_id, a.actor_key FROM view.page p
-             JOIN view.actor a ON a.tenant = p.tenant AND a.actor_key = ANY($2) AND a.name = p.title
+             JOIN view.actor a ON a.tenant = p.tenant AND a.actor_key = ANY($2) AND a.name = p.title AND a.local
              WHERE p.tenant = $1 AND p.ns IN (2, 3) AND NOT p.deleted",
             &[&tenant, &actors],
         )

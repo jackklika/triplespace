@@ -170,7 +170,14 @@ impl ActorProjection {
         Self { issuers, farm }
     }
 
-    async fn iri(&self, cx: &PgCx, key: &ActorKey, tenant: &str) -> Result<String, String> {
+    /// The actor's IRI, and whether it is one of the tenant's own (or, in the farm's rows,
+    /// the farm's): an actor its own issuer code names (0079 §1).
+    async fn placed(
+        &self,
+        cx: &PgCx,
+        key: &ActorKey,
+        tenant: &str,
+    ) -> Result<(String, bool), String> {
         let (tenant_code, tenant_base) = if tenant.is_empty() {
             (self.farm.code.clone(), self.farm.base.clone())
         } else {
@@ -183,9 +190,8 @@ impl ActorProjection {
             farm_code: &self.farm.code,
             farm_base: &self.farm.base,
         };
-        actor_iri(key, &self.issuers, ctx)
-            .map(oxrdf::NamedNode::into_string)
-            .map_err(|e| e.to_string())
+        let iri = actor_iri(key, &self.issuers, ctx).map_err(|e| e.to_string())?;
+        Ok((iri.into_string(), key.issuer() == tenant_code))
     }
 
     async fn apply_actor(
@@ -200,25 +206,27 @@ impl ActorProjection {
             // account reads as vanished (0010 A6). On a replay the record may be the
             // first for its key, so the row is made if it is missing; its kind is then
             // the default, since the erased content held it.
-            let iri = self.iri(cx, key, tenant).await?;
+            let (iri, local) = self.placed(cx, key, tenant).await?;
             return cx.execute(
-                    "INSERT INTO view.actor (tenant, actor_key, issuer, subject, kind, name, status, raw, iri, \"offset\")
-                     VALUES ($1, $2, $3, $4, 'registered', NULL, 'vanished', NULL, $5, $6)
+                    "INSERT INTO view.actor (tenant, actor_key, issuer, subject, kind, name, status, raw, iri, \"offset\", local)
+                     VALUES ($1, $2, $3, $4, 'registered', NULL, 'vanished', NULL, $5, $6, $7)
                      ON CONFLICT (tenant, actor_key) DO UPDATE
-                     SET name = NULL, raw = NULL, status = 'vanished', \"offset\" = EXCLUDED.\"offset\"",
-                    &[&tenant, &key.to_string(), &key.issuer(), &key.subject(), &iri, &offset_db(record)?],
+                     SET name = NULL, raw = NULL, status = 'vanished', \"offset\" = EXCLUDED.\"offset\",
+                         local = EXCLUDED.local",
+                    &[&tenant, &key.to_string(), &key.issuer(), &key.subject(), &iri, &offset_db(record)?, &local],
                 )
                 .await
                 .map_err(|e| sql(&e));
         };
         let actor: ActorRecord = cbor::from_value(value).map_err(|e| e.to_string())?;
-        let iri = self.iri(cx, key, tenant).await?;
+        let (iri, local) = self.placed(cx, key, tenant).await?;
         cx.execute(
-                "INSERT INTO view.actor (tenant, actor_key, issuer, subject, kind, name, status, raw, operator, iri, \"offset\")
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                "INSERT INTO view.actor (tenant, actor_key, issuer, subject, kind, name, status, raw, operator, iri, \"offset\", local)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
                  ON CONFLICT (tenant, actor_key) DO UPDATE
                  SET kind = EXCLUDED.kind, name = EXCLUDED.name, status = EXCLUDED.status, raw = EXCLUDED.raw,
-                     operator = EXCLUDED.operator, iri = EXCLUDED.iri, \"offset\" = EXCLUDED.\"offset\"",
+                     operator = EXCLUDED.operator, iri = EXCLUDED.iri, \"offset\" = EXCLUDED.\"offset\",
+                     local = EXCLUDED.local",
                 &[
                     &tenant,
                     &key.to_string(),
@@ -231,6 +239,7 @@ impl ActorProjection {
                     &actor.operator.as_ref().map(ToString::to_string),
                     &iri,
                     &offset_db(record)?,
+                    &local,
                 ],
             )
             .await
