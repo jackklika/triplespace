@@ -189,7 +189,7 @@ Replaced text: 21 §6.6.
 ### A13. A draft with rows waiting is still a mapping, found while building
 
 - **Date:** 2026-12-17
-- **Source:** Direct: Claude, while polishing the FamilySearch demo (SCA-639), 2026-12-17; unconfirmed
+- **Source:** Direct: Claude, while polishing the FamilySearch demo (SCA-639), 2026-12-17; confirmed by James, 2026-12-29
 - **Change:** amends §7
 - **Summary:** Any draft's columns are a saved mapping, and a file under them fills the draft only when no rows wait in it; otherwise it opens as a new table, and the page says how many rows wait. A mapping was a draft with columns and no rows, so the table a monthly import leaves behind, holding the rows a check refused (term conflicts to settle), could never be its own mapping: the importer had to build a second, empty table by hand. Filling a draft replaces its rows with the file's, so a draft with rows waiting is not filled, with or without JavaScript, which keeps the rows that wait from being lost to the next file. A file under a saved mapping also takes the draft's statements on every item and reference on every statement, which a new table would otherwise lack.
 
