@@ -27,6 +27,7 @@ And on the first draft, 2026-12-28:
 - On stand-ins that took the tenant's next numbers: **"I wonder if it's possible to have an item namespace for each remote. Similar thing for statements attached to pages rather than entities."** §4 and §8 are the nearest thing stock Wikibase allows.
 - On keeping restricted pages in a file apart, written only when asked for: **"Agreed"**.
 - On `Special:Export` converting content the same way: **"Good idea"**.
+- On the ranges of §4 and §8, with the number each starts at: **"ID ranges confirmed."**
 
 ### What stock Wikibase allows
 

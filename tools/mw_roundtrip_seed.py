@@ -86,6 +86,7 @@ state(item, "WDP31", ref("item", "WDQ5"),
       references=[{"snaks": {"WDP31": [snak("WDP31", ref("item", item))]}}])
 state(item, "XDP1", {"type": "string", "value": "example.org"})
 state("WDQ42", related, ref("item", item))
+state("WDP31", related, ref("item", item))
 # A keyed entity of each type, and a value that names it.
 for kind, key in (("keyword", "keyword:round trip"), ("notation", "notation:osm:amenity=cafe"),
                   ("remote", "remote:wikimedia:enwiki-p12")):
