@@ -269,12 +269,22 @@ async fn stale(
 ) -> Result<(), String> {
     match target {
         Target::Page(p) => {
-            shown.subjects.push(Subject::Page(*p));
-            shown
-                .subjects
-                .extend(talk.and_then(|t| u64::try_from(t).ok()).map(Subject::Page));
+            let mut subjects = vec![Subject::Page(*p)];
+            subjects.extend(talk.and_then(|t| u64::try_from(t).ok()).map(Subject::Page));
+            // The subpages and the threads the page encloses are hidden or shown with
+            // it, and answer under their own tags (03 §10.5; 0127 A14).
+            crate::purges::enclosed(cx, tenant, &mut subjects).await?;
+            shown.subjects.extend(subjects);
         }
-        Target::Entity(e) => shown.subjects.push(Subject::Entity(e.clone())),
+        Target::Entity(e) => {
+            // The page the entity is filed under answers with the entity's change sets
+            // under its own tag, as a comparison of two of its revisions does: it is
+            // bumped and tagged with the entity, by the function an erasure calls for
+            // the same (03 §10.5; 0127 A13).
+            let mut subjects = vec![Subject::Entity(e.clone())];
+            crate::purges::listed(cx, tenant, &mut subjects).await?;
+            shown.subjects.extend(subjects);
+        }
         Target::Actor(a) => {
             shown.tags.push(Tag::Actor(a.to_string()));
             // A history, a thread, a diff and the account's own pages show the account
@@ -327,6 +337,7 @@ async fn stale(
                     )
                     .await
                     .map_err(|e| sql(&e))?;
+                let mut subjects = Vec::new();
                 for m in &members {
                     let Some(subject) = member_subject(&m.get::<_, String>(0), m.get(1)) else {
                         continue;
@@ -336,8 +347,13 @@ async fn stale(
                     if let Subject::Entity(id) = &subject {
                         shown.stream.push(id.clone());
                     }
-                    shown.subjects.push(subject);
+                    subjects.push(subject);
                 }
+                // What a member page encloses, and the page a member entity is filed
+                // under, answer under their own tags (03 §10.5; 0127 A13, A14).
+                crate::purges::enclosed(cx, tenant, &mut subjects).await?;
+                crate::purges::listed(cx, tenant, &mut subjects).await?;
+                shown.subjects.extend(subjects);
             }
         }
         Target::Statement(guid) => {

@@ -27,6 +27,8 @@ mod common;
 mod battery;
 #[path = "moderation/erasure.rs"]
 mod erasure;
+#[path = "moderation/hiding.rs"]
+mod hiding;
 #[path = "moderation/integrity.rs"]
 mod integrity;
 #[path = "moderation/l1.rs"]
@@ -2060,36 +2062,24 @@ async fn a_page_response_and_its_purge_share_a_tag() {
     assert!(queued.contains(&tenant_tag.as_str()), "{}", q.body);
 }
 
-/// The purge queue's consumer (03 §9.6; 0056 §7, A30, A32): a hook seen for the first
-/// time starts at the queue's end; a restriction's tag is then sent to it, as a JSON
-/// body or in a header; a hook that fails keeps its position and is sent the tag again.
-#[tokio::test]
-#[allow(clippy::too_many_lines)]
-async fn the_purge_hook_sends_what_is_queued() {
-    use std::sync::{Arc, Mutex};
-    use triplespace_api_action::purge_hook::{Hook, client, pass};
-    type Seen = Arc<Mutex<Vec<(String, String, String, String)>>>;
-    if admin_config().is_none() {
-        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
-        return;
-    }
-    let (_database, app, mut alice) = instance("purgehook").await;
-    grant(&app, "Alice", "board").await;
-    let at = alice.csrf().await;
-    let t = enc(&at);
-    let mut pages = Vec::new();
-    for title in ["Project:One", "Project:Two", "Project:Three"] {
-        let e = alice
-            .api_post(&format!("action=edit&title={title}&text=Hello.&token={t}"))
-            .await;
-        pages.push(e["edit"]["pageid"].as_u64().unwrap());
-    }
+/// What a stub purge address was sent, a request each: its method and path, its
+/// `Authorization`, its `xkey-purge` and its body.
+type Recorded = std::sync::Arc<std::sync::Mutex<Vec<(String, String, String, String)>>>;
 
-    // A cache's purge address: it records each request, and fails while told to.
-    let seen: Seen = Arc::default();
-    let failing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+/// A cache's purge address on this machine ([`stub_cache`]).
+struct StubCache {
+    address: SocketAddr,
+    recorded: Recorded,
+    /// While set, the address answers 502.
+    failing: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Serves a cache's purge address: it records each request, and fails while told to.
+async fn stub_cache() -> StubCache {
+    let recorded: Recorded = std::sync::Arc::default();
+    let failing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let cache = {
-        let (seen, failing) = (seen.clone(), failing.clone());
+        let (seen, failing) = (recorded.clone(), failing.clone());
         Router::new().fallback(move |req: Request<Body>| {
             let (seen, failing) = (seen.clone(), failing.clone());
             async move {
@@ -2120,6 +2110,147 @@ async fn the_purge_hook_sends_what_is_queued() {
     tokio::spawn(async move {
         let _ = axum::serve(listener, cache).await;
     });
+    StubCache {
+        address,
+        recorded,
+        failing,
+    }
+}
+
+/// A purge hook of `app`'s instance at a stub address, which stands for the cache in
+/// front of it (03 §9.6 step 3), and what the address is sent. The hook's first pass is
+/// run here, so that it is sent everything queued from now on and nothing from before.
+async fn stub_hook(app: &App) -> (triplespace_api_action::purge_hook::Hook, Recorded) {
+    use triplespace_api_action::purge_hook::{Hook, client, pass};
+    let stub = stub_cache().await;
+    let hook = Hook::new(
+        &format!("http://{}/purge/{{tenant}}", stub.address),
+        "POST",
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(pass(app.pool(), &client(), &hook).await, Ok(0));
+    (hook, stub.recorded)
+}
+
+/// The tags a stub purge address was sent as JSON bodies ([`stub_hook`]).
+fn purged(recorded: &Recorded) -> std::collections::BTreeSet<String> {
+    recorded
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|(_, _, _, body)| serde_json::from_str::<Value>(body).ok())
+        .flat_map(|body| {
+            body["tags"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| t.as_str().map(str::to_string))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// An instance for the erasure battery (0126 §3; 03 §9.11).
+struct Battery {
+    database: String,
+    app: App,
+    /// The owner, logged in.
+    alice: Client,
+    /// L1, where a test Valkey is given (`TRIPLESPACE_TEST_VALKEY_URL`).
+    l1: Option<triplespace_cache::L1>,
+    /// The purge hook that stands for the cache in front of the instance, past its first
+    /// pass, and what it was sent.
+    hook: triplespace_api_action::purge_hook::Hook,
+    recorded: Recorded,
+}
+
+/// A server on `database` with no rate limits, which are set before a server's first
+/// request: a probe refused for being one of many proves nothing.
+fn unlimited(database: &str, farm: triplespace_projections::Farm) -> App {
+    let app = App::new(
+        // Fewer connections than probes in flight, so that a handler that takes a second
+        // connection from a pool while holding one, rather than its request's
+        // ([`triplespace_db::lease`]), deadlocks a test rather than a server.
+        triplespace_db::scratch::pools(database, 4),
+        Secret::derive(&[7u8; 32]),
+        ServerConfig {
+            mode: Mode::Production,
+            trusted_proxies: vec![],
+            dev_tenant: None,
+            farm,
+            auth_base: None,
+            generator: "Triplespace test".into(),
+            version: None,
+        },
+    )
+    .unwrap();
+    assert!(app.set_rate_limits(scatter_actors::ratelimit::RateLimitPolicy::default()));
+    app
+}
+
+/// [`instance`] as the erasure battery needs it: the source `lb` loaded
+/// ([`marker::loaded_source`]), and then a second server on the database, which Alice's
+/// session holds on, with no rate limits, a blob store in a temporary directory, L1 where
+/// a test Valkey is given, answers written for a cache that is purged (03 §9.6 step 3),
+/// and a stub purge hook past its first pass.
+async fn instance_for_battery(name: &str) -> Battery {
+    let (database, _, mut alice) = instance(name).await;
+    // Before the update stream is on: a load refills the stream when it ends and begins a
+    // new epoch of it (0032 A18).
+    marker::loaded_source(&database).await;
+    let app = unlimited(
+        &database,
+        triplespace_cli::common::farm_at(&database).await.unwrap(),
+    );
+    assert!(app.set_purges(true));
+    let blobs =
+        std::env::temp_dir().join(format!("tsmoderation-{}-{name}-blobs", std::process::id()));
+    let _ = std::fs::remove_dir_all(&blobs);
+    app.set_blobs(scatter_blob::BlobStore::filesystem(&blobs).unwrap());
+    let l1 = l1::with_l1(&app, &database).await;
+    alice.router = router_with(app.clone(), triplespace_api_rest::routes());
+    let (hook, recorded) = stub_hook(&app).await;
+    Battery {
+        database,
+        app,
+        alice,
+        l1,
+        hook,
+        recorded,
+    }
+}
+
+/// The purge queue's consumer (03 §9.6; 0056 §7, A30, A32): a hook seen for the first
+/// time starts at the queue's end; a restriction's tag is then sent to it, as a JSON
+/// body or in a header; a hook that fails keeps its position and is sent the tag again.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn the_purge_hook_sends_what_is_queued() {
+    use triplespace_api_action::purge_hook::{Hook, client, pass};
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (_database, app, mut alice) = instance("purgehook").await;
+    grant(&app, "Alice", "board").await;
+    let at = alice.csrf().await;
+    let t = enc(&at);
+    let mut pages = Vec::new();
+    for title in ["Project:One", "Project:Two", "Project:Three"] {
+        let e = alice
+            .api_post(&format!("action=edit&title={title}&text=Hello.&token={t}"))
+            .await;
+        pages.push(e["edit"]["pageid"].as_u64().unwrap());
+    }
+
+    // A cache's purge address: it records each request, and fails while told to.
+    let StubCache {
+        address,
+        recorded: seen,
+        failing,
+    } = stub_cache().await;
     let http = client();
     let restrict = |page: u64| {
         (
@@ -5764,14 +5895,48 @@ async fn nuke_and_jobs_keep_confidential_pages() {
     assert_eq!(v["query"]["pages"][0]["missing"], true, "{v}");
 }
 
+/// A page of a MediaWiki XML export, with one revision: its title with its namespace's
+/// prefix, the namespace's number, the revision's time, the name of the account that made
+/// it, its summary where it has one, and its text.
+fn export_page(
+    title: &str,
+    ns: i32,
+    at: &str,
+    contributor: &str,
+    comment: Option<&str>,
+    text: &str,
+) -> String {
+    let comment = comment.map_or_else(String::new, |c| format!("<comment>{c}</comment>"));
+    format!(
+        "<page><title>{title}</title><ns>{ns}</ns><id>1</id><revision><id>1</id>\
+         <timestamp>{at}</timestamp><contributor><username>{contributor}</username><id>1</id>\
+         </contributor>{comment}<model>wikitext</model><format>text/x-wiki</format>\
+         <text xml:space=\"preserve\">{text}</text></revision></page>"
+    )
+}
+
+/// A MediaWiki XML export of `pages`, as a wiki named Elsewhere writes one.
+fn export_of(pages: &[String]) -> String {
+    format!(
+        "<mediawiki xmlns=\"http://www.mediawiki.org/xml/export-0.11/\" version=\"0.11\" \
+         xml:lang=\"en\"><siteinfo><sitename>Elsewhere</sitename><dbname>elsewhere</dbname>\
+         </siteinfo>{}</mediawiki>",
+        pages.concat()
+    )
+}
+
 /// `action=import` with `xml` as the file, in a multipart body.
 async fn import_file(c: &mut Client, token: &str, census: bool, xml: &str) -> Value {
+    let census: &[(&str, &str)] = if census { &[("census", "1")] } else { &[] };
+    import_file_with(c, token, census, xml).await
+}
+
+/// [`import_file`], with the module's other parameters as `more` gives them.
+async fn import_file_with(c: &mut Client, token: &str, more: &[(&str, &str)], xml: &str) -> Value {
     const B: &str = "----triplespace-test-boundary";
     let mut body = String::new();
     let mut fields = vec![("token", token)];
-    if census {
-        fields.push(("census", "1"));
-    }
+    fields.extend_from_slice(more);
     for (k, v) in fields {
         body += &[
             "--",
@@ -5846,21 +6011,9 @@ async fn an_import_writes_only_what_its_importer_may() {
         assert!(p.get("error").is_none(), "{p}");
     }
     let page = |title: &str, at: &str, text: &str| {
-        format!(
-            "<page><title>Project:{title}</title><ns>4</ns><id>1</id><revision><id>1</id>\
-             <timestamp>{at}</timestamp><contributor><username>Someone</username><id>1</id>\
-             </contributor><model>wikitext</model><format>text/x-wiki</format>\
-             <text xml:space=\"preserve\">{text}</text></revision></page>"
-        )
+        export_page(&format!("Project:{title}"), 4, at, "Someone", None, text)
     };
-    let file = |pages: &[String]| {
-        format!(
-            "<mediawiki xmlns=\"http://www.mediawiki.org/xml/export-0.11/\" version=\"0.11\" \
-             xml:lang=\"en\"><siteinfo><sitename>Elsewhere</sitename><dbname>elsewhere</dbname>\
-             </siteinfo>{}</mediawiki>",
-            pages.concat()
-        )
-    };
+    let file = |pages: &[String]| export_of(pages);
     let later = "2030-01-01T00:00:00Z";
     let xml = file(&[
         page("Vault", later, "Planted."),

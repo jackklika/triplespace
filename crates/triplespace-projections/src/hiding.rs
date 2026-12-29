@@ -142,8 +142,16 @@ pub fn due(step: Step) -> impl Iterator<Item = (&'static Handler, Run)> {
 ///
 /// A handler's, or the database's, as text.
 pub async fn dispatch(cx: &PgCx, step: Step, hiding: &Hiding<'_>) -> Result<Shown, String> {
+    // The members a set took or gave up, with what a member page encloses and the page
+    // a member entity is filed under, which answer under their own tags (03 §10.5; 0127
+    // A13, A14).
+    let mut moved = hiding.moved();
+    if !moved.is_empty() {
+        crate::purges::enclosed(cx, hiding.tenant, &mut moved).await?;
+        crate::purges::listed(cx, hiding.tenant, &mut moved).await?;
+    }
     let mut shown = Shown {
-        subjects: hiding.moved(),
+        subjects: moved,
         ..Shown::default()
     };
     shown.stream = shown

@@ -488,6 +488,14 @@ strike what stops being true. Implementation status is not kept here (24 §15: `
 - A test that looks for the front end's hashed files in a page must allow for a build without
   `ui/dist`: CI's Rust job has no Node, and its pages link no stylesheet or script
   (`triplespace_ui::assets::entries()` says what the build has).
+- **With a test Valkey, every test instance shares the counters that are kept in it.** The
+  rate-limit and account-creation counters (`rl:{class}:{tenant}:{address}`) are under no
+  cache epoch, and the test instances all have the tenant `lbwiki` and one client address,
+  so with `TRIPLESPACE_TEST_VALKEY_URL` set the seventh account a run creates through a
+  server with L1 on is refused (`acct_creation_throttle_hit`), in whichever test asks for it,
+  and the count lasts a day. The `moderation` tests raise `account.creation_limit` where they
+  turn L1 on (`l1::with_l1`); a test elsewhere that turns L1 on and registers accounts must
+  do the same. Without the variable nothing shows, since the count is then each database's.
 - The response cache's Valkey test needs `TRIPLESPACE_TEST_VALKEY_URL`:
   `crates/triplespace-client/tests/response_cache.rs` runs the same rules against the
   in-process cache and against a Valkey, and without the variable the Valkey half prints

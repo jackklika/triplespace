@@ -2201,7 +2201,15 @@ async fn hiding_or_erasing_a_subject_queues_every_tag_its_answers_carry() {
         &format!("{REST}/record/{}/{}", record.0, record.1),
     )
     .await;
-    assert_eq!(of_record, [format!("record:{}:{}", record.0, record.1)]);
+    // 0127 §2 (A14): the record's answer carries the tag of the page it was written to
+    // beside its own, so that a restriction on the page purges it.
+    assert_eq!(
+        of_record,
+        [
+            format!("page:{}", pages[1]),
+            format!("record:{}:{}", record.0, record.1)
+        ]
+    );
     let of_version = carried(&mut anon, &format!("/media/file/{hash}/{FILE}")).await;
     assert_eq!(of_version.len(), 4, "{of_version:?}");
     for prefix in ["blob:", "file:", "record:", "page:"] {

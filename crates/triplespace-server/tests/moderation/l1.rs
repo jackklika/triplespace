@@ -21,6 +21,11 @@ pub(super) async fn with_l1(app: &App, database: &str) -> Option<L1> {
     })
     .unwrap();
     assert!(l1.probe().await, "the test Valkey answers");
+    // With L1 on, the day's count of accounts made from an address is Valkey's
+    // (`rl:createaccount:{tenant}:{address}`; 07 §6.2), under no cache epoch: every test
+    // instance has this tenant and this address, so the tests would share one count of
+    // six, and those run after the sixth account would be refused theirs.
+    marker::set_setting(database, "account.creation_limit", "10000").await;
     let db = direct(database).await;
     l1.set_epoch(triplespace_cache::epoch::read(&db).await.unwrap());
     assert!(app.set_l1(l1.clone()));
@@ -69,6 +74,72 @@ async fn versions_of(
         .unwrap()
         .map_or(0, |r| r.get(0));
     (versions[id].clone(), vis)
+}
+
+/// Every key of L1 under the instance's cache epoch that holds one of `markers`, in any
+/// case, in its name or in the value kept under it, with the markers it holds: the keys
+/// by family, as `l1.e`, `l1.th`, the way a table's column is named by the search of the
+/// stores (0126 §3; 03 §9.11 step 3). The epoch is the database's own, taken from the
+/// clock when it was made (03 §9.4), so a test that shares its Valkey with others reads
+/// its own instance's keys alone, its tenant's and the shared ones.
+///
+/// A suggestion list's key is searched by its value alone: its name holds the text its
+/// reader asked for (`sug:{lang}:{kinds}:{q}`, 03 §12.1) and nothing that is stored, so a
+/// probe that asks for a marker would otherwise be found as holding it.
+///
+/// A value the search cannot read is not one that holds nothing, so this panics rather
+/// than pass over it: where Valkey stops answering, and where a key is still there after
+/// [`L1::get`] twice found nothing under it, which is a value stored in a form the
+/// reader does not decode. Only a key that is gone when looked for again, purged or
+/// expired between the scan and the read, holds nothing.
+pub(super) async fn held_in_l1(
+    l1: &L1,
+    markers: &[&str],
+) -> std::collections::BTreeMap<String, std::collections::BTreeSet<String>> {
+    let under = format!("c{}:*", l1.epoch());
+    let keys = l1
+        .keys_matching(&under)
+        .await
+        .expect("the test Valkey answers a scan");
+    let mut out: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    for key in keys {
+        let name = key.as_str().to_lowercase();
+        let mut value = l1.get(&key).await;
+        if value.is_none() {
+            assert!(
+                l1.probe().await,
+                "the test Valkey stopped answering while L1 was searched, at {}",
+                key.as_str()
+            );
+            let still = l1
+                .keys_matching(&triplespace_cache::key::escape(key.as_str()))
+                .await
+                .expect("the test Valkey answers a scan");
+            if !still.is_empty() {
+                value = l1.get(&key).await;
+                assert!(
+                    value.is_some(),
+                    "L1 keeps a value under {} that does not decode, so the search cannot \
+                     say what it holds",
+                    key.as_str()
+                );
+            }
+        }
+        let value = value
+            .map(|v| String::from_utf8_lossy(&v).to_lowercase())
+            .unwrap_or_default();
+        let family = key.as_str().split(':').nth(2).unwrap_or_default();
+        for m in markers {
+            let lower = m.to_lowercase();
+            if (family != "sug" && name.contains(&lower)) || value.contains(&lower) {
+                out.entry(format!("l1.{family}"))
+                    .or_default()
+                    .insert((*m).to_string());
+            }
+        }
+    }
+    out
 }
 
 /// Runs L1's purge consumer until the queue is consumed.

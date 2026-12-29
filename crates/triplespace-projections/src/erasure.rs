@@ -1025,7 +1025,9 @@ pub async fn dispatch(
     // while an upload's version row still names its bytes: the record, the page or
     // entity it was written to and, for an upload's, the file version (03 §10.5). And
     // the talk pages that list a thread among them, whose answers draw its posts, their
-    // histories included (0019 A45): whatever part went, each is bumped and tagged.
+    // histories included (0019 A45), and the page each entity among them is filed under,
+    // whose answers show its change sets (0127 A13), read while the entity still has its
+    // row: whatever part went, each is bumped and tagged.
     for record in &erasure.targets {
         let offset = record.header().offset;
         for subject in crate::purges::subjects_of_record(&*cx, tenant, partition, offset).await? {
@@ -1041,6 +1043,9 @@ pub async fn dispatch(
             None => {}
         }
     }
+    // And for the subjects the handlers added: an entity composed again because what was
+    // erased was projected onto it, or joined to it, has a page too.
+    crate::purges::listed(cx, tenant, &mut changed.subjects).await?;
     crate::purges::bump(cx, tenant, &changed.subjects).await?;
     let mut tags = tags_of(&changed.subjects);
     let entities: Vec<&str> = changed
@@ -1053,10 +1058,16 @@ pub async fn dispatch(
         .collect();
     if !entities.is_empty() {
         crate::rdf_work::queue(cx, tenant, &entities).await?;
-        // The tenant's suggestion lists may hold the erased labels and aliases, and
-        // their keys name no entity, generation or epoch that the erasure moves: the
-        // tenant's `sug:` keys go, once however many entities were erased (03 §9.6
-        // step 2; 03 §9.1 principle 4).
+    }
+    // The tenant's suggestion lists may hold the erased labels and aliases, or an erased
+    // page's title, and their keys name no entity, page, generation or epoch that the
+    // erasure moves: the tenant's `sug:` keys go, once however many entities and pages
+    // were reached (03 §9.6 step 2; 03 §9.1 principle 4; 0119 A15).
+    if changed
+        .subjects
+        .iter()
+        .any(|s| matches!(s, Subject::Entity(_) | Subject::Page(_)))
+    {
         tags.push(Tag::Suggest(tenant.to_owned()));
     }
     queue(cx, tenant, &tags, partition, erase_offset).await?;

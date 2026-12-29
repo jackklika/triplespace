@@ -503,7 +503,7 @@ async fn the_chain_and_its_index_agree_on_every_target_of_the_battery() {
     let mut dana = account(&router, "Dana", "dana-secret-1234").await;
     grant(&app, "Dana", "board").await;
     // The battery's fixtures, as the marker test makes them.
-    let _fixtures = marker::fixtures(&mut alice, &mut dana, &db, &app).await;
+    let _fixtures = marker::fixtures(&database, &mut alice, &mut dana, &db, &app).await;
 
     let at = alice.csrf().await;
     let t = enc(&at);

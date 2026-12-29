@@ -2,7 +2,7 @@
 
 - **Status:** Accepted with proposed amendment (A12, A13)
 - **Date:** 2026-12-13
-- **Updated:** 2026-12-23 (A13)
+- **Updated:** 2026-12-29 (A15)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0014](0014-caches-and-search.md), [0033](0033-backend-stack.md), [0056](0056-security-model.md), [0057](0057-web-tier.md)
 
@@ -198,5 +198,23 @@ Replaced text: none.
 - **Source:** Direct: James, design discussion of 2026-12-23 (0126 A4)
 - **Change:** amends §6
 - **Summary:** An erasure that reaches an entity queues `suggest:{tenant}` once, and the second purge of A11, queued by the entity's composition, is gone. It existed because the composition ran later, in the worker, and a list read in between could keep the erased label again; 0126 A4 has the erasure compose the entity in its own unit of work, so the terms are rewritten before any consumer reads the purge. Nothing queues a composition under `!erased:{partition}:{offset}:{id}` now; the worker still composes the entity of such a key it finds queued. Chapter text: 03 §9.6.
+
+Replaced text: 03 §9.6.
+
+### A14. An entity's tag deletes the diffs of its changes
+
+- **Date:** 2026-12-29
+- **Source:** Direct: Claude, while building the completion of 0126, 2026-12-29; unconfirmed
+- **Change:** amends §4
+- **Summary:** L1's consumer of the purge queue maps `entity:{id}` to the `d:` keys of the entity's changes as well as to its `e:`, `t:` and `prov:` keys, by the pattern `d:*:*:{id}:*`, since a `d:` key names its entity after the record (A10). A record's tag deleted the record's own entries and nothing deleted the others: but the diff of a change holds the state before it as well as the state after, so the entry of the change that follows an erased one holds what the erased one said. The first run of 0126's battery with L1 on found it: after the content of an item's first change set was erased, the diff of the second still held the first label and description in Valkey, under a key the generation had made unreachable, where it would have stayed to its ceiling of 24 hours. An erasure, and a restriction on an entity or on one of its records, already queue the entity's tag, so nothing new is queued. The pattern has two free segments before the ID, so a tag can also delete the entries of an entity of a source whose ID ends in the same number (`lb:Q4` for `Q4`), as `t:`'s pattern can; that only empties a cache. Built in `triplespace-cache` (`key::purge_patterns_of`), with its unit tests, and held by 0126's battery. Chapter text: 03 §9.6 step 2; 03 §12.1.
+
+Replaced text: 03 §9.6; 03 §12.1.
+
+### A15. An erasure that reaches a page queues the suggestion lists' tag too
+
+- **Date:** 2026-12-29
+- **Source:** Direct: Claude, while building the completion of 0126, 2026-12-29; unconfirmed
+- **Change:** amends §4
+- **Summary:** An erasure queues `suggest:{tenant}` when it reaches an entity or a page, once however many it reached, where A11 had it queue the tag for an entity alone. A11 gave as its reason that a page's erasure changes no title a list holds; an erasure of a page whole takes its title, and a suggestion list holds the titles of the pages that begin with what was typed. 0126's battery, run with L1 on, erased a page that a job had imported and found its title still in a kept list, which nothing queued would delete and which a reader would have been answered with for the rest of its 60 seconds. The tag is queued for every erasure that reaches a page, a comment's or a revision's text included, and not only for one that takes a title: the erasure's list of subjects does not say which it was, and the cost is one more pattern in a scan that deletes lists a minute old at most. Built in `triplespace-projections` (`erasure`), and held by the battery's test of a job's records. Chapter text: 03 §9.6 step 2.
 
 Replaced text: 03 §9.6.

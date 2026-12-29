@@ -416,7 +416,8 @@ enum Deleter {
     EntityAfterOne,
     /// The page's tag, the page ID being the first segment.
     Page,
-    /// The record's tag, its partition and offset being the first two.
+    /// The record's tag, its partition and offset being the first two; and the tag of
+    /// the entity the key names after them (0119 A14).
     Record,
     /// The file's tag, its tenant and page being the first two.
     File,
@@ -540,12 +541,16 @@ pub fn matches(pattern: &str, key: &str) -> bool {
 /// variant of [`Tag`], so a new kind of tag does not compile until it says what it
 /// deletes, and each family says which of them deletes its keys ([`Family`]).
 ///
-/// - an entity's tag deletes the ID's `e:`, `t:` and `prov:` keys;
+/// - an entity's tag deletes the ID's `e:`, `t:` and `prov:` keys, and the `d:` keys of
+///   its changes, which name it after the record: the diff of a change holds the state
+///   before it as well, so a record's own tag does not reach every entry that holds what
+///   the record said (0119 A14);
 /// - a page's, every key that begins with the page's ID;
 /// - a record's, its `d:` keys;
 /// - a file's, its `fi:` keys;
-/// - `suggest:{tenant}`, the tenant's `sug:` keys, which name no entity and are queued by
-///   an erasure of an entity's terms, since no generation or epoch in them moves with it.
+/// - `suggest:{tenant}`, the tenant's `sug:` keys, which name no entity or page and are
+///   queued by an erasure that reaches one, since no generation or epoch in them moves
+///   with it.
 ///
 /// A tenant's, a namespace's, a graph's or a set's tag deletes nothing here, since its
 /// visibility epoch or the generations it bumped have already made every entry under it
@@ -576,14 +581,20 @@ pub fn purge_patterns_of(epoch: i64, tag: &Tag) -> Vec<String> {
         .filter_map(|family| {
             let prefix = family.prefix();
             let by = family.deleted_by();
-            // An entity's tag deletes the families keyed by the ID wherever it stands.
+            // An entity's tag deletes the families keyed by the ID wherever it stands:
+            // after a language (`t:`), and after a record's two segments (`d:`), whose
+            // keys a record's tag deletes too.
             let after_one = by == Deleter::EntityAfterOne && deleter == Deleter::Entity;
-            if by != deleter && !after_one {
+            let after_record = by == Deleter::Record && deleter == Deleter::Entity;
+            if by != deleter && !after_one && !after_record {
                 return None;
             }
             Some(match by {
                 Deleter::Suggest => format!("c{epoch}:{subject}:{prefix}:*"),
                 Deleter::EntityAfterOne => format!("c{epoch}:*:{prefix}:*:{subject}:*"),
+                Deleter::Record if after_record => {
+                    format!("c{epoch}:*:{prefix}:*:*:{subject}:*")
+                }
                 _ => format!("c{epoch}:*:{prefix}:{subject}:*"),
             })
         })
@@ -687,6 +698,10 @@ mod tests {
             "record:12:345",
             &Key::diff(7, "lb", (12, 345), &q42, &g, &vis)
         ));
+        assert!(deleted(
+            "entity:Q42",
+            &Key::diff(7, "lb", (12, 345), &q42, &g, &vis)
+        ));
         assert!(deleted("page:17", &Key::thread(7, "lb", 17, &g, &vis, 9)));
         assert!(deleted(
             "page:17",
@@ -770,6 +785,12 @@ mod tests {
         assert!(!deletes("page:17", "c7:lb:p:170:0:-3:5:1:1:en"));
         assert!(deletes("record:12:345", "c7:lb:d:12:345:0:-3"));
         assert!(!deletes("record:12:345", "c7:lb:d:12:3456:0:-3"));
+        // 0119 A14: an entity's tag deletes the diffs of its changes, whichever record
+        // each is of, and no other entity's.
+        assert!(deletes("entity:Q42", "c7:lb:d:12:345:Q42:0.:-3"));
+        assert!(deletes("entity:Q42", "c7:lb:d:12:346:Q42:0.:-3"));
+        assert!(!deletes("entity:Q42", "c7:lb:d:12:345:Q420:0.:-3"));
+        assert!(!deletes("entity:Q4", "c7:lb:d:12:345:Q42:0.:-3"));
         assert!(deletes("file:lb:17", "c7:lb:fi:lb:17:0:-3"));
         // An erasure's `suggest:` tag deletes the tenant's suggestion lists, and only its.
         assert!(deletes("suggest:lb", "c7:lb:sug:en:all.4:-3:Lib"));

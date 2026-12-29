@@ -750,6 +750,105 @@ async fn an_erasure_takes_the_kept_export_files() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 0126 §1 (A30); 03 §9.9: an export an erasure overtook deletes its own file. The job
+/// has read the tenant's export epoch and is held at its first read of a page; the epoch
+/// moves, as an erasure's unit of work moves it; the job then writes its file from what
+/// it reads and finishes. The sweep that follows an erasure passed before the file was
+/// there, so the job removes it itself, and nobody is ever served it.
+#[tokio::test]
+async fn an_export_an_erasure_overtook_deletes_its_own_file() {
+    let Some((database, key_file, dir)) = setup("tsexport_overtaken").await else {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    };
+    let blobs = dir.join("blobs");
+    let (app, api) = app(&database, &key_file, Some(&blobs)).await;
+    let mut owner = Client::new(&api);
+    owner.login("Owner").await;
+    let imported = owner.import(&dump_xml()).await;
+    assert_eq!(imported["error"], Value::Null, "{imported}");
+    set_setting(&database, &key_file, "export.sync_revisions", "1").await;
+    let selection = json!({"pages": ["Project:Home", "Project:Scope"], "history": true});
+    let job = queue_export(&mut owner, &selection).await;
+    let file = file_of(&blobs, job, "export.xml");
+
+    // What holds the job between its read of the epoch and its file: a lock on the table
+    // of pages, which the job reads first when it resolves the titles asked for, and
+    // nothing it does before reads at all. Were that to change, the job would wait before
+    // it read the epoch, read the moved one, and keep its file: the test would fail.
+    let hold = triplespace_cli::common::connect(&database).await.unwrap();
+    hold.batch_execute("BEGIN; LOCK TABLE view.page IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let overtake = async {
+        let mut waits = 0;
+        loop {
+            let waiting: i64 = query(
+                &database,
+                "SELECT count(*) FROM pg_locks l
+                   JOIN pg_database d ON d.oid = l.database AND d.datname = current_database()
+                  WHERE NOT l.granted AND l.relation = 'view.page'::regclass",
+            )
+            .await[0]
+                .get(0);
+            if waiting > 0 {
+                break;
+            }
+            waits += 1;
+            assert!(waits < 600, "the export job never came to read a page");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!file.exists(), "the job is held before it writes its file");
+        // The epoch moves and commits, as it does in an erasure's unit of work
+        // (`erasure::dispatch`); the erasure itself is `an_erasure_takes_the_kept_export_files`.
+        let farm = triplespace_cli::common::farm_at(&database).await.unwrap();
+        let (ingest, _) = triplespace_cli::common::store(&database, &farm).unwrap();
+        let cx = scatter_projection::Backend::begin(&ingest).await.unwrap();
+        triplespace_projections::export_epoch::void(&cx, TENANT)
+            .await
+            .unwrap();
+        scatter_projection::Backend::commit(&ingest, cx)
+            .await
+            .unwrap();
+        // The sweep that follows an erasure finds no file to remove: it is not written yet.
+        let client = app.pool().get().await.unwrap();
+        let swept = triplespace_api_action::blob_worker::void_exports(
+            app.blobs().unwrap(),
+            &**client,
+            TENANT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(swept, 0);
+        drop(client);
+        hold.batch_execute("COMMIT").await.unwrap();
+    };
+    let (ran, ()) = tokio::join!(run_pass(&app), overtake);
+
+    // The job finished, and its record keeps the epoch it read, which is no longer the
+    // tenant's: it was overtaken, and did not merely start after the erasure.
+    assert_eq!(ran.error, None);
+    let (status, _, counts) = job_row(&database, job).await;
+    assert_eq!(status, "finished", "{counts}");
+    assert_eq!(counts["export"]["epoch"], 0, "{counts}");
+    assert!(counts["export"]["bytes"].as_u64().unwrap() > 0, "{counts}");
+    let client = app.pool().get().await.unwrap();
+    assert_eq!(
+        triplespace_projections::export_epoch::current(&**client, TENANT)
+            .await
+            .unwrap(),
+        1
+    );
+    drop(client);
+    // Its file is gone before anybody asks for it, by the job's own hand: no sweep and
+    // no fetch has run since it was written.
+    assert!(!file.exists(), "the overtaken job deleted its own file");
+    let gone = owner.fetch(job).await;
+    assert_eq!(gone.status, StatusCode::GONE, "{}", gone.text());
+    assert_eq!(gone.json()["code"], "export-expired");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // 0104 §4 (A9, A10): what an export job does where it cannot run, and how the site
 // queues one. A submitter who may no longer read gets no export; a blob store that
 // refuses the write fails the job and leaves no file; `Special:Export` queues with the

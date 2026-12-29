@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-30
-- **Updated:** 2026-12-28 (A46)
+- **Updated:** 2026-12-29 (A47)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0019](0019-discussions.md), [0021](0021-notifications.md), [0028](0028-tenancy-policy.md), [0034](0034-frontend-stack.md), [0038](0038-page-metadata-and-categories.md), [0039](0039-files-and-media.md), [0040](0040-instance-prerogatives.md)
 
@@ -536,3 +536,10 @@ Replaced text: 21 §4.2, the paragraphs on foreign entities and on what is not i
 - **Summary:** The `report` projection's entries are recomputed in one write's transaction after all: an erasure's, for the titles and categories that the rows it takes named (0126 A7). §4.3 had every recomputation in the projection's own queue and in no write's transaction, which left a title that only an erased text named in Special:WantedPages until the worker ran, and for a page erased whole, where nothing was queued, until something else touched the title. Every other write queues as before. Chapter text: 21 §2.3.
 
 Replaced text: 21 §2.3.
+
+### A47. A page's restriction reaches the reports through the threads it is home to
+
+- **Date:** 2026-12-29
+- **Source:** Direct: Claude, while building the completion of 0126, 2026-12-29; unconfirmed
+- **Change:** extends §4.5
+- **Summary:** When a page's visibility changes, the report entries recomputed are those of the page, of its subpages and of the threads homed on it or on them: each one's title, link targets and categories. The work a page's restriction queues (`page:{id}`) was expanded to the page and its subpages alone, and a thread is a page of its own, hidden and shown with its home (09 §4.4), whose posts link under its own ID. So after a talk page was made confidential, and after the worker had run, Special:WantedPages went on listing a title that only a post of a thread on that talk page links to, with the count it had before; the read's own filter knew the thread as hidden, and nothing had recomputed the entry. The hiding battery's test of a talk page found it (0126 A46). The same expansion gives an erasure of a page whole its keys, so that one now recomputes its threads' entries too, which changes no answer. A call of Claude's: the threads are added where a page's keys are expanded (`reports::expand_page`), which every caller goes through, where the alternative was for the hiding to queue one key for each enclosed page. 21 §2.5 gains the sentence.
