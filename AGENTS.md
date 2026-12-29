@@ -130,6 +130,15 @@ In a fresh Linux sandbox, run `eval "$(tools/dev_env.sh)"` first. It starts Post
 `TRIPLESPACE_TEST_DATABASE_URL` and the client-compatibility `PYTHON`, and warns if it had to
 fall back from the pinned Rust toolchain to stable.
 
+**Clear the build directory before it grows.** Cargo never deletes old build output, so a
+checkout's `target/debug` only grows, and on macOS a newly built test binary then takes minutes
+to start: the suite takes hours instead of minutes (`docs/testing/gotchas.md`). Run
+`cargo clean --profile dev` before the rebuild that follows a rebase onto `main`, a toolchain
+change or a change to the workspace's dependencies, when nearly everything recompiles anyway,
+and whenever `ls -f target/debug/deps | wc -l` is over 300,000 (a fresh build leaves about
+150,000). Not before every build, which would make each one a cold build. Never clean, and
+never start a second cargo command, while a build or a test run is going.
+
 Say which checks you ran and which you could not run (no Postgres, no browser, a stable
 toolchain instead of the pinned one), rather than calling the work verified. Without
 `TRIPLESPACE_TEST_DATABASE_URL` the database tests print "skipping" and pass vacuously.

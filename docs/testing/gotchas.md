@@ -17,12 +17,30 @@ strike what stops being true. Implementation status is not kept here (24 §15: `
   TRUE, INHERIT FALSE` (the roles must exist: run the tests once, or create them `NOLOGIN`). CI
   runs as the `postgres` superuser, which may set any role. `cargo test --workspace` stops at the
   first failing test binary; use `--no-fail-fast` to run the rest.
-- On James's Mac a test binary that was just built waits about a minute before its first run
-  (seen 2026-12-25: `sample` shows the process in `_dyld_start` at no CPU, then the tests take
-  milliseconds; the cause was not looked into). A binary that has run once starts at once. So
-  `cargo test --workspace --no-fail-fast`, some 120 binaries and the doc tests, takes over two
-  hours after a change near the bottom of the crate map, and the server's suite about one. Run
-  the crates a change touches and every crate that uses what it changed, and say which: two
+- **A `target/debug` that is never cleaned makes every new test binary slow to start on
+  macOS.** Cargo deletes no old output, and by 2026-12-28 `target/debug` on James's Mac held
+  4,459,745 files and 1.4 TiB, most of them in `target/debug/deps`. Gatekeeper (`syspolicyd`)
+  assesses a binary the first time it starts, one binary at a time, and the assessment's cost
+  grows with the folder the binary is in: the first start of a fresh copy of one 4.7 MB test
+  binary took 0.09 to 0.45 s in a small folder and 255 s in `target/debug/deps`, and its second
+  start 0.03 s. The process sits in `_dyld_start` at no CPU meanwhile (`sample`), and `ps`,
+  `ls` and `du` slow down while many are held. It was about a minute per binary on 2026-12-25
+  and four on 2026-12-28, when a full nextest run after a rebase was stopped at three hours
+  without having left the `scatter-*` crates. The remedy is `cargo clean --profile dev`
+  (AGENTS.md says when), which itself took 1 h 39 min at that size. After it the workspace
+  built cold in 1 min 51 s and the full nextest run, 2058 tests in 187 binaries, took 2 min
+  30 s, with about 150,000 files and 24 GiB in `target/debug` (most of the files are the
+  object files macOS keeps for debug information). `ls -f target/debug/deps | wc -l` counts
+  the folder without sorting it; `stat -f '%l'` stops at 65,535, and a plain `ls` or `du` there
+  can hang for minutes.
+- **A git command can make the next cargo command rebuild the server.** The build scripts of
+  `triplespace-server` and `triplespace-web` (`xtask/src/build_version.rs`) rerun when
+  `.git/HEAD`, `.git/index` or the current ref changes, and `git status` rewrites the index. So
+  after any commit, and often after a `git status`, cargo recompiles those two crates and
+  relinks every integration-test binary of the server, each of which is then a new binary to
+  start. Run no git command between a build and the end of the test run that uses it.
+- A run narrowed to some crates covers the crates a change touches and every crate that uses
+  what it changed, and the report says which: two
   changes to the headers `triplespace-cache-control` writes (2026-12-22 and 2026-12-24) left four
   of `triplespace-ui`'s site tests and a unit test of `triplespace-api-action` asserting the
   old values until 2026-12-25, because the runs named the crates edited and the server.
