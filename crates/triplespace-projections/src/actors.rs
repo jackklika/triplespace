@@ -2,7 +2,8 @@
 //! `view.account_link` from `actor` and `link-account` records, `view.group` from the
 //! registry's `group:` entries, `view.membership` and `actor.groups` from `membership`
 //! records, `view.block` from `block` records, `view.acl` from `acl` records, and
-//! `view.signing_key` from `key` records (07 §5.4).
+//! `view.signing_key` from `key` records (07 §5.4). Once it has written an ACL, the ACL
+//! projection calls the dispatch of the hiding for its step ([`crate::hiding`]; 03 §9.10).
 
 use crate::common::Partitions as _;
 use scatter_actors::acl::Acl;
@@ -19,6 +20,7 @@ use scatter_projection::{Applied, Backend, BoxFuture, Projection, Step};
 
 use crate::backend::PgCx;
 use crate::common::{content, layer_of, offset_db, quote, split_key, tenant_of, to_jsonb};
+use crate::hiding::{Hiding, Members};
 use scatter_log_postgres::PgClient;
 
 /// Payload types.
@@ -61,12 +63,18 @@ fn sql(e: &tokio_postgres::Error) -> String {
     crate::common::describe(e)
 }
 
-/// Rewrites a set's rows of `view.set_member` from its ACL record (03 §4.14), bumps the
-/// generation of each member added or removed and queues its tag for the purge consumers
-/// (03 §9.4, §9.6), and queues the entities among them for the update stream (09 §9.7).
-async fn set_members(cx: &PgCx, tenant: &str, set: u64, record: &Record) -> Result<(), String> {
+/// Rewrites a set's rows of `view.set_member` from its ACL record (03 §4.14), and returns
+/// its members as they were and as they are. The dispatch of the hiding bumps the
+/// generation of each member added or removed, queues its tag for the purge consumers
+/// (03 §9.4, §9.6) and queues the entities among them for the update stream (09 §9.7).
+async fn set_members(
+    cx: &PgCx,
+    tenant: &str,
+    set: u64,
+    record: &Record,
+) -> Result<(Members, Members), String> {
     let set = i64::try_from(set).map_err(|e| e.to_string())?;
-    let before: std::collections::BTreeSet<(String, String)> = cx
+    let before: Members = cx
         .query(
             "DELETE FROM view.set_member WHERE tenant = $1 AND set_id = $2
                  RETURNING kind, id",
@@ -77,7 +85,7 @@ async fn set_members(cx: &PgCx, tenant: &str, set: u64, record: &Record) -> Resu
         .into_iter()
         .map(|r| (r.get(0), r.get(1)))
         .collect();
-    let mut after = std::collections::BTreeSet::new();
+    let mut after = Members::new();
     if let Some(v) = content(record)? {
         let acl: Acl = cbor::from_value(v).map_err(|e| e.to_string())?;
         for m in &acl.members {
@@ -95,29 +103,7 @@ async fn set_members(cx: &PgCx, tenant: &str, set: u64, record: &Record) -> Resu
             after.insert((kind.to_string(), id));
         }
     }
-    // A member added or removed is shown or hidden by the set's ACL: its
-    // generation goes up, and no other member's does (03 §9.4, §9.6).
-    let touched: Vec<triplespace_cache_control::Subject> = before
-        .symmetric_difference(&after)
-        .filter_map(|(kind, id)| crate::moderation::member_subject(kind, id.clone()))
-        .collect();
-    let entities: Vec<String> = touched
-        .iter()
-        .filter_map(|s| match s {
-            triplespace_cache_control::Subject::Entity(id) => Some(id.clone()),
-            _ => None,
-        })
-        .collect();
-    crate::purges::bump(cx, tenant, &touched).await?;
-    // Their answers, and theirs alone, are tagged for the proxy: a page joining a set of
-    // 10,000 queues one tag, not 10,000 (03 §9.6: a set's purges are exact).
-    let tags = triplespace_cache_control::tags_of(&touched);
-    crate::moderation::queue_acl_purges(cx, tenant, &tags, record).await?;
-    // And the update stream removes or restores it, as it does for an entity's own
-    // restriction (09 §9.7; 0118 §8): the stream holds the public form.
-    let ids: Vec<&str> = entities.iter().map(String::as_str).collect();
-    crate::rdf_work::queue(cx, tenant, &ids).await?;
-    Ok(())
+    Ok((before, after))
 }
 
 /// A tenant's registry entry: its base and issuer code.
@@ -152,15 +138,6 @@ pub(crate) async fn unlink(cx: &PgCx, tenant: &str, record: &Record) -> Result<(
 pub struct ActorProjection {
     issuers: IssuerRegistry,
     farm: Farm,
-}
-
-/// Whether an `acl` record restricts `read`: such an ACL also withdraws, in the
-/// transaction that applies it, what its targets project (0116 A6).
-fn restricts_read(record: &Record) -> Result<bool, String> {
-    Ok(content(record)?.map(|v| to_jsonb(&v)).is_some_and(|j| {
-        j.get("restrictions")
-            .is_some_and(|r| r.get("read").is_some())
-    }))
 }
 
 impl ActorProjection {
@@ -714,19 +691,6 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for SigningKeyProjection {
 
 // --- ACLs ---------------------------------------------------------------------------
 
-/// The report work an ACL record makes (0047 §4.5): a read restriction changes what
-/// reports may list. A page's reaches that page and what it links to; a namespace's, a
-/// set's, the tenant's or the `pages` graph's, the whole tenant.
-fn report_key_of(target: &str) -> Option<String> {
-    use scatter_actors::acl::Target;
-    match Target::parse(target) {
-        Ok(Target::Page(p)) => Some(format!("page:{p}")),
-        Ok(Target::Namespace(_) | Target::Set(_) | Target::Tenant(_)) => Some("tenant".into()),
-        Ok(Target::Graph(g)) if g == "pages" => Some("tenant".into()),
-        _ => None,
-    }
-}
-
 /// `view.acl`: the current ACL per target; a `null` content retires it.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AclProjection;
@@ -808,27 +772,22 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for AclProjection {
                         .map_err(|e| sql(&e))?
                 }
             };
-            // What the ACL hides or shows again is projected accordingly (06 §7.2): a
-            // set's members as they were, here, and every target as it now is, below.
-            let parsed = scatter_actors::acl::Target::parse(target).ok();
-            if let Some(t @ scatter_actors::acl::Target::Set(_)) = &parsed {
-                crate::inverse::acl_changed(cx, &tenant, t, false).await?;
-            }
-            // A set's members, one row each, for the sets-of-a-target lookup (03 §4.14).
-            if let Some(scatter_actors::acl::Target::Set(set)) = parsed.clone() {
-                set_members(cx, &tenant, set, record).await?;
-            }
-            if let Some(t) = &parsed {
-                crate::inverse::acl_changed(cx, &tenant, t, restricts_read(record)?).await?;
+            // This step's handlers of a hiding, from the registry's list (03 §9.10): what
+            // the ACL hides or shows again is projected accordingly (06 §7.2), and the
+            // reports it changes are queued.
+            if let Ok(parsed) = scatter_actors::acl::Target::parse(target) {
+                let mut hiding = Hiding::new(&tenant, record, parsed);
+                // A set's members, one row each, for the sets-of-a-target lookup (03
+                // §4.14). The handlers run once the rows are written, and are given the
+                // members as they were: what those project is composed again too.
+                if let scatter_actors::acl::Target::Set(set) = hiding.target {
+                    (hiding.former, hiding.members) = set_members(cx, &tenant, set, record).await?;
+                }
+                crate::hiding::dispatch(cx, Step::Registry, &hiding).await?;
             }
             // Every process's L0 stops serving this tenant's ACLs and sets as of the old
             // epoch when this commits (03 §12.2; 0014 A39).
             crate::common::bump_l0_epoch(&*cx, &tenant).await?;
-            let report_key = report_key_of(target);
-            if let Some(k) = report_key {
-                let h = record.header();
-                crate::reports::queue(cx, &tenant, h.partition, h.offset, &[k].into()).await?;
-            }
             Ok(Applied::rows(usize::try_from(rows).unwrap_or(0)))
         })
     }

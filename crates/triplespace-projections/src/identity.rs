@@ -911,7 +911,18 @@ async fn local_record(
 ) -> Result<Applied, String> {
     let h = record.header();
     if h.payload_type == crate::actors::payload::ACL {
-        return acl_written(cx, tenant, record).await;
+        // This step's handler of a hiding, from the registry's list (03 §9.10):
+        // [`acl_written`].
+        let Some(target) = h
+            .key
+            .as_deref()
+            .and_then(|k| scatter_actors::acl::Target::parse(k).ok())
+        else {
+            return Ok(Applied::rows(0));
+        };
+        let hiding = crate::hiding::Hiding::new(tenant, record, target);
+        let shown = crate::hiding::dispatch(cx, Step::Clusters, &hiding).await?;
+        return Ok(Applied::rows(shown.rows));
     }
     let partition = scatter_log_postgres::ids::partition_to_db(h.partition);
     let offset = offset_db(record)?;
@@ -1497,8 +1508,14 @@ pub(crate) async fn component(
 /// the tenant's links names. The tenant's own ACL moves nothing: a private tenant's
 /// entities are as private as each other.
 ///
+/// This is the `identity` handler of a hiding (03 §9.10).
+///
 /// 0118 A7, A10.
-async fn acl_written(cx: &PgCx, tenant: &str, record: &Record) -> Result<Applied, String> {
+pub(crate) async fn acl_written(
+    cx: &PgCx,
+    tenant: &str,
+    record: &Record,
+) -> Result<Applied, String> {
     use scatter_actors::acl::{Acl, READ, SetMember, Target};
     let h = record.header();
     let Some(key) = h.key.as_deref() else {

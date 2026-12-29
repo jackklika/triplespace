@@ -20,22 +20,25 @@
 //! setting a projection does not resolve; the ACL writer resolves it and marks the record
 //! (`suppress: true` in the attestation map, [`marked_suppression`]).
 //!
-//! The log event each ACL record projects as is [`crate::activity`]'s. The cache purges of
-//! 09 §6.3 are queued here as each read ACL is applied, with the generation bumps of
-//! 03 §9.6 step 1; its search re-sends wait for that subsystem.
+//! The log event each ACL record projects as is [`crate::activity`]'s. All of the above is
+//! the `moderation` handler of a hiding (`flag`), which the projection calls through the
+//! dispatch of its step ([`crate::hiding`]; 03 §9.10). What each read ACL makes stale is
+//! reported to that dispatch, which queues the cache purges of 09 §6.3 with the generation
+//! bumps of 03 §9.6 step 1; its search re-sends wait for that subsystem.
 
 use scatter_actors::acl::{Acl, ReadKind, Target};
 use scatter_log::header::Header;
 use scatter_log::record::Record;
 use scatter_log_postgres::PgClient;
 use scatter_projection::{Applied, Backend, BoxFuture, Projection, Step};
-use triplespace_cache_control::{Subject, Tag, tags_of};
+use triplespace_cache_control::{Subject, Tag};
 
 use scatter_log::cbor::Value;
 
 use crate::actors::payload;
 use crate::backend::PgCx;
 use crate::common::{attestation, content, tenant_of, to_jsonb};
+use crate::hiding::{Hiding, Shown};
 
 fn sql(e: &tokio_postgres::Error) -> String {
     crate::common::describe(e)
@@ -118,71 +121,94 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for ModerationProjection {
                 .as_deref()
                 .ok_or("an acl record is keyed by its target")?;
             let target = Target::parse(key).map_err(|e| e.to_string())?;
-            let json = content(record)?.map(|v| to_jsonb(&v));
-            let acl: Option<Acl> = match &json {
-                Some(j) => Some(serde_json::from_value(j.clone()).map_err(|e| e.to_string())?),
-                None => None,
-            };
-            let mut talk = None;
-            let rows = match &target {
-                Target::Page(id) => {
-                    let (rows, t) = page(cx, &tenant, *id, acl.as_ref()).await?;
-                    talk = t;
-                    // A deleted page's file versions are unreadable and still count
-                    // (12 §5.3).
-                    if let Ok(page_id) = i64::try_from(*id) {
-                        let at = crate::common::time_of(h.appended_at);
-                        crate::files::page_changed(cx, &tenant, page_id, at).await?;
-                    }
-                    rows
-                }
-                Target::Entity(id) => {
-                    let deleted = acl.as_ref().is_some_and(deletes);
-                    let n = crate::entities::set_deleted(cx, &tenant, id, deleted).await?;
-                    // A read restriction changes what the public form holds, with or
-                    // without a deletion: the stream removes or restores it (02 §6.3).
-                    crate::rdf_work::queue(cx, &tenant, &[id.as_str()]).await?;
-                    n
-                }
-                Target::Record { partition, offset } => {
-                    let own = crate::activity::own_visibility(cx, *partition, *offset).await?;
-                    let suppressed = marked_suppression(record);
-                    let v = own | acl.as_ref().map_or(0, |a| visibility_bits(a, suppressed));
-                    let p = scatter_log_postgres::ids::partition_to_db(*partition);
-                    let o = i64::try_from(*offset).map_err(|e| e.to_string())?;
-                    crate::activity::set_visibility(cx, &tenant, p, o, v).await?
-                        // The same bits on the record's file version, where it is one.
-                        + crate::files::set_visibility(
-                            cx,
-                            &tenant,
-                            p,
-                            o,
-                            v,
-                            crate::common::time_of(h.appended_at),
-                        )
-                        .await?
-                }
-                _ => 0,
-            };
-            // What the ACL makes stale (03 §9.6; 0056 §7): every ACL record is a read
-            // restriction written, changed or retired, or a protection, which purges
-            // nothing. The hidden set is decided per request, so the purge is for the
-            // layers that hold public forms: a proxy's tags, and the tenant epoch.
-            let now = json.as_ref().and_then(read_part);
-            let before = read_before(cx, h.partition, key, h.offset).await?;
-            if now.is_some() || before.is_some() {
-                // A set whose restriction is as it was changed its members only, and those
-                // were bumped and tagged where the members are written (crate::actors).
-                let restriction_changed = now != before;
-                purge(cx, &tenant, &target, talk, restriction_changed, record).await?;
-            }
-            Ok(Applied::rows(usize::try_from(rows).unwrap_or(0)))
+            // This step's handlers of a hiding, from the registry's list (03 §9.10): the
+            // flags below ([`flag`]), and the update stream's queue.
+            let hiding = Hiding::new(&tenant, record, target);
+            let shown = crate::hiding::dispatch(cx, Step::Sources, &hiding).await?;
+            Ok(Applied::rows(shown.rows))
         })
     }
 
     fn reset<'a>(&'a self, _: &'a mut PgCx, _: u64) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async { Ok(()) })
     }
+}
+
+/// The `moderation` handler of a hiding (03 §9.10): sets the flags an ACL on a page, an
+/// entity or a record stores (`view.page.deleted` and a reserved title, the talk page's
+/// with it; `view.entity.deleted`; the visibility bits of an activity row and of its file
+/// version), and reports what the ACL makes stale ([`stale`]).
+///
+/// # Errors
+///
+/// A content that does not decode, or the database's.
+pub(crate) async fn flag(cx: &PgCx, hiding: &Hiding<'_>, shown: &mut Shown) -> Result<(), String> {
+    let (tenant, record, target) = (hiding.tenant, hiding.record, &hiding.target);
+    let h = record.header();
+    let key = h
+        .key
+        .as_deref()
+        .ok_or("an acl record is keyed by its target")?;
+    let json = content(record)?.map(|v| to_jsonb(&v));
+    let acl: Option<Acl> = match &json {
+        Some(j) => Some(serde_json::from_value(j.clone()).map_err(|e| e.to_string())?),
+        None => None,
+    };
+    let mut talk = None;
+    let rows = match target {
+        Target::Page(id) => {
+            let (rows, t) = page(cx, tenant, *id, acl.as_ref()).await?;
+            talk = t;
+            // A deleted page's file versions are unreadable and still count
+            // (12 §5.3).
+            if let Ok(page_id) = i64::try_from(*id) {
+                let at = crate::common::time_of(h.appended_at);
+                crate::files::page_changed(cx, tenant, page_id, at).await?;
+            }
+            rows
+        }
+        Target::Entity(id) => {
+            let deleted = acl.as_ref().is_some_and(deletes);
+            let n = crate::entities::set_deleted(cx, tenant, id, deleted).await?;
+            // A read restriction changes what the public form holds, with or
+            // without a deletion: the stream removes or restores it (02 §6.3).
+            shown.stream.push(id.clone());
+            n
+        }
+        Target::Record { partition, offset } => {
+            let own = crate::activity::own_visibility(cx, *partition, *offset).await?;
+            let suppressed = marked_suppression(record);
+            let v = own | acl.as_ref().map_or(0, |a| visibility_bits(a, suppressed));
+            let p = scatter_log_postgres::ids::partition_to_db(*partition);
+            let o = i64::try_from(*offset).map_err(|e| e.to_string())?;
+            crate::activity::set_visibility(cx, tenant, p, o, v).await?
+                // The same bits on the record's file version, where it is one.
+                + crate::files::set_visibility(
+                    cx,
+                    tenant,
+                    p,
+                    o,
+                    v,
+                    crate::common::time_of(h.appended_at),
+                )
+                .await?
+        }
+        _ => 0,
+    };
+    shown.rows += usize::try_from(rows).unwrap_or(0);
+    // What the ACL makes stale (03 §9.6; 0056 §7): every ACL record is a read
+    // restriction written, changed or retired, or a protection, which purges
+    // nothing. The hidden set is decided per request, so the purge is for the
+    // layers that hold public forms: a proxy's tags, and the tenant epoch.
+    let now = json.as_ref().and_then(read_part);
+    let before = read_before(cx, h.partition, key, h.offset).await?;
+    if now.is_some() || before.is_some() {
+        // A set whose restriction is as it was changed its members only, and those
+        // are bumped and tagged at the step that writes the members (crate::actors).
+        let restriction_changed = now != before;
+        stale(cx, tenant, target, talk, restriction_changed, shown).await?;
+    }
+    Ok(())
 }
 
 /// What of an ACL's content restricts reading: its `read` restriction and its
@@ -214,50 +240,47 @@ async fn read_before(
     Ok(content(&r)?.and_then(|v| read_part(&to_jsonb(&v))))
 }
 
-/// Makes stale what a read ACL on `target` changes (03 §9.6): it bumps the generation of
-/// the entities and pages whose public form it changes ([`crate::generation`]), so no
-/// cache key for the old form is reachable, and queues their tags for the proxy. The
+/// Reports what a read ACL on `target` makes stale (03 §9.6), for the dispatch of the
+/// hiding to bump and tag ([`crate::hiding::dispatch`]): the entities and pages whose
+/// public form it changes, whose generations go up so that no cache key for the old form
+/// is reachable, and whose tags are queued for the proxy. The
 /// target's own tag goes with them; a statement's entity, and a record's page or entity,
 /// are tagged too, since their answers carry those tags and not the statement's or the
-/// record's. A namespace, a graph or the tenant bumps the tenant's visibility epoch instead,
+/// record's. A namespace, a graph or the tenant moves the tenant's visibility epoch instead,
 /// beside the tenant's tag, `tenant:{slug}`, which every public answer of the tenant
-/// carries, so that the proxy drops what the epoch makes unreachable in L1 (0014 A36); a
-/// set bumps and tags every member when its restriction changed, and otherwise only its
-/// own tag, since the members it added or removed are bumped and tagged where the members
-/// are written (crate::actors); a property bumps every entity that uses it and queues
+/// carries, so that the proxy drops what the epoch makes unreachable in L1 (0014 A36),
+/// and, for a namespace or a graph whose `read` restriction changed, the update stream
+/// begins a new epoch, with no entity queued (09 §9.7; 0118 A11); a
+/// set reports every member when its restriction changed, and otherwise only its
+/// own tag, since the members it added or removed are bumped and tagged at the step that
+/// writes them (crate::actors); a property bumps every entity that uses it and queues
 /// the tenant's tag rather than one per entity (0014 A37); an actor bumps nothing, since
 /// no entity or page is the account, and queues the tenant's tag beside its own, since
 /// the answers that show an account carry their own subjects' tags and none the
 /// account's (0014 A50). `talk` is the talk page whose deletion the ACL changed with its
 /// page, if any.
-async fn purge(
+async fn stale(
     cx: &PgCx,
     tenant: &str,
     target: &Target,
     talk: Option<i64>,
     restriction_changed: bool,
-    record: &Record,
+    shown: &mut Shown,
 ) -> Result<(), String> {
-    let mut tags: Vec<Tag> = Vec::new();
     match target {
         Target::Page(p) => {
-            let subjects: Vec<Subject> = std::iter::once(Subject::Page(*p))
-                .chain(talk.and_then(|t| u64::try_from(t).ok()).map(Subject::Page))
-                .collect();
-            crate::purges::bump(cx, tenant, &subjects).await?;
-            tags.extend(tags_of(&subjects));
+            shown.subjects.push(Subject::Page(*p));
+            shown
+                .subjects
+                .extend(talk.and_then(|t| u64::try_from(t).ok()).map(Subject::Page));
         }
-        Target::Entity(e) => {
-            let subjects = [Subject::Entity(e.clone())];
-            crate::purges::bump(cx, tenant, &subjects).await?;
-            tags.extend(tags_of(&subjects));
-        }
+        Target::Entity(e) => shown.subjects.push(Subject::Entity(e.clone())),
         Target::Actor(a) => {
-            tags.push(Tag::Actor(a.to_string()));
+            shown.tags.push(Tag::Actor(a.to_string()));
             // A history, a thread, a diff and the account's own pages show the account
             // and are kept by a proxy under their subjects' tags and the tenant's: the
             // tenant's is the one that reaches them all (03 §9.6; 0014 A50).
-            tags.push(Tag::Tenant(tenant.to_owned()));
+            shown.tags.push(Tag::Tenant(tenant.to_owned()));
         }
         Target::Record { partition, offset } => {
             // The record, the page or entity it was written to and, for an upload's, the
@@ -269,31 +292,32 @@ async fn purge(
             // each is bumped and tagged as the thread is, by the function an erasure
             // calls for the same (0127 A7; 0019 A45; 03 §9.10).
             crate::purges::listed(cx, tenant, &mut subjects).await?;
-            crate::purges::bump(cx, tenant, &subjects).await?;
-            tags.extend(tags_of(&subjects));
+            shown.subjects.extend(subjects);
         }
         Target::Namespace(n) => {
-            tags.push(Tag::Ns(*n));
-            tags.push(Tag::Tenant(tenant.to_owned()));
-            coarse(cx, tenant, restriction_changed).await?;
+            shown.tags.push(Tag::Ns(*n));
+            shown.tags.push(Tag::Tenant(tenant.to_owned()));
+            shown.epoch = true;
+            shown.refill |= restriction_changed;
         }
         Target::Tenant(t) => {
-            tags.push(Tag::Tenant(t.clone()));
+            shown.tags.push(Tag::Tenant(t.clone()));
             if t.as_str() != tenant {
-                tags.push(Tag::Tenant(tenant.to_owned()));
+                shown.tags.push(Tag::Tenant(tenant.to_owned()));
             }
-            bump_epoch(cx, tenant).await?;
+            shown.epoch = true;
         }
         Target::Graph(g) => {
-            tags.push(Tag::Graph(g.clone()));
-            tags.push(Tag::Tenant(tenant.to_owned()));
-            coarse(cx, tenant, restriction_changed).await?;
+            shown.tags.push(Tag::Graph(g.clone()));
+            shown.tags.push(Tag::Tenant(tenant.to_owned()));
+            shown.epoch = true;
+            shown.refill |= restriction_changed;
         }
         Target::Set(id) => {
-            tags.push(Tag::Set(id.to_string()));
+            shown.tags.push(Tag::Set(id.to_string()));
             // A set whose restriction is as it was changed its members only: those added
-            // or removed are bumped and tagged where the members are written
-            // (crate::actors), and no other member's answer changed, so none is tagged
+            // or removed are bumped and tagged at the step that writes the members
+            // (crate::actors), and no other member's answer changed, so none is reported
             // here (03 §9.6: a set's purges are exact).
             if restriction_changed {
                 let members = cx
@@ -303,40 +327,33 @@ async fn purge(
                     )
                     .await
                     .map_err(|e| sql(&e))?;
-                let subjects: Vec<Subject> = members
-                    .iter()
-                    .filter_map(|m| member_subject(&m.get::<_, String>(0), m.get(1)))
-                    .collect();
-                crate::purges::bump(cx, tenant, &subjects).await?;
-                tags.extend(tags_of(&subjects));
-                // The update stream holds the public form of each member, which the
-                // set's restriction has just changed (09 §9.7; 0118 §8).
-                let ids: Vec<&str> = subjects
-                    .iter()
-                    .filter_map(|s| match s {
-                        Subject::Entity(id) => Some(id.as_str()),
-                        _ => None,
-                    })
-                    .collect();
-                crate::rdf_work::queue(cx, tenant, &ids).await?;
+                for m in &members {
+                    let Some(subject) = member_subject(&m.get::<_, String>(0), m.get(1)) else {
+                        continue;
+                    };
+                    // The update stream holds the public form of each member, which the
+                    // set's restriction has just changed (09 §9.7; 0118 §8).
+                    if let Subject::Entity(id) = &subject {
+                        shown.stream.push(id.clone());
+                    }
+                    shown.subjects.push(subject);
+                }
             }
         }
         Target::Statement(guid) => {
-            tags.push(Tag::Statement(guid.clone()));
-            if let Some(entity) = crate::generation::statement_entity(guid) {
-                let subjects = [Subject::Entity(entity)];
-                crate::purges::bump(cx, tenant, &subjects).await?;
-                tags.extend(tags_of(&subjects));
-            }
+            shown.tags.push(Tag::Statement(guid.clone()));
+            shown
+                .subjects
+                .extend(crate::generation::statement_entity(guid).map(Subject::Entity));
         }
         Target::Property(property) => {
-            tags.push(Tag::Property(property.clone()));
+            shown.tags.push(Tag::Property(property.clone()));
             crate::generation::bump_users_of(cx, tenant, property).await?;
-            tags.push(Tag::Tenant(tenant.to_owned()));
+            shown.tags.push(Tag::Tenant(tenant.to_owned()));
         }
-        Target::Blob(takedown) => tags.push(Tag::Takedown(*takedown)),
+        Target::Blob(takedown) => shown.tags.push(Tag::Takedown(*takedown)),
     }
-    queue_acl_purges(cx, tenant, &tags, record).await
+    Ok(())
 }
 
 /// A set's member as the subject its answers are about: an entity by its ID, a page by
@@ -366,19 +383,9 @@ pub(crate) async fn queue_acl_purges(
     .await
 }
 
-/// What a restriction on a namespace or on a graph does in place of reaching each thing
-/// under it: the tenant's visibility epoch moves (03 §9.6) and, where the `read`
-/// restriction changed, the update stream begins a new epoch, with no entity queued (09
-/// §9.7; 0118 A11).
-async fn coarse(cx: &PgCx, tenant: &str, restriction_changed: bool) -> Result<(), String> {
-    bump_epoch(cx, tenant).await?;
-    if restriction_changed {
-        crate::rdf_work::refill(cx, tenant).await?;
-    }
-    Ok(())
-}
-
-async fn bump_epoch(cx: &PgCx, tenant: &str) -> Result<(), String> {
+/// Moves the tenant's visibility epoch (03 §9.6): what a restriction on a namespace, on a
+/// graph or on the tenant does in place of reaching each thing under it.
+pub(crate) async fn bump_epoch(cx: &PgCx, tenant: &str) -> Result<(), String> {
     cx.execute(
         "INSERT INTO ops.visibility_epoch (tenant, epoch) VALUES ($1, 1)
          ON CONFLICT (tenant) DO UPDATE SET epoch = ops.visibility_epoch.epoch + 1",

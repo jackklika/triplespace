@@ -251,6 +251,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0126 A38](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a38-an-erasure-takes-the-file-of-every-job-of-its-tenant-that-a-runner-holds) | 2026-12-27 | An erasure takes the file of every job of its tenant that a runner holds |
 | [0126 A39](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a39-every-table-is-declared-and-a-deletion-the-blob-store-keeps-refusing-is-seen) | 2026-12-28 | Every table is declared, and a deletion the blob store keeps refusing is seen |
 | [0126 A40](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a40-the-erasure-calls-its-handlers-from-the-registrys-list) | 2026-12-28 | The erasure calls its handlers from the registry's list |
+| [0126 A42](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a42-how-the-dispatch-of-a-hiding-calls-its-handlers) | 2026-12-28 | How the dispatch of a hiding calls its handlers |
 | [0127 A1](0127-one-cache-policy-for-every-response.md#a1-the-policy-and-tag-types-and-the-check-before-any-route-uses-them) | 2026-12-22 | The policy and tag types and the check, before any route uses them |
 | [0127 A2](0127-one-cache-policy-for-every-response.md#a2-the-l1-purge-reads-a-tag-by-its-type) | 2026-12-22 | The L1 purge reads a tag by its type |
 | [0127 A3](0127-one-cache-policy-for-every-response.md#a3-the-one-writer-with-the-private-and-unstorable-answers-on-it) | 2026-12-22 | The one writer, with the private and unstorable answers on it |
@@ -686,7 +687,6 @@ Every unsettled question in every ADR (24 §8), with its first sentence. Settle 
 | [0125 Q5](0125-hybrid-signatures.md) | The default for `--classical-until` | §6 leaves it unset. |
 | [0125 Q6](0125-hybrid-signatures.md) | Federation | ActivityPub's HTTP Signatures are RSA and outside this project's control; §6 says what a kept one is worth. |
 | [0125 Q7](0125-hybrid-signatures.md) | The instance's own recovery | 0081 Q4 asks whether the instance `config` chain should have recovery keys. |
-| [0126 Q7](0126-every-store-says-how-erasure-and-hiding-reach-it.md) | Which projection dispatches a hiding, and at which step | §2 has the moderation projection call one handler for each entry whose `hide` is `flag`. |
 | [0130 Q1](0130-leaving-for-mediawiki.md) | The item of a page's statements | §8 keeps the numbers and the namespace; what ties the item to its page is to be settled when page statements are built (0038 §2). |
 | [0130 Q2](0130-leaving-for-mediawiki.md) | Federated Items | Whether, once Triplespace's reference version is 1.47 or later, a value that names an item of Wikidata's is written by its URL instead of a stand-in. |
 | [0130 Q3](0130-leaving-for-mediawiki.md) | Files | The dump carries File pages and counts the files, but not their bytes. |

@@ -22,6 +22,10 @@
 //! `triplespace-api-ingest` calls it. [`check_handlers`] holds the list against the
 //! registries both ways.
 //!
+//! The same list says how each handler that an entry names for a hiding
+//! (`hide = { flag = … }`) is run, and [`crate::hiding::dispatch`] calls those, a step of
+//! the pipeline at a time.
+//!
 //! The erase route reaches the revisions of a tenant's `local` and `pages` partitions
 //! ([`reached`]). A page record's text is its `text` part, which may be erased but on the
 //! page's latest revision, since the page's text, links and categories are drawn from it,
@@ -43,7 +47,7 @@ use std::sync::OnceLock;
 use scatter_log::body::{ATTESTATION, COMMENT, CONTENT};
 use scatter_log::record::Record;
 use scatter_log_postgres::PgClient;
-use scatter_projection::BoxFuture;
+use scatter_projection::{BoxFuture, Step};
 use scatter_wikibase_ids::{IdForm, TriplespaceId};
 use scatter_wikibase_model::id::EntityId;
 use serde_json::{Value as Json, json};
@@ -417,6 +421,27 @@ pub enum Rederive {
     Above(Above),
 }
 
+/// A queue a hiding fills for a handler that a worker of its own crate runs. The dispatch
+/// of a hiding matches on this with no catch-all arm ([`crate::hiding::dispatch`]), so a
+/// queue added here does not compile until the dispatch fills it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Queue {
+    /// The update stream's work ([`crate::rdf_work`]): each entity whose public form
+    /// changed, or a new epoch of the stream (09 §9.7; 0118 A11).
+    Stream,
+}
+
+/// How a handler is run for a hiding (03 §9.10).
+#[derive(Debug, Clone, Copy)]
+pub enum Flag {
+    /// By this function, which the projection that applies an `acl` record at this step
+    /// of the pipeline calls through [`crate::hiding::dispatch`].
+    Here(Step, crate::hiding::Run),
+    /// By a worker of the handler's own crate, a crate above this one, from the work the
+    /// dispatch queues for it at whichever step a handler reports some.
+    Queued(Queue),
+}
+
 /// A handler the registries name (03 §9.9, §9.10): the module that rewrites a table's rows
 /// from the log for an erasure, or sets its stored flag for a hiding.
 #[derive(Debug, Clone, Copy)]
@@ -427,14 +452,28 @@ pub struct Handler {
     pub krate: &'static str,
     /// What it does for an erasure, where an entry may name it for one.
     pub rederive: Option<Rederive>,
-    /// Whether an entry may name it for a hiding.
-    pub flags: bool,
+    /// What it does for a hiding, where an entry may name it for one.
+    pub flag: Option<Flag>,
 }
 
-/// The handlers of this crate, each a module of it, in the order an erasure calls them:
-/// the list fails to compile when a module is renamed or removed, and when one that
-/// re-derives has no function of its name among [`run`]'s.
+/// The handlers of this crate, each a module of it, in the order an erasure calls them
+/// and, step by step, a hiding: the list fails to compile when a module is renamed or
+/// removed, when one that re-derives has no function of its name among [`run`]'s, and
+/// when one that flags has none among [`crate::hiding`]'s.
 macro_rules! handlers {
+    (@flag $module:ident false) => {
+        None
+    };
+    (@flag $module:ident $step:ident) => {{
+        fn boxed<'a>(
+            cx: &'a PgCx,
+            hiding: &'a crate::hiding::Hiding<'a>,
+            shown: &'a mut crate::hiding::Shown,
+        ) -> BoxFuture<'a, Result<(), String>> {
+            Box::pin(crate::hiding::run::$module(cx, hiding, shown))
+        }
+        Some(Flag::Here(Step::$step, boxed))
+    }};
     (@run $module:ident true) => {{
         fn boxed<'a>(
             cx: &'a PgCx,
@@ -448,21 +487,25 @@ macro_rules! handlers {
     (@run $module:ident false) => {
         None
     };
-    ($($module:ident: $rederives:tt, $flags:literal;)*) => {
+    ($($module:ident: $rederives:tt, $flags:tt;)*) => {
         $(#[allow(unused_imports)] use crate::$module as _;)*
         const HERE: &[Handler] = &[$(Handler {
             name: stringify!($module),
             krate: "triplespace-projections",
             rederive: handlers!(@run $module $rederives),
-            flags: $flags,
+            flag: handlers!(@flag $module $flags),
         }),*];
     };
 }
 
+// Each handler: whether it re-derives for an erasure, and the step of the pipeline whose
+// projection calls it for a hiding, or `false`.
+//
 // The order is the erasure's (03 §9.10): a record's own rows first; then the identity
 // tables, before the entities they joined are folded, their cursors set back and their
 // rows composed; a page's rows; and the stored reports last, from the keys the others
-// left.
+// left. A hiding calls the handlers of one step at a time, in this order too: at the
+// registry step what the ACL's targets project, then the reports.
 handlers! {
     activity: true, false;
     actors: true, false;
@@ -470,14 +513,14 @@ handlers! {
     jobs: true, false;
     threads: true, false;
     files: true, false;
-    identity: true, true;
+    identity: true, Clusters;
     revision_state: true, false;
     sources: true, false;
     entities: true, false;
     pages: true, false;
-    reports: true, true;
-    inverse: false, true;
-    moderation: false, true;
+    inverse: false, Registry;
+    reports: true, Registry;
+    moderation: false, Sources;
 }
 
 /// The handlers of the crates above this one, which own what they rewrite: the accounts
@@ -488,19 +531,19 @@ const ABOVE: &[Handler] = &[
         name: "bindings",
         krate: "triplespace-accounts",
         rederive: Some(Rederive::Above(Above::Bindings)),
-        flags: false,
+        flag: None,
     },
     Handler {
         name: "logins",
         krate: "triplespace-accounts",
         rederive: Some(Rederive::Above(Above::Logins)),
-        flags: false,
+        flag: None,
     },
     Handler {
         name: "updates",
         krate: "triplespace-rdf",
         rederive: Some(Rederive::Above(Above::Updates)),
-        flags: true,
+        flag: Some(Flag::Queued(Queue::Stream)),
     },
 ];
 
@@ -548,7 +591,7 @@ pub fn check_handlers() -> Result<(), String> {
             if *erasure {
                 h.rederive.is_some()
             } else {
-                h.flags
+                h.flag.is_some()
             }
         });
         if !does {
@@ -561,7 +604,7 @@ pub fn check_handlers() -> Result<(), String> {
     for h in handlers() {
         for (does, erasure, what) in [
             (h.rederive.is_some(), true, "rederive"),
-            (h.flags, false, "flag"),
+            (h.flag.is_some(), false, "flag"),
         ] {
             if does && !named.iter().any(|(_, n, e)| n == h.name && *e == erasure) {
                 return Err(format!("no entry names `{}` for `{what}`", h.name));
@@ -1252,7 +1295,7 @@ fn entity_of(record: &Record) -> Option<EntityId> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     // 0126 §1 (A28); 03 §9.9: the registries and the handlers agree, and each handler of
@@ -1264,12 +1307,12 @@ mod tests {
         assert_eq!(here.len(), 14);
         assert!(here.contains(&"activity") && here.contains(&"moderation"));
         let activity = handlers().find(|h| h.name == "activity").unwrap();
-        assert!(activity.rederive.is_some() && !activity.flags);
+        assert!(activity.rederive.is_some() && activity.flag.is_none());
     }
 
     /// A change set, a page record or a thread's record at offset 7 of partition 3, with
     /// the parts of `erased` gone.
-    fn target(payload: &str, key: Option<&str>, erased: &[usize]) -> Record {
+    pub(crate) fn target(payload: &str, key: Option<&str>, erased: &[usize]) -> Record {
         use scatter_log::body::{Body, Part as BodyPart};
         use scatter_log::cbor::Value;
         let text = Value::text("words");
