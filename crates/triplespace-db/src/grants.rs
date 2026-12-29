@@ -96,6 +96,8 @@ REVOKE ALL ON FUNCTION ops.ip_block_set(text, text, text[], text, text, timestam
 GRANT EXECUTE ON FUNCTION ops.ip_block_set(text, text, text[], text, text, timestamptz, boolean, boolean), ops.ip_block_for(text, text), ops.ip_block_list(text, text), ops.ip_block_lift(text, text, bigint) TO ts_server, ts_accounts;
 GRANT MAINTAIN ON ALL TABLES IN SCHEMA log, view TO ts_server;
 ALTER DEFAULT PRIVILEGES IN SCHEMA log, view GRANT MAINTAIN ON TABLES TO ts_server;
+GRANT MAINTAIN ON ALL TABLES IN SCHEMA private TO ts_accounts;
+ALTER DEFAULT PRIVILEGES IN SCHEMA private GRANT MAINTAIN ON TABLES TO ts_accounts;
 REVOKE INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA log FROM ts_notify, ts_federation;
 REVOKE USAGE, UPDATE ON ALL SEQUENCES IN SCHEMA log FROM ts_notify, ts_federation;
 REVOKE UPDATE, DELETE ON ALL TABLES IN SCHEMA log FROM ts_server, ts_accounts;

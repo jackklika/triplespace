@@ -687,10 +687,17 @@ async fn run() -> Result<()> {
         app.pool().clone(),
         purge_consumers,
     ));
-    // The erasure worker (01 §5.2; 0013 A121): the tables an erasure left old row versions
-    // in are vacuumed as soon as it commits, not when autovacuum next comes to them.
+    // The erasure worker (01 §5.2; 0013 A121, A130): the tables an erasure left old row
+    // versions in are vacuumed as soon as it commits, not when autovacuum next comes to
+    // them. The public API's role vacuums those of `log` and `view`, and the accounts
+    // service's those of `private`, which the first has no privilege on.
     tokio::spawn(triplespace_projections::vacuum::run_forever(
         app.pool().clone(),
+        triplespace_projections::vacuum::PUBLIC,
+    ));
+    tokio::spawn(triplespace_projections::vacuum::run_forever(
+        app.accounts_pool().clone(),
+        triplespace_projections::vacuum::PRIVATE,
     ));
     // The job that destroys bytes (12 §5.3): a hash an erasure left with no reference is
     // deleted as soon as the erasure commits, and the sweeps of lapsed stash entries and

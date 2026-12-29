@@ -266,21 +266,9 @@ async fn purge(
                 crate::purges::subjects_of_record(cx, tenant, *partition, *offset).await?;
             // A post's record is written to its thread, and the talk pages that list the
             // thread draw its posts in their own answers, their histories among them:
-            // each is bumped and tagged as the thread is, as an erasure does (0127 A7;
-            // 0019 A45).
-            let mut listing = Vec::new();
-            for s in &subjects {
-                if let Subject::Page(thread) = s {
-                    for talk in crate::threads::talks(cx, tenant, *thread).await? {
-                        listing.extend(u64::try_from(talk).ok().map(Subject::Page));
-                    }
-                }
-            }
-            for talk in listing {
-                if !subjects.contains(&talk) {
-                    subjects.push(talk);
-                }
-            }
+            // each is bumped and tagged as the thread is, by the function an erasure
+            // calls for the same (0127 A7; 0019 A45; 03 §9.10).
+            crate::purges::listed(cx, tenant, &mut subjects).await?;
             crate::purges::bump(cx, tenant, &subjects).await?;
             tags.extend(tags_of(&subjects));
         }
@@ -376,11 +364,6 @@ pub(crate) async fn queue_acl_purges(
         Some((h.partition, h.offset)),
     )
     .await
-}
-
-/// A page's tag (03 §10.5), from its ID as the views hold it.
-pub(crate) fn page_tag(page: i64) -> Result<Tag, String> {
-    Ok(Tag::Page(u64::try_from(page).map_err(|e| e.to_string())?))
 }
 
 /// What a restriction on a namespace or on a graph does in place of reaching each thing

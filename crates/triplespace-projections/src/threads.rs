@@ -342,10 +342,16 @@ pub(crate) async fn unauthor(cx: &PgCx, tenant: &str, record: &Record) -> Result
 /// newest record of the threads still counted there (`view.talk_page_thread`), or, where
 /// this was the only thread whose records named it, goes too: a rebuild would not mint it.
 /// A board, which is a page of its own, keeps its page row either way. Returns the talk
-/// pages, whose listings changed. The links its posts wrote went with their text
-/// ([`relink`]).
-pub(crate) async fn clear(cx: &PgCx, tenant: &str, thread: u64) -> Result<Vec<i64>, String> {
+/// pages, whose listings changed, and the keys of the stored reports that listed what
+/// went, for the erasure's `reports` handler to recompute (03 §9.10). The links its posts
+/// wrote went with their text ([`relink`]).
+pub(crate) async fn clear(
+    cx: &PgCx,
+    tenant: &str,
+    thread: u64,
+) -> Result<(Vec<i64>, std::collections::BTreeSet<String>), String> {
     let id = i64_of(thread)?;
+    let mut reported = std::collections::BTreeSet::new();
     let talks: Vec<i64> = cx
         .query(
             "DELETE FROM view.talk_page_thread WHERE tenant = $1 AND thread_id = $2
@@ -370,9 +376,9 @@ pub(crate) async fn clear(cx: &PgCx, tenant: &str, thread: u64) -> Result<Vec<i6
             crate::pages::set_talk_latest(cx, tenant, *talk, (r.get(0), r.get(1), r.get(2)))
                 .await?;
         } else {
-            // The reports that listed the talk page lose it with its row, here and not
-            // when the worker next runs (03 §9.6; 0126 A7).
-            let reported = crate::reports::keys_of_page(cx, tenant, *talk).await?;
+            // The reports that listed the talk page lose it with its row, in the
+            // erasure's unit of work and not when the worker next runs (03 §9.6; 0126 A7).
+            reported.extend(crate::reports::keys_of_page(cx, tenant, *talk).await?);
             cx.execute(
                 "DELETE FROM view.talk_page WHERE tenant = $1 AND page_id = $2",
                 &[&tenant, talk],
@@ -380,7 +386,6 @@ pub(crate) async fn clear(cx: &PgCx, tenant: &str, thread: u64) -> Result<Vec<i6
             .await
             .map_err(|e| sql(&e))?;
             crate::pages::drop_talk(cx, tenant, *talk).await?;
-            crate::reports::recompute(cx, tenant, &reported).await?;
         }
     }
     for q in [
@@ -390,8 +395,8 @@ pub(crate) async fn clear(cx: &PgCx, tenant: &str, thread: u64) -> Result<Vec<i6
     ] {
         cx.execute(q, &[&tenant, &id]).await.map_err(|e| sql(&e))?;
     }
-    crate::pages::clear(cx, tenant, thread).await?;
-    Ok(talks)
+    reported.extend(crate::pages::clear(cx, tenant, thread).await?);
+    Ok((talks, reported))
 }
 
 /// The talk pages that list a thread, or ever did (`view.thread_attachment`,
@@ -415,14 +420,15 @@ pub(crate) async fn talks(cx: &PgCx, tenant: &str, thread: u64) -> Result<Vec<i6
 }
 
 /// Writes a thread's links again from the text its posts still hold, after an erasure
-/// took some of it, as a rebuild derives them (01 §5.3; 0019 A43). The reports that list
-/// the titles it named are recomputed here, not queued (03 §9.6; 0126 A7).
+/// took some of it, as a rebuild derives them (01 §5.3; 0019 A43). Returns the keys of the
+/// reports that list the titles it named, which the erasure's `reports` handler
+/// recomputes in the same unit of work, not a worker later (03 §9.6, §9.10; 0126 A7).
 pub(crate) async fn relink(
     cx: &PgCx,
     tenant: &str,
     partition: u64,
     thread: u64,
-) -> Result<(), String> {
+) -> Result<std::collections::BTreeSet<String>, String> {
     const TITLE: i16 = crate::common::target_kind::TITLE;
     let id = i64_of(thread)?;
     let title: String = cx
@@ -446,7 +452,7 @@ pub(crate) async fn relink(
             touched.insert(format!("title:{target}"));
         }
     }
-    crate::reports::recompute(cx, tenant, &touched).await
+    Ok(touched)
 }
 
 /// Writes the `view.page_link` rows a record's text makes, from the thread's page (14

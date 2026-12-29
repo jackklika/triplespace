@@ -178,7 +178,7 @@ why = "Nothing writes it yet: the uniqueness of designated identifier properties
 name = "entity_ref"
 owner = "triplespace-projections::refs"
 holds = ["content"]
-erase = { rederive = "refs" }
+erase = { rederive = "entities" }
 hide = "read-time"
 why = "Which entities an entity's resolved statements refer to. Composition replaces a source's rows in the statement its other writes go down with (`refs::write`); a list of what links to an entity filters the sources by the viewer."
 
@@ -186,7 +186,7 @@ why = "Which entities an entity's resolved statements refer to. Composition repl
 name = "entity_ref_delta"
 owner = "triplespace-projections::refs"
 holds = ["content"]
-erase = { rederive = "refs" }
+erase = { rederive = "entities" }
 hide = "read-time"
 why = "Changes to the count of entities that refer to a target, not folded yet: a target's ID and a number. Composition appends what it removed with what it added (`refs::write`), so an erased reference is taken off as any other is; no read serves the rows."
 
@@ -194,7 +194,7 @@ why = "Changes to the count of entities that refer to a target, not folded yet: 
 name = "entity_ref_count"
 owner = "triplespace-projections::refs"
 holds = ["content"]
-erase = { rederive = "refs" }
+erase = { rederive = "entities" }
 hide = "read-time"
 why = "How many entities of a tenant refer to a target, folded from the deltas by the worker (`refs::RefCountConsumer`), so the count follows an erasure once the worker runs; it is read as a number beside an entity the viewer may see."
 

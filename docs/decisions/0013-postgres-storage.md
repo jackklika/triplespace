@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-26
-- **Updated:** 2026-12-28 (A129)
+- **Updated:** 2026-12-28 (A130)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0004](0004-identity-clusters-and-equivalence.md), [0007](0007-actor-identity.md), [0009](0009-keyed-entity-types-and-domain.md), [0014](0014-caches-and-search.md)
 
@@ -1206,3 +1206,12 @@ Replaced text: 03 §4.2.
 - **Summary:** An import from a registered issuer writes its authors as that issuer's accounts, so a tenant's `view.actor` can hold several actors of one name (0007 §1). Lookups by name did not say whose, and failed on two: after one page by enwiki's Alice was imported, the tenant's Alice could not log in, `User:Alice` could not be edited, and the notifier stopped at the first record of her pages. `actor_local_name` said `issuer = 'local'`, a code no row has had since issuer codes were derived (0079 §1), so it held nothing. The actor projection now writes `local`, and logging in, renaming, mentions, watching, the command line, adoption's check for clashes and the check for a name that is taken all ask for it. A name is therefore free here when only another wiki's author has it, as on MediaWiki. Contributions and an actor's page prefer the tenant's own account and still find another issuer's by its name. A page under a name that only a hidden foreign actor has stays hidden. The index is over the exact name, not `lower(name)`: to MediaWiki Alice and ALICE are different names, though a wiki may refuse to register one that is too like another (the AntiSpoof extension), and an index without case would refuse to adopt a wiki that has both. Two names that differ in case alone and are chosen at the same moment are the one thing it lets through. Migration `0088_actor_local`. Chapter text: 03 §4.5; 19 §2.3.
 
 Replaced text: 03 §4.5; 19 §2.3.
+
+### A130. The erasure worker vacuums the tables of `private`, as the accounts service's role
+
+- **Date:** 2026-12-28
+- **Source:** Direct: Claude, while building the dispatch of 0126 §2, 2026-12-28; unconfirmed
+- **Change:** amends §3; extends §4
+- **Summary:** An erasure queues the tables of `private` it updated or deleted rows of, as it queues those of `log` and `view`, and the accounts service's role vacuums them. 0126 §2 asks that the VACUUM queue cover `private`: the row an erasure deletes there, a binding's or a login's, keeps the erased name in its old version until a vacuum, and waited for autovacuum. What is decided here is who vacuums. The public API's role has no privilege on `private` (§4), and `MAINTAIN` would be its first, so the grant goes to `ts_accounts`, which already updates and deletes every row of the schema, and the server runs a second worker on the accounts service's pool. Each worker reads only the queue's rows for its own schemas, under an advisory lock of its own, so the public API's worker neither fails on a table it may not vacuum nor deletes the row as that of a table dropped since. A table of `private` that the erasing transaction wrote to for another reason is queued with the rest, as `log.partition` is: the caller's session, which the transaction of an authenticated request touches. Migration `0089_private_vacuum`. Chapter text: 01 §5.2; 03 §1.2.
+
+Replaced text: 01 §5.2.

@@ -1,7 +1,8 @@
 //! Writing an erasure (01 §5; 0006 §7, A38): the `erase` record appended to its targets'
 //! partition, the targets' parts rewritten as `[null, leaf]` in the same unit of work, and
-//! the views brought to what a rebuild would derive from them
-//! ([`triplespace_projections::erasure::rederive`]).
+//! the views brought to what a rebuild would derive from them, by the handlers the
+//! registries name for an erasure ([`triplespace_projections::erasure::dispatch`];
+//! 03 §9.10). Every entry point here goes through `apply` once it has appended.
 //!
 //! [`erase`] is the erase route's: the revisions of a tenant's `local` and `pages`
 //! partitions, by offset, checked first ([`check`]). A change set loses any of its three
@@ -39,8 +40,8 @@ use triplespace_projections::common::{
     PAYLOAD_CHANGESET, header_key_for, partition_info, partition_of,
 };
 use triplespace_projections::erasure::{
-    Erase, PAYLOAD, REASONS, Rederived, Targets, clear_page, clear_thread, current_page_revision,
-    part_index, reached, rederive, rederive_mirror,
+    Above, Erase, Gone, PAYLOAD, REASONS, Rederived, Targets, current_page_revision, dispatch,
+    part_index, reached, rederive_mirror,
 };
 use triplespace_projections::threads;
 
@@ -502,30 +503,81 @@ async fn append_erase(
     Ok(at)
 }
 
-/// Takes the entities an erasure composed again out of the tenant's update stream, in
-/// the erasure's unit of work (02 §6.3; 03 §9.10): what the stream stored of them held
-/// what was erased.
-async fn withdraw(cx: &PgCx, tenant: &str, rederived: &Rederived) -> Result<(), EraseError> {
-    triplespace_rdf::updates::erased(cx, tenant, &rederived.recomposed)
+/// Applies the erasure that the `erase` record at `at` of `partition` has just made of
+/// the targets at `offsets`: the one path every entry point of this module takes after
+/// `append_erase` (03 §9.10; 0126 §2). The dispatch of `triplespace-projections` calls
+/// the handlers the registries name for an erasure and brings the views to what a rebuild
+/// would derive, with the bumps, the purges and the VACUUM that follow from what they
+/// changed ([`dispatch`]). The handlers of the crates above it, which it names as due,
+/// are called here, in the same unit of work; the match has no catch-all arm, so a
+/// handler added to the list does not compile until this calls it:
+///
+/// - the update stream's ([`triplespace_rdf::updates::erased`]; 02 §6.3) takes the
+///   entities composed again out of the tenant's stream, which stored what was erased;
+/// - the accounts service's ([`triplespace_accounts::bindings::erased`],
+///   [`triplespace_accounts::logins::erased`]) delete the row of `private.binding` or of
+///   `private.login` that pointed at an erased record. Each is called for a record of its
+///   table's kind alone, which is why a binding or a login is erased on a connection
+///   that may write `private`, and anything else on one that may not.
+///
+/// `gone` is the page or the thread whose every record the erasure took the content of.
+async fn apply(
+    cx: &mut PgCx,
+    tenant: &str,
+    partition: u64,
+    offsets: &[u64],
+    at: u64,
+    gone: Option<Gone>,
+) -> Result<Rederived, EraseError> {
+    // Boxed: the dispatch's future is large, and this one is held by every future that
+    // can remove a link or a binding, which is most of the write path's.
+    let rederived = Box::pin(dispatch(cx, tenant, partition, offsets, at, gone))
         .await
         .map_err(EraseError::Store)?;
-    // The stream's rows went after the re-derivation queued its tables (01 §5.2).
+    for handler in &rederived.above {
+        match handler {
+            Above::Updates => {
+                triplespace_rdf::updates::erased(cx, tenant, &rederived.recomposed)
+                    .await
+                    .map_err(EraseError::Store)?;
+            }
+            Above::Bindings => {
+                for (offset, kind) in &rederived.targets {
+                    if kind == PAYLOAD_BINDING {
+                        triplespace_accounts::bindings::erased(cx.conn(), partition, *offset)
+                            .await
+                            .map_err(store_error)?;
+                    }
+                }
+            }
+            Above::Logins => {
+                for (offset, kind) in &rederived.targets {
+                    if kind == PAYLOAD_LOGIN {
+                        triplespace_accounts::logins::erased(cx.conn(), partition, *offset)
+                            .await
+                            .map_err(store_error)?;
+                    }
+                }
+            }
+        }
+    }
+    // What those took went after the dispatch queued its tables (01 §5.2).
     triplespace_projections::erasure::vacuum(cx)
         .await
         .map_err(EraseError::Store)?;
-    Ok(())
+    Ok(rederived)
 }
 
 /// Erases one record whole, for the service that wrote it: an account's binding, a link
 /// or a login's record, which their holder removes (03 §9.10; 0126 §2). No route's checks apply, since the
 /// record is the caller's own to take; the `erase` record is appended, the record's three
 /// core parts are erased, and the views are brought to what a rebuild would derive
-/// ([`rederive`]), with the purges and the VACUUM an edit's erasure queues, in the
+/// (`apply`), with the purges and the VACUUM an edit's erasure queues, in the
 /// caller's unit of work. The row the service keeps for the record goes with it, and the
-/// caller deletes nothing: a link's row of `view.account_link` in the re-derivation, and
-/// a binding's of `private.binding` and a login's of `private.login` here
-/// ([`triplespace_accounts::bindings::erased`], [`triplespace_accounts::logins::erased`]),
-/// which is why those are erased on a connection that may write `private`.
+/// caller deletes nothing: a link's row of `view.account_link`, a binding's of
+/// `private.binding` and a login's of `private.login` are deleted by the handlers the
+/// registries name for them, which is why a binding and a login are erased on a
+/// connection that may write `private`.
 ///
 /// # Errors
 ///
@@ -565,29 +617,7 @@ pub async fn erase_own_record(
         .await
         .map_err(EraseError::Store)?
         .tenant;
-    // Boxed: the re-derivation's future is large, and this one is held by every future
-    // that can remove a link or a binding, which is most of the write path's.
-    let rederived = Box::pin(rederive(cx, &tenant, partition, &[target], offset))
-        .await
-        .map_err(EraseError::Store)?;
-    // The handler of `private.binding` (0126 §2): the row that pointed at the record. It
-    // is asked for a binding record alone, since a link's erasure runs on a connection
-    // that may not touch `private`.
-    let slot = scatter_log_postgres::log::read(&*cx, partition, target)
-        .await
-        .map_err(store_error)?;
-    let kind = slot.record().map(|r| r.header().payload_type.clone());
-    if kind.as_deref() == Some(PAYLOAD_BINDING) {
-        triplespace_accounts::bindings::erased(cx.conn(), partition, target)
-            .await
-            .map_err(store_error)?;
-    }
-    // And of `private.login` (0089 A9): the row goes with the newest record of its login.
-    if kind.as_deref() == Some(PAYLOAD_LOGIN) {
-        triplespace_accounts::logins::erased(cx.conn(), partition, target)
-            .await
-            .map_err(store_error)?;
-    }
+    let rederived = apply(cx, &tenant, partition, &[target], offset, None).await?;
     Ok(Erased {
         offset,
         parts: erase.part_names(),
@@ -598,7 +628,7 @@ pub async fn erase_own_record(
 
 /// Erases what `erase` names in `partition` of `tenant`, as the erase route asks
 /// ([`check`], then `append_erase`), and brings the views to what a rebuild would derive
-/// ([`rederive`]), all in the caller's unit of work.
+/// (`apply`), all in the caller's unit of work.
 ///
 /// # Errors
 ///
@@ -637,10 +667,7 @@ pub async fn erase(
         },
     )
     .await?;
-    let mut rederived = rederive(cx, tenant, partition, &erase.offsets(), offset)
-        .await
-        .map_err(EraseError::Store)?;
-    withdraw(cx, tenant, &rederived).await?;
+    let mut rederived = apply(cx, tenant, partition, &erase.offsets(), offset, None).await?;
     // A first upload wrote its comment into the page's creation record too (12 §3.1):
     // that record's comment goes with the version's, and its text where the text is the
     // comment (0126 A29, A36).
@@ -672,10 +699,7 @@ pub async fn erase(
             },
         )
         .await?;
-        let more = rederive(cx, tenant, partition, &[creation.offset], at)
-            .await
-            .map_err(EraseError::Store)?;
-        withdraw(cx, tenant, &more).await?;
+        let more = apply(cx, tenant, partition, &[creation.offset], at, None).await?;
         rederived.tags.extend(more.tags);
         rederived.recomposed.extend(more.recomposed);
         rederived.partners.extend(more.partners);
@@ -899,17 +923,11 @@ pub async fn erase_subject(
     )
     .await?;
     let offsets: Vec<u64> = targets.iter().map(|(o, _)| *o).collect();
-    let rederived = rederive(cx, tenant, partition, &offsets, offset)
-        .await
-        .map_err(EraseError::Store)?;
-    withdraw(cx, tenant, &rederived).await?;
-    if let Some(page) = page_id
-        && indices.contains(&CONTENT)
-    {
-        clear_page(cx, tenant, page)
-            .await
-            .map_err(EraseError::Store)?;
-    }
+    // A page whose every record lost its content is gone with them (0006 A39).
+    let gone = page_id
+        .filter(|_| indices.contains(&CONTENT))
+        .map(Gone::Page);
+    let rederived = apply(cx, tenant, partition, &offsets, offset, gone).await?;
     Ok(Erased {
         offset,
         parts: names,
@@ -1061,25 +1079,38 @@ pub async fn erase_mirror(
         let rederived = rederive_mirror(cx, partition, id, &offsets, offset)
             .await
             .map_err(EraseError::Store)?;
-        // The shared stream and each tenant's that showed the entity (02 §6.3), and so
-        // for every shared entity the takedown composed again: a partner of its cluster
-        // and a target of its rules held its content (0126 A22).
-        let mut shared = vec![id.as_str().to_string()];
-        for other in &rederived.recomposed {
-            if !shared.contains(other) {
-                shared.push(other.clone());
+        // The handlers of the crates above the projections that the dispatch names as
+        // due, as `apply` calls them for a tenant's partition (03 §9.10).
+        for handler in &rederived.above {
+            match handler {
+                Above::Updates => {
+                    // The shared stream and each tenant's that showed the entity (02
+                    // §6.3), and so for every shared entity the takedown composed again:
+                    // a partner of its cluster and a target of its rules held its
+                    // content (0126 A22).
+                    let mut shared = vec![id.as_str().to_string()];
+                    for other in &rederived.recomposed {
+                        if !shared.contains(other) {
+                            shared.push(other.clone());
+                        }
+                    }
+                    for sid in &shared {
+                        triplespace_rdf::updates::erased_shared(cx, sid)
+                            .await
+                            .map_err(EraseError::Store)?;
+                    }
+                    // And a tenant's own entities that were in a cluster of the tenant's
+                    // with it.
+                    for (tenant, ids) in &rederived.partners {
+                        triplespace_rdf::updates::erased(cx, tenant, ids)
+                            .await
+                            .map_err(EraseError::Store)?;
+                    }
+                }
+                // A mirror partition holds change sets and holds alone: no binding's
+                // record and no login's is among a takedown's targets.
+                Above::Bindings | Above::Logins => {}
             }
-        }
-        for sid in &shared {
-            triplespace_rdf::updates::erased_shared(cx, sid)
-                .await
-                .map_err(EraseError::Store)?;
-        }
-        // And a tenant's own entities that were in a cluster of the tenant's with it.
-        for (tenant, ids) in &rederived.partners {
-            triplespace_rdf::updates::erased(cx, tenant, ids)
-                .await
-                .map_err(EraseError::Store)?;
         }
         triplespace_projections::erasure::vacuum(cx)
             .await
@@ -1216,7 +1247,7 @@ fn thread_parts(wanted: Option<&[String]>) -> Result<Vec<String>, EraseError> {
 /// keeps it ([`mints`]), so the thread keeps its title and its place; with its content it
 /// is the shell that stays. Where `content` is asked for with the rest (0006 A64), every
 /// record loses every part it holds, the minted attestations included, and the thread's
-/// rows go with them ([`clear_thread`]): it is gone, as a page erased whole is.
+/// rows go with them ([`Gone::Thread`]): it is gone, as a page erased whole is.
 #[allow(clippy::too_many_arguments)]
 async fn erase_thread(
     store: &PgIngest,
@@ -1270,19 +1301,8 @@ async fn erase_thread(
         },
     )
     .await?;
-    let mut rederived = rederive(cx, tenant, partition, &offsets, offset)
-        .await
-        .map_err(EraseError::Store)?;
-    if whole {
-        let talks = clear_thread(cx, tenant, partition, page, offset)
-            .await
-            .map_err(EraseError::Store)?;
-        for tag in talks {
-            if !rederived.tags.contains(&tag) {
-                rederived.tags.push(tag);
-            }
-        }
-    }
+    let gone = whole.then_some(Gone::Thread(page));
+    let rederived = apply(cx, tenant, partition, &offsets, offset, gone).await?;
     Ok(Erased {
         offset,
         parts: names,

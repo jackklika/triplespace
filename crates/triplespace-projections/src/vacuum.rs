@@ -1,29 +1,33 @@
-//! The erasure worker (01 §5.2; 0013 §3, A121, A122): the `VACUUM` that follows an erasure,
-//! so that the old row versions holding the erased bytes are reclaimed without waiting
-//! for the table's autovacuum.
+//! The erasure worker (01 §5.2; 0013 §3, A121, A122, A130): the `VACUUM` that follows an
+//! erasure, so that the old row versions holding the erased bytes are reclaimed without
+//! waiting for the table's autovacuum.
 //!
 //! - **Queued by the erasure itself** (`queue`). The unit of work that erases asks
-//!   Postgres which tables of `log` and `view` it has updated or deleted rows of
-//!   (`pg_stat_xact_user_tables`) and writes one row of `ops.erase_vacuum` for each, with
-//!   its own transaction ID. The partition's record table is always among them. The rows
-//!   commit with the erasure or not at all, and no list of tables is kept in code. An
+//!   Postgres which tables of `log`, `view` and `private` it has updated or deleted rows
+//!   of (`pg_stat_xact_user_tables`) and writes one row of `ops.erase_vacuum` for each,
+//!   with its own transaction ID. The partition's record table is always among them. The
+//!   rows commit with the erasure or not at all, and no list of tables is kept in code. An
 //!   erased entity's later composition, which runs in a unit of work of its own, queues
 //!   the tables it rewrote the same way.
-//! - **Run by a task of the server** ([`run_forever`]). A [`pass`] takes each queued
-//!   table whose oldest row is older than every transaction still running, vacuums it
+//! - **Run by two tasks of the server** ([`run_forever`]), one for each role that may
+//!   vacuum: the public API's for the tables of `log` and `view` ([`PUBLIC`]), and the
+//!   accounts service's for those of `private` ([`PRIVATE`]), which the public API's role
+//!   has no privilege on (03 §9.10; 0126 §2). A [`pass`] takes each queued table of its
+//!   schemas whose oldest row is older than every transaction still running, vacuums it
 //!   (a plain `VACUUM`, whatever the erasure's reason class), and deletes the rows that
 //!   old. A row a running transaction is older than waits for the next pass: its old row
 //!   versions could not be removed yet. The measure is the cluster's, so a transaction in
 //!   another database of the same server delays a table too, which costs time and never
 //!   a row. Several erasures of one table share one vacuum, and server processes take
-//!   turns under an advisory lock.
+//!   turns under an advisory lock, one for each set of schemas. A pass leaves the rows of
+//!   the other's schemas where they are.
 //!
 //! What a pass cannot see is a snapshot another session has held since before the
 //! erasure without a transaction ID of its own (a long read, a dump), a replication
 //! slot's, or a prepared transaction's: a vacuum under one of those leaves the old row
 //! versions, the row is deleted all the same, and autovacuum reclaims them later.
 //!
-//! implements 0013 §3 (A125)
+//! implements 0013 §3 (A130)
 
 use std::time::Duration;
 
@@ -38,11 +42,22 @@ use crate::common::describe;
 /// nothing it could vacuum, or failed.
 pub const IDLE: Duration = Duration::from_secs(5);
 
-/// The advisory lock a pass holds, so that two server processes do not vacuum one table
-/// at once.
-const LOCK: &str = "ops.erase_vacuum";
+/// The schemas whose tables the public API's role vacuums, on its own pool: it updates
+/// and deletes every row of them.
+pub const PUBLIC: &[&str] = &["log", "view"];
 
-/// Queues, for the erasure worker, every table of `log` and `view` the current
+/// The schema whose tables the accounts service's role vacuums, on its pool: the public
+/// API's role has no privilege on `private`, and is given none for this.
+pub const PRIVATE: &[&str] = &["private"];
+
+/// The advisory lock a pass over `schemas` holds, so that two server processes do not
+/// vacuum one table at once. The two workers hold different locks, and neither waits for
+/// the other.
+fn lock(schemas: &[&str]) -> String {
+    format!("ops.erase_vacuum:{}", schemas.join(","))
+}
+
+/// Queues, for the erasure worker, every table of `log`, `view` and `private` the current
 /// transaction has updated or deleted rows of, and the record table of `partition`
 /// where one is given. Called once the erasure's writes are made, in their unit of work.
 ///
@@ -55,7 +70,8 @@ pub(crate) async fn queue(cx: &PgCx, partition: Option<u64>) -> Result<(), Strin
         "INSERT INTO ops.erase_vacuum (relation, xid)
          SELECT format('%I.%I', t.schemaname, t.relname), pg_current_xact_id()
            FROM pg_stat_xact_user_tables t
-          WHERE t.schemaname IN ('log', 'view') AND t.n_tup_upd + t.n_tup_del > 0
+          WHERE t.schemaname IN ('log', 'view', 'private')
+            AND t.n_tup_upd + t.n_tup_del > 0
          UNION
          SELECT format('%I.%I', n.nspname, c.relname), pg_current_xact_id()
            FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -68,28 +84,30 @@ pub(crate) async fn queue(cx: &PgCx, partition: Option<u64>) -> Result<(), Strin
     Ok(())
 }
 
-/// One pass over the queue: each table whose oldest row every running transaction is
-/// younger than is vacuumed, and its rows that old deleted. Returns how many tables were
-/// vacuumed; 0 where another process holds the lock.
+/// One pass over the queued tables of `schemas` ([`PUBLIC`] or [`PRIVATE`]), on a
+/// connection of the role that may vacuum them: each table whose oldest row every running
+/// transaction is younger than is vacuumed, and its rows that old deleted. Returns how
+/// many tables were vacuumed; 0 where another process holds the lock.
 ///
 /// # Errors
 ///
 /// The database's, as text, or a table this role may not vacuum; the rows not yet deleted
 /// stay queued.
-pub async fn pass(pool: &Pool) -> Result<usize, String> {
+pub async fn pass(pool: &Pool, schemas: &[&str]) -> Result<usize, String> {
     let client = pool.get().await.map_err(|e| e.to_string())?;
+    let lock = lock(schemas);
     let locked: bool = client
-        .query_one("SELECT pg_try_advisory_lock(hashtext($1))", &[&LOCK])
+        .query_one("SELECT pg_try_advisory_lock(hashtext($1))", &[&lock])
         .await
         .map_err(|e| describe(&e))?
         .get(0);
     if !locked {
         return Ok(0);
     }
-    let done = drain(&client).await;
+    let done = drain(&client, schemas).await;
     // The lock is the session's, and the connection goes back to the pool.
     let unlocked = client
-        .execute("SELECT pg_advisory_unlock(hashtext($1))", &[&LOCK])
+        .execute("SELECT pg_advisory_unlock(hashtext($1))", &[&lock])
         .await
         .map_err(|e| describe(&e));
     let done = done?;
@@ -98,11 +116,16 @@ pub async fn pass(pool: &Pool) -> Result<usize, String> {
 }
 
 /// The pass, under the lock.
-async fn drain(client: &Client) -> Result<usize, String> {
+async fn drain(client: &Client, schemas: &[&str]) -> Result<usize, String> {
+    // A relation is written `schema.table` (`format('%I.%I')`), and none of these
+    // schemas' names is quoted: the rows of another worker's schemas are not read, so
+    // this pass neither vacuums their tables nor takes them off the queue.
     let queued = client
         .query(
-            "SELECT relation FROM ops.erase_vacuum GROUP BY relation ORDER BY min(queued)",
-            &[],
+            "SELECT relation FROM ops.erase_vacuum
+              WHERE split_part(relation, '.', 1) = ANY($1)
+              GROUP BY relation ORDER BY min(queued)",
+            &[&schemas],
         )
         .await
         .map_err(|e| describe(&e))?;
@@ -121,9 +144,9 @@ async fn drain(client: &Client) -> Result<usize, String> {
                         (SELECT min(v.xid) FROM ops.erase_vacuum v WHERE v.relation = $1)
                           < pg_snapshot_xmin(pg_current_snapshot())
                    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                  WHERE c.oid = to_regclass($1) AND n.nspname IN ('log', 'view')
+                  WHERE c.oid = to_regclass($1) AND n.nspname = ANY($2)
                     AND c.relkind = 'r'",
-                &[&relation],
+                &[&relation, &schemas],
             )
             .await
             .map_err(|e| describe(&e))?;
@@ -165,12 +188,12 @@ async fn drain(client: &Client) -> Result<usize, String> {
     Ok(done)
 }
 
-/// Runs passes until the process ends, waiting [`IDLE`] after a pass that vacuumed
-/// nothing or failed. A failure is reported once, and once more when it clears.
-pub async fn run_forever(pool: Pool) {
+/// Runs passes over `schemas` until the process ends, waiting [`IDLE`] after a pass that
+/// vacuumed nothing or failed. A failure is reported once, and once more when it clears.
+pub async fn run_forever(pool: Pool, schemas: &'static [&'static str]) {
     let mut failing = false;
     loop {
-        match pass(&pool).await {
+        match pass(&pool, schemas).await {
             Ok(n) => {
                 if failing {
                     eprintln!("erasure worker: working again");

@@ -27,6 +27,7 @@ use triplespace_accounts::oauth::{
 };
 use triplespace_api_action::{App, Config as ServerConfig, Mode, router_with};
 use triplespace_cli::instance;
+use triplespace_projections::vacuum;
 
 const DB: &str = "tsexternal_test";
 const HOST: &str = "librarybase.org";
@@ -323,6 +324,18 @@ fn query_of(url: &str) -> BTreeMap<String, String> {
         .unwrap_or_else(|_| url::Url::parse(&format!("https://{HOST}{url}")).unwrap());
     u.query_pairs().into_owned().collect()
 }
+
+/// One number, for the checks of the erasure worker's queue below.
+async fn count(db: &tokio_postgres::Client, sql: &str) -> i64 {
+    db.query_one(sql, &[]).await.unwrap().get(0)
+}
+
+/// The rows of the erasure worker's queue that name the bindings' table.
+const QUEUED: &str = "SELECT count(*) FROM ops.erase_vacuum WHERE relation = 'private.binding'";
+
+/// How many times the bindings' table has been vacuumed.
+const VACUUMS: &str = "SELECT coalesce(vacuum_count, 0) FROM pg_stat_all_tables
+                        WHERE schemaname = 'private' AND relname = 'binding'";
 
 #[tokio::test]
 #[allow(
@@ -837,6 +850,69 @@ async fn external_identity_providers() {
         .unwrap()
         .get(0);
     assert_eq!(pointing, 0, "no row points at the erased binding record");
+    // 0126 §2; 03 §9.10; 01 §5.2 (0013 A130): the deleted row's old version holds what
+    // the provider called Alice, so the erasure queued `private.binding` for the VACUUM
+    // as it queues a table of `view`. The public API's role may not vacuum it and its
+    // pass leaves the row; the accounts service's role may, and its pass takes it.
+    let waiting = count(&db, QUEUED).await;
+    assert!(waiting >= 1, "the binding's table is queued");
+    let (server_may, accounts_may): (bool, bool) = db
+        .query_one(
+            "SELECT has_table_privilege('ts_server', 'private.binding', 'MAINTAIN'),
+                    has_table_privilege('ts_accounts', 'private.binding', 'MAINTAIN')",
+            &[],
+        )
+        .await
+        .map(|r| (r.get(0), r.get(1)))
+        .unwrap();
+    assert!(!server_may && accounts_may, "only the accounts role may");
+    for _ in 0..600 {
+        vacuum::pass(app.pool(), vacuum::PUBLIC)
+            .await
+            .expect("a pass");
+        let public: i64 = db
+            .query_one(
+                "SELECT count(*) FROM ops.erase_vacuum WHERE relation NOT LIKE 'private.%'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if public == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        count(&db, QUEUED).await,
+        waiting,
+        "the public worker drained its own tables and left this one"
+    );
+    let before = count(&db, VACUUMS).await;
+    for _ in 0..600 {
+        vacuum::pass(app.accounts_pool(), vacuum::PRIVATE)
+            .await
+            .expect("a pass");
+        if count(&db, QUEUED).await == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        count(&db, QUEUED).await,
+        0,
+        "the accounts worker vacuumed it"
+    );
+    for _ in 0..100 {
+        if count(&db, VACUUMS).await > before {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        count(&db, VACUUMS).await > before,
+        "private.binding was vacuumed"
+    );
     let a = alice
         .send("GET", &format!("{REST}/account"), None, None)
         .await;

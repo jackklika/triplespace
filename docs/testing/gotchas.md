@@ -521,3 +521,9 @@ strike what stops being true. Implementation status is not kept here (24 §15: `
   nothing ready to vacuum while other tests run. Repeat the pass until the queue is empty, as
   `an_erasure_queues_its_tables_and_the_worker_vacuums_them` does, and never assert on the
   first one (2026-12-18).
+- **A pass of the erasure worker vacuums one role's schemas, and leaves the other's rows
+  queued.** `vacuum::pass(app.pool(), vacuum::PUBLIC)` takes the tables of `log` and `view`;
+  a table of `private`, which an erased binding or login queues, is taken only by
+  `vacuum::pass(app.accounts_pool(), vacuum::PRIVATE)`. A test that erases a sign-in method
+  and then waits for `ops.erase_vacuum` to be empty must run both, or it waits for ever
+  (2026-12-28).
