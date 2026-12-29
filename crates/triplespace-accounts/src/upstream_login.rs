@@ -123,6 +123,26 @@ pub async fn unset<C: GenericClient>(client: &C, who: &Follower) -> Result<bool,
         == 1)
 }
 
+/// Who a follower logs in as and when that was set, as text, without its secret; `None`
+/// when it has no login.
+///
+/// # Errors
+///
+/// If the store fails.
+pub async fn shown<C: GenericClient>(
+    client: &C,
+    who: &Follower,
+) -> Result<Option<(String, String)>, AccountsError> {
+    Ok(client
+        .query_opt(
+            "SELECT username, updated::text FROM private.upstream_login
+             WHERE tenant = $1 AND kind = $2 AND name = $3",
+            &[&who.tenant, &who.kind, &who.name],
+        )
+        .await?
+        .map(|r| (r.get(0), r.get(1))))
+}
+
 /// A follower's login, opened; `None` when it has none.
 ///
 /// # Errors

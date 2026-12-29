@@ -162,9 +162,7 @@ pub async fn revoke<C: GenericClient>(
             &[&actor_key, &key_id],
         )
         .await?;
-    client
-        .execute("DELETE FROM private.session WHERE key_id = $1", &[&key_id])
-        .await?;
+    crate::session::delete_of_key(client, key_id).await?;
     Ok(n > 0)
 }
 

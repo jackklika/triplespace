@@ -143,7 +143,7 @@ Feeds ([0020](../decisions/0020-change-feeds.md)), logs, forms and pages about a
 
 ### 2.3 Live projections by default; batch by configuration
 
-*Sources: [0047](../decisions/0047-special-pages.md) §4.3; [0083](../decisions/0083-write-path-in-three-tiers.md) §3, §6.*
+*Sources: [0047](../decisions/0047-special-pages.md) §4.3, A46; [0083](../decisions/0083-write-path-in-three-tiers.md) §3, §6; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A7.*
 
 Every report has one of three backings:
 
@@ -175,7 +175,7 @@ A batch report's page says when it was computed, as MediaWiki's cached reports d
 **How the projection keeps up.**
 
 - The `report` projection is a **view-derived** projection and a **tier-3 consumer** ([03](03-storage-caches-and-search.md) §6): it is populated by a scan of the `view` tables it reads, never by a log replay, and it consumes events — "entity X composed to version N" for entity reports, the page projection's and the refresh job's row changes for page reports — in its own queue, at its own rate, in no write's transaction, and it is off during bootstrap and bulk modes until the operator turns it on. Each event recomputes only the entries its key affects. For example, a new `page_link` row to a missing title adds one to that title's `WantedPages` count, and a composition event for a canonical with no local member touches nothing (§2.2).
-- Report entries are never part of a write's own rows. Their lag is reported with the other consumers', on the report page and in `GET /reports`.
+- Report entries are part of no write's own rows but an erasure's. An erasure that takes a page's rows, a thread's links or a talk page recomputes the entries of every title and category those rows named in its own unit of work (0047 A46; 0126 A7; [03](03-storage-caches-and-search.md) §9.6), since a report would otherwise list a title that only the erased text named until the worker ran. The lag of everything else is reported with the other consumers', on the report page and in `GET /reports`.
 - Some inputs are written by the refresh job rather than by the page projection ([0042](../decisions/0042-template-expansion-and-parsoid.md) §10): `transclusion`, `entity_usage`, and the render-owned rows of links and categories under expansion. The refresh job's rows are events to the report projection like any other.
 
 **Rebuilds.**
@@ -365,7 +365,7 @@ The REST routes `GET /nuke/preview` and `POST /nuke`, and the revert `POST /jobs
 
 ### 4.2 Special:Export
 
-*Sources: [0047](../decisions/0047-special-pages.md) §8.1, A37; [0130](../decisions/0130-leaving-for-mediawiki.md) §7.*
+*Sources: [0047](../decisions/0047-special-pages.md) §8.1, A37; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A25; [0130](../decisions/0130-leaving-for-mediawiki.md) §7.*
 
 **`Special:Export` keeps MediaWiki's form and parameters:**
 
@@ -399,7 +399,7 @@ The `records` format of §4.4 is the second format the page offers.
 **Size.**
 
 - An export up to `export.sync_revisions` (default 5,000 revisions) streams. The defaults, 5,000 here and 1,000 for `export.max_history`, stand, as tenant settings a tenant raises ([0047](../decisions/0047-special-pages.md) A34).
-- A larger one becomes an export job of the runner's ([16](16-logs-feeds-and-notifications.md) §2.2; [0104](../decisions/0104-batches-and-the-job-runner.md) A9), for a reader who is signed in: `POST /export` answers `202` with the job and the URL of its file, and the page says so, naming the job. Queuing is a write, where an export answered in place is a read: with a session it needs the session's CSRF token, which the form of a signed-in reader carries ([0104](../decisions/0104-batches-and-the-job-runner.md) A10). `Special:Export?job={id}` then serves the file once the job has finished, to the account that asked and to nobody else, and until then says what has become of the job. The file is kept `export.keep_days` days (7 by default). A reader who is not signed in is told to narrow the list, as is anyone on a server that keeps no blob store.
+- A larger one becomes an export job of the runner's ([16](16-logs-feeds-and-notifications.md) §2.2; [0104](../decisions/0104-batches-and-the-job-runner.md) A9), for a reader who is signed in: `POST /export` answers `202` with the job and the URL of its file, and the page says so, naming the job. Queuing is a write, where an export answered in place is a read: with a session it needs the session's CSRF token, which the form of a signed-in reader carries ([0104](../decisions/0104-batches-and-the-job-runner.md) A10). `Special:Export?job={id}` then serves the file once the job has finished, to the account that asked and to nobody else, and until then says what has become of the job. The file is kept `export.keep_days` days (7 by default), or until an erasure on the wiki, after which the export is asked for again ([03](03-storage-caches-and-search.md) §9.9; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A25). A reader who is not signed in is told to narrow the list, as is anyone on a server that keeps no blob store.
 - Exports count in a rate class of their own, `export` ([0024](../decisions/0024-subsidiary-accounts.md) §5; [07](07-actors-and-accounts.md) §6.2), default 30 / 300 per hour for `user` / `bot`.
 - Export needs only `read`, and every response is redacted per viewer ([0012](../decisions/0012-api-requirements.md) §8).
 

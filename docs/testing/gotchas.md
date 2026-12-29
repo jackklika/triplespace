@@ -17,6 +17,54 @@ strike what stops being true. Implementation status is not kept here (24 §15: `
   TRUE, INHERIT FALSE` (the roles must exist: run the tests once, or create them `NOLOGIN`). CI
   runs as the `postgres` superuser, which may set any role. `cargo test --workspace` stops at the
   first failing test binary; use `--no-fail-fast` to run the rest.
+- **A `target/debug` that is never cleaned makes every new test binary slow to start on
+  macOS.** Cargo deletes no old output, and by 2026-12-28 `target/debug` on James's Mac held
+  4,459,745 files and 1.4 TiB, most of them in `target/debug/deps`. Gatekeeper (`syspolicyd`)
+  assesses a binary the first time it starts, one binary at a time, and the assessment's cost
+  grows with the folder the binary is in: the first start of a fresh copy of one 4.7 MB test
+  binary took 0.09 to 0.45 s in a small folder and 255 s in `target/debug/deps`, and its second
+  start 0.03 s. The process sits in `_dyld_start` at no CPU meanwhile (`sample`), and `ps`,
+  `ls` and `du` slow down while many are held. It was about a minute per binary on 2026-12-25
+  and four on 2026-12-28, when a full nextest run after a rebase was stopped at three hours
+  without having left the `scatter-*` crates. The remedy is `cargo clean --profile dev`
+  (AGENTS.md says when), which itself took 1 h 39 min at that size. After it the workspace
+  built cold in 1 min 51 s and the full nextest run, 2058 tests in 187 binaries, took 2 min
+  30 s, with about 150,000 files and 24 GiB in `target/debug` (most of the files are the
+  object files macOS keeps for debug information). `ls -f target/debug/deps | wc -l` counts
+  the folder without sorting it; `stat -f '%l'` stops at 65,535, and a plain `ls` or `du` there
+  can hang for minutes.
+- **A git command can make the next cargo command rebuild the server.** The build scripts of
+  `triplespace-server` and `triplespace-web` (`xtask/src/build_version.rs`) rerun when
+  `.git/HEAD`, `.git/index` or the current ref changes, and `git status` rewrites the index. So
+  after any commit, and often after a `git status`, cargo recompiles those two crates and
+  relinks every integration-test binary of the server, each of which is then a new binary to
+  start. Run no git command between a build and the end of the test run that uses it.
+- A run narrowed to some crates covers the crates a change touches and every crate that uses
+  what it changed, and the report says which: two
+  changes to the headers `triplespace-cache-control` writes (2026-12-22 and 2026-12-24) left four
+  of `triplespace-ui`'s site tests and a unit test of `triplespace-api-action` asserting the
+  old values until 2026-12-25, because the runs named the crates edited and the server.
+- A nextest run filtered to tests that each open several pools can exhaust Postgres's
+  connections: `erasure::` of `triplespace-server`'s `moderation` (21 tests, each rebuilding)
+  failed two or three tests a run on 2026-12-27, different ones each time, with `sorry, too
+  many clients already` (or `connect`, `Error occurred while creating a new object: db error`)
+  against a local `max_connections` of 100. The same tests pass with `-j 4`, and in a full
+  run, where they are spread among others. A failure of that shape is the limit, not the code.
+- Those waits overlap in part, so starting the test binaries side by side shortens a run about
+  threefold (measured 2026-12-25): 83 binaries took 30 minutes six at a time, against some 85
+  one after another. Ten at a time was no faster (78 in 31 minutes, each waiting three minutes
+  or more), and a `cargo clippy` running beside them lengthened the waits. `cargo test` runs one
+  binary after another; `cargo nextest`, which CI uses, runs them side by side and is on the
+  Mac since 2026-12-26 (`cargo install cargo-nextest --locked`; a full run of 2,000 tests took 34 minutes
+  after the build on 2026-12-26, and after a build that changed many binaries it prints
+  nothing for several minutes between `Finished` and its first test, while it lists each new
+  binary and macOS checks it). Without it: `cargo test --no-run --message-format=json` builds the binaries and
+  names each executable and its package's manifest, and each executable is then started from
+  its package's directory, several at once, with `--test-threads=2`. A database test names its
+  own database (next entry), so the binaries do not collide. Doc tests are not run this way,
+  and several `cargo test --doc -p {crate}` at once are slower than one `cargo test --workspace
+  --doc`: each selection resolves features for itself and compiles its dependencies again,
+  and they wait on one another's lock (three crates in ten minutes, six at a time).
 - Two runs of the database tests may share a Postgres server, since 2026-12-17: a test names
   its database with `triplespace_db::scratch::name`, which adds the run's process ID
   (`tsmoderation_test_marker_p41877`). Before that the name was the test's alone and each test
@@ -197,6 +245,21 @@ strike what stops being true. Implementation status is not kept here (24 §15: `
   run directly needs `PYTHONPATH=docs/tomli-2.4.1-py3-none-any.whl`.
 - The `ui/e2e` suite needs `npx playwright install chromium` once, and a Postgres admin URL
   (`postgres://jh@localhost/postgres`): it creates its own database (`tse2e_p` and the process ID).
+- `tools/acl_check.sh` and `tools/client_compat.sh` need a Python with `requests` and the
+  clients, which the Mac's has not: `python3 -m venv .venv && .venv/bin/pip install -r
+  tools/requirements-compat.txt`, then `PYTHON=.venv/bin/python`. Without it the battery alone
+  runs on the copy of `requests` that pip carries: a directory on `PYTHONPATH` holding
+  `requests/__init__.py`, which sets `sys.modules["requests"]` to `pip._vendor.requests`. Its
+  `WEB=1` pass starts `node` from bash, where macOS has dropped `DYLD_FALLBACK_LIBRARY_PATH`:
+  while Homebrew's Node needs that variable, put first on `PATH` a `node` that is a shell
+  script which sets it and hands over to the real one (2026-12-28).
+- **The Rust suite does not stand in for the permission battery.** The branch for 0126 to
+  0129 changed three things the battery probes (which dumps a confidential restriction
+  withdraws, who reads an import job's rejected lines, the update stream under a restricted
+  namespace), passed every Rust test, and met the battery's nine findings first in CI, since
+  the battery had not been run on the Mac. Each was the battery holding to what had been
+  decided otherwise. Run `tools/acl_check.sh` when a change touches what a reader is shown or
+  refused, and change its expectations in the same change (2026-12-28).
 
 ## Git history
 
@@ -227,6 +290,22 @@ strike what stops being true. Implementation status is not kept here (24 §15: `
   the owner; and one that needs a partition of a given name or policy creates it so, with
   `scatter_log_postgres::log::create_partition`, since its row cannot be changed later
   (2026-12-27).
+- **A large future awaited in the write path overflows a test thread's stack.** A debug
+  build keeps an awaited future inline in every future that can reach it, and a test thread
+  has 2 MiB. Calling the erasure's re-derivation from the code that removes a link or a
+  binding aborted three unrelated server tests (`create_entities`, `inverse`, `pages`) with
+  "has overflowed its stack" and SIGABRT, and no test named as failed: cargo prints only
+  "test failed, to rerun pass `--test …`", so a filter for `FAILED` shows nothing. Box the
+  large future at its call (`Box::pin(rederive(…)).await`), and after a full run look for
+  cargo's "targets failed" line as well as for failed tests (2026-12-23). A function's debug
+  frame also holds a place for every future it awaits, whichever one runs: `run_action`'s
+  `match` over the Action API's modules cost 401 kB and `modules::query::run` 284 kB, and with
+  the site calling the API in-process (`ServiceTransport`) on the test's own thread,
+  `pages`'s `librarybase_pages_are_adopted_with_their_history` overflowed after a rebase
+  onto `main` though each side passed alone. `run_action` now builds each module's future in
+  a function of its own, which leaves only a pointer in its frame (2026-12-28). To see which
+  frames fill a stack, run the test binary under `lldb -b -o run -k …` and print each frame's
+  stack pointer; `RUST_MIN_STACK=16777216` shows whether the stack is all that is wrong.
 - **A dump is named by the second its snapshot shows** (`YYYYMMDDTHHMMSSZ`), so a test that
   writes two dumps, or orders a dump against an edit, sleeps past the second between them
   (`a_suppression_withdraws_the_dumps_taken_before_it`). Postgres's `to_timestamp` reads such a

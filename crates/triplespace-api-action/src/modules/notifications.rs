@@ -264,21 +264,16 @@ async fn activity_of(
     }
     keys.sort();
     keys.dedup();
-    let effective = &ctx.caller.effective;
-    let hidden = triplespace_projections::acl_read::hidden_actors(
-        ctx.accounts().await?,
-        &ctx.tenant.slug,
-        &keys,
-        |g| effective.reads_in(g),
-        scatter_actors::Timestamp(crate::edit::now_micros()),
-    )
-    .await
-    .map_err(ApiError::internal)?;
-    let names = queries::actors::names(ctx.db(), &ctx.tenant.slug, &keys)
+    // Each account as the caller may see it (09 §9.9; 0128 §1): one hidden from them has
+    // no name here.
+    let names = ctx
+        .viewer()
         .await?
+        .actors(ctx.db(), &keys)
+        .await
+        .map_err(ApiError::internal)?
         .into_iter()
-        .filter_map(|(key, name)| Some((key, name?)))
-        .filter(|(k, _)| !hidden.contains(k))
+        .filter_map(|(key, actor)| Some((key, actor.name()?.to_string())))
         .collect();
     Ok((acts, names))
 }
@@ -445,7 +440,7 @@ fn named_reasons(ctx: &Ctx, sections: &[String]) -> Result<Vec<&'static str>, Ap
 /// `meta=notifications`.
 pub async fn meta(ctx: &mut Ctx, query: &mut Map<String, Value>) -> Result<(), ApiError> {
     let me = caller(ctx)?;
-    ctx.cache_class = crate::http_cache::Class::Private;
+    ctx.cache_class = crate::http_cache::Keep::Private;
     // Addressing runs behind the write path; reading the inbox brings it up to date, so
     // the bell never lags a write the reader has just seen.
     ctx.app.catch_up_async().await.map_err(ApiError::internal)?;

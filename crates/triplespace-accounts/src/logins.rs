@@ -88,6 +88,24 @@ pub async fn next_id<C: GenericClient>(client: &C) -> Result<i64, AccountsError>
         .get(0))
 }
 
+/// Moves the sequence past `held`, the highest login ID the log holds, where it is not
+/// past it already (0103 A13): a restore without the sealed sections leaves
+/// `private.login` empty, and the next login must not take an ID the log has used.
+///
+/// # Errors
+///
+/// If the store fails.
+pub async fn ids_past<C: GenericClient>(client: &C, held: i64) -> Result<(), AccountsError> {
+    client
+        .execute(
+            "SELECT setval('private.login_id', $1, true)
+             FROM private.login_id WHERE NOT is_called OR last_value < $1",
+            &[&held],
+        )
+        .await?;
+    Ok(())
+}
+
 /// The login record (payloads-actors.md, Login): `{"name": …}` keyed `login:{n}`.
 ///
 /// # Errors
@@ -307,7 +325,7 @@ pub fn has_random_prefix(name: &str) -> bool {
 /// as every name is (0102 §1).
 #[must_use]
 pub fn derived_name(label: &str, username: &str) -> String {
-    scatter_actors::actor::normalize_name(&format!("{label}-{username}"))
+    scatter_actors::actor::UserName::normalize(&format!("{label}-{username}")).into_string()
 }
 
 /// The strict name for an issuer's username, where the issuer serves login through
@@ -387,33 +405,45 @@ pub async fn name_checks<C: GenericClient>(
     client: &C,
     registry: &IssuerRegistry,
 ) -> Result<Vec<NameCheck>, AccountsError> {
+    // The bindings are this crate's; the accounts' names are the view's (22 §1.2 rule 13).
     let rows = client
         .query(
-            "SELECT a.tenant, a.holder, v.name, e.issuer, e.username
+            "SELECT a.tenant, a.holder, e.issuer, e.username
              FROM private.binding a
-             JOIN view.actor v ON v.tenant = a.tenant AND v.actor_key = a.holder
              JOIN LATERAL (
                  SELECT issuer, username FROM private.binding e
                  WHERE e.tenant = '' AND e.issuer <> 'login' AND e.holder = 'login:' || a.subject
                  ORDER BY e.added LIMIT 1) e ON true
-             WHERE a.issuer = 'login' AND v.name IS NOT NULL
-             ORDER BY a.tenant, v.name",
+             WHERE a.issuer = 'login'",
             &[],
         )
         .await?;
-    Ok(rows
+    let tenants: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
+    let holders: Vec<String> = rows.iter().map(|r| r.get(1)).collect();
+    let names: std::collections::BTreeMap<(String, String), String> =
+        triplespace_projections::queries::actors::names_of(client, &tenants, &holders)
+            .await?
+            .into_iter()
+            .map(|(tenant, key, name)| ((tenant, key), name))
+            .collect();
+    let mut out: Vec<NameCheck> = rows
         .iter()
-        .map(|r| {
-            let issuer: String = r.get(3);
-            let username: Option<String> = r.get(4);
-            NameCheck {
-                tenant: r.get(0),
-                actor_key: r.get(1),
-                name: r.get(2),
+        .filter_map(|r| {
+            let tenant: String = r.get(0);
+            let actor_key: String = r.get(1);
+            let issuer: String = r.get(2);
+            let username: Option<String> = r.get(3);
+            let name = names.get(&(tenant.clone(), actor_key.clone()))?.clone();
+            Some(NameCheck {
+                tenant,
+                actor_key,
+                name,
                 derived: username.and_then(|u| derived_name_for(registry, &issuer, &u)),
-            }
+            })
         })
-        .collect())
+        .collect();
+    out.sort_by(|a, b| (&a.tenant, &a.name).cmp(&(&b.tenant, &b.name)));
+    Ok(out)
 }
 
 /// Notes that the login authenticated.
@@ -429,6 +459,28 @@ pub async fn touch<C: GenericClient>(client: &C, id: i64) -> Result<(), Accounts
         )
         .await?;
     Ok(())
+}
+
+/// Deletes the row that points at the login record at `offset` of `partition`, which
+/// has just been erased: the erasure's handler for `private.login` (03 §9.10; 0126 §2;
+/// 0089 A9), called by the entry point that erased the record. A login's row points at
+/// its newest record, so it goes when that one is erased and stays when an older one is.
+///
+/// # Errors
+///
+/// If the store fails.
+pub async fn erased<C: GenericClient>(
+    client: &C,
+    partition: u64,
+    offset: u64,
+) -> Result<u64, AccountsError> {
+    let offset = i64::try_from(offset).map_err(|e| AccountsError::Invalid(e.to_string()))?;
+    Ok(client
+        .execute(
+            "DELETE FROM private.login WHERE \"partition\" = $1 AND \"offset\" = $2",
+            &[&partition_to_db(partition), &offset],
+        )
+        .await?)
 }
 
 /// The account a login reaches on a tenant: its binding `(login, n)` there (0089 §4).
@@ -544,7 +596,7 @@ mod tests {
         let drawn = random_name().unwrap();
         assert!(is_random_name(&drawn), "{drawn}");
         assert_eq!(
-            scatter_actors::actor::normalize_name(&drawn),
+            scatter_actors::actor::UserName::normalize(&drawn).as_str(),
             drawn,
             "a drawn name is a normal name"
         );

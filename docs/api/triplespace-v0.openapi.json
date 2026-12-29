@@ -2921,8 +2921,17 @@
                           "type": "string"
                         },
                         "actor": {
-                          "type": "string",
-                          "description": "The new account's actor key."
+                          "type": "object",
+                          "description": "The new account: its key and its name.",
+                          "properties": {
+                            "key": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "string",
+                              "nullable": true
+                            }
+                          }
                         }
                       }
                     }
@@ -3311,7 +3320,17 @@
                   ],
                   "properties": {
                     "actor": {
-                      "type": "string"
+                      "type": "object",
+                      "description": "The caller's own account: its key and its name.",
+                      "properties": {
+                        "key": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string",
+                          "nullable": true
+                        }
+                      }
                     },
                     "name": {
                       "type": [
@@ -6079,7 +6098,7 @@
       "get": {
         "operationId": "listPurges",
         "summary": "Queued cache purges",
-        "description": "The cache purges queued by visibility changes, deletions and hidings (architecture 03 §9.6; ADR 0056 §7), for the web tier, a CDN hook or an operator's script: each names a `Cache-Tag` to drop (`page:17`, `entity:Q42`, `ns:4`, `set:12`, `tenant:slug`, `actor:{key}`, `record:{partition}:{offset}`) and the record that caused it. `visibility_epoch` is the tenant's, bumped by a read restriction on a namespace, graph or the tenant. Pass the last `id` seen as `since`. Needs `ts-config`.",
+        "description": "The cache purges queued by visibility changes, deletions and hidings (architecture 03 §9.6; ADR 0056 §7), for the web tier, a CDN hook or an operator's script: each names a `Cache-Tag` to drop (`page:17`, `entity:Q42`, `ns:4`, `set:12`, `tenant:slug`, `actor:{key}`, `record:{partition}:{offset}`) and the record that caused it. A tag is spelled as the response carried it, in ASCII: of an ID, a slug or a key, every byte outside printable ASCII, and a space, a comma and a percent sign, is written `%XX` (`entity:keyword:caf%C3%A9`; architecture 03 §10.5). `visibility_epoch` is the tenant's, bumped by a read restriction on a namespace, graph or the tenant. Pass the last `id` seen as `since`. Needs `ts-config`.",
         "parameters": [
           {
             "name": "since",
@@ -7543,6 +7562,24 @@
                           "items": {
                             "type": "string"
                           }
+                        },
+                        "also": {
+                          "type": "array",
+                          "description": "Present when the revision was a file's first version and lost its comment: the record that created the description page in the same request, with the parts it lost (`comment`, and `text` where the upload gave none and the page has a later revision) and, in `kept`, its text where that is the page's latest revision.",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "offset": {
+                                "type": "integer"
+                              },
+                              "parts": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          }
                         }
                       }
                     }
@@ -7552,7 +7589,7 @@
             }
           },
           "400": {
-            "description": "`missingparam`, `ts-erase-partition` (not the tenant's `local` or `pages`), `ts-erase-not-revision`, `ts-erase-structural` (a page record's `content`), `ts-erase-part` or `ts-erase-reason`.",
+            "description": "`missingparam`, `ts-erase-partition` (not the tenant's `local`, `pages`, `actors`, `log` or `config`), `ts-erase-not-revision`, `ts-erase-structural` (a page record's `content`), `ts-erase-actor` (an account's record), `ts-erase-act` (more than the comment of an act; a job's event that carries rejected lines may lose its content too), `ts-erase-part` or `ts-erase-reason`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9835,7 +9872,17 @@
                           "type": "string"
                         },
                         "actor": {
-                          "type": "string"
+                          "type": "object",
+                          "description": "The subsidiary's account: its key and its name.",
+                          "properties": {
+                            "key": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "string",
+                              "nullable": true
+                            }
+                          }
                         }
                       }
                     }
@@ -10675,7 +10722,17 @@
                           "type": "string"
                         },
                         "actor": {
-                          "type": "string"
+                          "type": "object",
+                          "description": "The subsidiary's account: its key and its name.",
+                          "properties": {
+                            "key": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "string",
+                              "nullable": true
+                            }
+                          }
                         },
                         "valid_from": {
                           "type": "integer"
@@ -13166,11 +13223,40 @@
             }
           },
           "operator": {
-            "type": "string",
-            "description": "A subsidiary's operator."
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "A subsidiary's operator. An actor as the reader may see it (architecture 09 §9.9): its key and its name, or `null` for one whose name is hidden from the reader, of whom the key is not given either.",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
           },
           "requested_by": {
-            "type": "string"
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The account the row's job was run on behalf of. An actor as the reader may see it (architecture 09 §9.9): its key and its name, or `null` for one whose name is hidden from the reader, of whom the key is not given either.",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
           },
           "job": {
             "type": "integer"
@@ -13311,7 +13397,18 @@
             "format": "date-time"
           },
           "actor": {
-            "type": "string"
+            "type": "object",
+            "nullable": true,
+            "description": "The author as the reader may see it (architecture 09 §9.9): its key and its name, or `null` where it is hidden or erased.",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string",
+                "nullable": true
+              }
+            }
           },
           "comment": {
             "type": "string"
@@ -14698,7 +14795,7 @@
                 "null"
               ]
             },
-            "description": "Actors other than the author who edited the post, in the order of their first edit; `null` for one a `record` ACL hides from the viewer (architecture 19 §5). Absent when only the author edited it."
+            "description": "Actors other than the author who edited the post, in the order of their first edit; `null` for one hidden from the viewer, by a `record` ACL on the edit or an `actor` ACL on the account (architecture 19 §5; 09 §9.9). Absent when only the author edited it."
           }
         }
       },
@@ -15312,7 +15409,7 @@
         "properties": {
           "consumer": {
             "type": "string",
-            "description": "The queue: a projection's name, or a tier-3 consumer's (`report`)."
+            "description": "The queue: a projection's name, a tier-3 consumer's (`report`), or `blob-delete`, the objects waiting to be destroyed (chapter 12 §5.3)."
           },
           "tenant": {
             "type": "string",
@@ -15324,7 +15421,7 @@
           },
           "failed": {
             "type": "integer",
-            "description": "Items that have failed the worker's attempt limit and wait for an operator."
+            "description": "Items that have failed the worker's attempt limit and wait for an operator. For `blob-delete`: objects the blob store has refused to delete that many times; they are still tried."
           },
           "oldest_seconds": {
             "type": "integer",
@@ -15402,7 +15499,8 @@
               "interrupted",
               "reverted",
               "rejected",
-              "closed"
+              "closed",
+              "erased"
             ]
           },
           "mode": {
@@ -15432,7 +15530,7 @@
           "params": {
             "type": "object",
             "nullable": true,
-            "description": "The job's parameters, without any payload. Null for a reader who is neither the job's actor nor a holder of `ts-viewrejects` (0118 A5)."
+            "description": "The job's parameters, without any payload and without the accounts written beside them (`operator`, `requested_by`). Null for a reader who is neither the job's actor nor a holder of `ts-viewrejects` (0118 A5)."
           },
           "withheld": {
             "type": "array",
@@ -15443,6 +15541,8 @@
           },
           "actor": {
             "type": "object",
+            "nullable": true,
+            "description": "The account the job runs as, as the reader may see it (architecture 09 §9.9): its key and its name, or `null` for an account whose name is hidden from the reader, of whom the key is not given either.",
             "properties": {
               "key": {
                 "type": "string"
@@ -15454,8 +15554,22 @@
             }
           },
           "requested_by": {
-            "type": "string",
-            "nullable": true
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The account the job was run on behalf of; `null` where there is none. An actor as the reader may see it (architecture 09 §9.9): its key and its name, or `null` for one whose name is hidden from the reader, of whom the key is not given either.",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
           },
           "submitted": {
             "type": "string",
@@ -15539,8 +15653,22 @@
             "description": "A batch's hash, the first 20 bytes of SHA-256 over the tenant, the operator and the submitter's value in z-base-32 (ADR 0104 §1); never the value."
           },
           "operator": {
-            "type": "string",
-            "description": "The operator a batch is keyed by: the submitter's account, or a subsidiary's operator."
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The operator a batch is keyed by: the submitter's account, or a subsidiary's operator. An actor as the reader may see it (architecture 09 §9.9): its key and its name, or `null` for one whose name is hidden from the reader, of whom the key is not given either.",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
           },
           "reason": {
             "type": "string",
@@ -15590,8 +15718,22 @@
                 "description": "The offset of the `backup-keys` record in the instance `config` partition, which a backup names."
               },
               "actor": {
-                "type": "string",
-                "description": "Who registered it."
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "description": "Who registered the set. An actor as the reader may see it (architecture 09 §9.9): its key and its name, or `null` for one whose name is hidden from the reader, of whom the key is not given either. An account of another tenant has no name here.",
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                }
               }
             }
           }
@@ -15629,10 +15771,21 @@
           },
           "actor": {
             "type": [
-              "string",
+              "object",
               "null"
             ],
-            "description": "The operator who filed it."
+            "description": "The operator who filed it. An actor as the reader may see it (architecture 09 §9.9): its key and its name, or `null` for one whose name is hidden from the reader, of whom the key is not given either. An account of another tenant has no name here.",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
           },
           "reason": {
             "type": [
@@ -15735,10 +15888,21 @@
           },
           "actor": {
             "type": [
-              "string",
+              "object",
               "null"
             ],
-            "description": "Who made it."
+            "description": "Who made it. An actor as the reader may see it (architecture 09 §9.9): its key and its name, or `null` for one whose name is hidden from the reader, of whom the key is not given either. An account of another tenant has no name here.",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
           }
         }
       },
@@ -15788,8 +15952,17 @@
             "type": "string"
           },
           "actor": {
-            "type": "string",
-            "description": "The subsidiary's actor key."
+            "type": "object",
+            "description": "The subsidiary's account: its key and its name.",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string",
+                "nullable": true
+              }
+            }
           },
           "status": {
             "type": "string",
@@ -16749,10 +16922,21 @@
           },
           "actor": {
             "type": [
-              "string",
+              "object",
               "null"
             ],
-            "description": "The actor key of the account that filed it; null when erased or hidden."
+            "description": "The account that filed it; `null` when erased. An actor as the reader may see it (architecture 09 §9.9): its key and its name, or `null` for one whose name is hidden from the reader, of whom the key is not given either.",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
           },
           "time": {
             "type": "string",
@@ -16835,7 +17019,7 @@
                   "object",
                   "null"
                 ],
-                "description": "The account the request's `holder` resolves to; null where none does.",
+                "description": "The account the request's `holder` resolves to; null where none does, and for an account whose name is hidden from the issuer (architecture 09 §9.9).",
                 "properties": {
                   "key": {
                     "type": "string"

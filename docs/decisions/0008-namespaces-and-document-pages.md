@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-26
-- **Updated:** 2026-12-15 (A57)
+- **Updated:** 2026-12-27 (A58)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0000](0000-init.md), [0001](0001-revision-metadata-rdf.md), [0002](0002-source-graphs-and-mass-ingest.md), [0004](0004-identity-clusters-and-equivalence.md), [0006](0006-log-integrity-and-erasure.md), [0007](0007-actor-identity.md), [0009](0009-keyed-entity-types-and-domain.md), [MediaWiki API contract](../api/mediawiki-compat.md)
 
@@ -634,3 +634,12 @@ Replaced text: 10 §6.4, "Nothing is refused and nothing is renamed."
 - **Source:** 0122 §6
 - **Change:** extends §6
 - **Summary:** In a credential registry, `User:` pages are rendered from the account's public links and the credentials awarded to it, and none can be created or edited, refused with `ts-registry-userpage` (10 §3.4; 25 §2.2).
+
+### A58. An import's job records the pages left out before it began
+
+- **Date:** 2026-12-27
+- **Source:** Direct: James, design discussion of 2026-12-27
+- **Change:** extends §9.4
+- **Summary:** The pages `action=import` leaves out because their importer may not write them (A56) are recorded on the job: each is one of its rejected lines, in its `job/rejected-lines` record, and is counted in the `rejected` of its finish record. Until now they were added to the answer after the job had finished, so the job's record and page showed an import with none rejected, and which pages were skipped was lost with the answer. The other choices were to leave that, or to record the count alone and no title. The lines are read as any job's are, by the job's actor and holders of `ts-viewrejects` (0118 A5), and an erasure may take their record (0126 A32). The reason is the same whatever kept the page from the importer, so a reader of the lines learns no more than the importer did. Claude, while building it: a page the import could not read (a content model or format it does not take) was added to the answer the same way and is recorded the same way now; the lines left out before the job began come first among its rejected lines. Chapter text: 10 §6.4.
+
+Replaced text: none.

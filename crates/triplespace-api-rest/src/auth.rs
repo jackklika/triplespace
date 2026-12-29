@@ -26,7 +26,7 @@ use std::fmt::Write as _;
 use axum::body::Bytes;
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse as _, Response};
+use axum::response::Response;
 use percent_encoding::utf8_percent_encode;
 use serde_json::{Value, json};
 use triplespace_accounts::oauth::{Door, Purpose};
@@ -45,15 +45,11 @@ use crate::entity_route::{error, internal};
 
 /// A `303 See Other`, never stored, with a session cookie where one is set.
 fn see_other(location: &str, cookie: Option<String>) -> Response {
-    let mut r = StatusCode::SEE_OTHER.into_response();
+    let mut r = http_cache::no_store(StatusCode::SEE_OTHER);
     let h = r.headers_mut();
     if let Ok(v) = HeaderValue::from_str(location) {
         h.insert(header::LOCATION, v);
     }
-    h.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-store"),
-    );
     if let Some(c) = cookie
         && let Ok(v) = HeaderValue::from_str(&c)
     {
@@ -510,7 +506,7 @@ pub async fn account(
         Ok(json!({
             "links": links,
             "can_link": can_link,
-            "actor": me,
+            "actor": crate::actor::own_actor_json(&me, caller.identity.name.as_deref()),
             "name": caller.identity.name,
             "password": has_password,
             "bindings": rows,

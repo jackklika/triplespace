@@ -40,6 +40,7 @@ use tokio_postgres::GenericClient;
 use triplespace_projections::common::Partitions;
 use triplespace_projections::common::{attested, content, target_kind, to_jsonb};
 use triplespace_projections::pages::PAYLOAD as PAYLOAD_PAGE;
+use triplespace_projections::queries;
 use triplespace_projections::revision_state;
 
 use crate::PgIngest;
@@ -98,30 +99,20 @@ async fn records_of<C: GenericClient>(
     tenant: &str,
     job: u64,
 ) -> Result<Vec<JobRecord>, IngestError> {
-    let p = scatter_log_postgres::registry::join("p", "a.partition");
-    let rows = GenericClient::query(
-        client,
-        &format!(
-            "SELECT a.partition, a.\"offset\", a.kind, p.name, a.target_kind, a.target_id,
-                    a.log_type || '/' || a.log_action
-             FROM view.activity a {p}
-             WHERE a.tenant = $1 AND a.job_id = $2 AND a.kind <> 'job'
-             ORDER BY a.time DESC, a.\"offset\" DESC"
-        ),
-        &[&tenant, &i64::try_from(job).map_err(store_err)?],
-    )
-    .await
-    .map_err(store_err)?;
+    let rows =
+        queries::activity::job_records(client, tenant, i64::try_from(job).map_err(store_err)?)
+            .await
+            .map_err(store_err)?;
     Ok(rows
-        .iter()
+        .into_iter()
         .map(|r| JobRecord {
-            partition: scatter_log_postgres::ids::partition_from_db(r.get(0)),
-            offset: u64::try_from(r.get::<_, i64>(1)).unwrap_or(0),
-            kind: r.get(2),
-            graph: r.get(3),
-            target_kind: r.get(4),
-            target_id: r.get(5),
-            log: r.get(6),
+            partition: scatter_log_postgres::ids::partition_from_db(r.partition),
+            offset: u64::try_from(r.offset).unwrap_or(0),
+            kind: r.kind,
+            graph: r.graph,
+            target_kind: r.target_kind,
+            target_id: r.target_id,
+            log: r.log,
         })
         .collect())
 }
@@ -134,16 +125,14 @@ async fn state_before<C: GenericClient>(
     key: &str,
     offset: u64,
 ) -> Result<Option<Vec<u8>>, IngestError> {
-    let row = GenericClient::query_opt(
+    queries::entities::state_before(
         client,
-        "SELECT state FROM view.entity_revision
-             WHERE tenant = $1 AND entity_id = $2 AND \"offset\" < $3
-             ORDER BY \"offset\" DESC LIMIT 1",
-        &[&tenant, &key, &i64::try_from(offset).map_err(store_err)?],
+        tenant,
+        key,
+        i64::try_from(offset).map_err(store_err)?,
     )
     .await
-    .map_err(store_err)?;
-    Ok(row.map(|r| r.get(0)))
+    .map_err(store_err)
 }
 
 /// The operations that take an entity's local graph from its current state back to an
@@ -414,13 +403,10 @@ pub async fn run_revert<C: GenericClient + Partitions>(
     registry: &Registry,
     now: fn() -> u64,
 ) -> Result<RevertReport, IngestError> {
-    let reverted_row = GenericClient::query_opt(
-        client,
-        "SELECT status FROM view.job WHERE tenant = $1 AND job_id = $2",
-        &[&tenant, &i64::try_from(reverts).map_err(store_err)?],
-    )
-    .await
-    .map_err(store_err)?;
+    let reverted_row =
+        queries::jobs::status(client, tenant, i64::try_from(reverts).map_err(store_err)?)
+            .await
+            .map_err(store_err)?;
     if reverted_row.is_none() {
         return Err(store_err(format!(
             "job {reverts} is not a job of `{tenant}`"
@@ -968,20 +954,17 @@ async fn moves_redirect<C: GenericClient>(
     reverts: u64,
     revert_job: u64,
 ) -> Result<bool, IngestError> {
-    let Some(row) = GenericClient::query_opt(
+    let Some(target) = queries::pages::redirect_target(
         client,
-        "SELECT target_page_id FROM view.redirect WHERE tenant = $1 AND page_id = $2",
-        &[&tenant, &i64::try_from(redirect).map_err(store_err)?],
+        tenant,
+        i64::try_from(redirect).map_err(store_err)?,
     )
     .await
     .map_err(store_err)?
     else {
         return Ok(false);
     };
-    let Some(moved) = row
-        .get::<_, Option<i64>>(0)
-        .and_then(|p| u64::try_from(p).ok())
-    else {
+    let Some(moved) = target.and_then(|p| u64::try_from(p).ok()) else {
         return Ok(false);
     };
     let key = moved.to_string();
@@ -1055,20 +1038,15 @@ async fn title_taken<C: GenericClient>(
     title: &str,
     page_id: u64,
 ) -> Result<bool, IngestError> {
-    Ok(GenericClient::query_opt(
+    queries::pages::title_held_by_other(
         client,
-        "SELECT 1 FROM view.page
-             WHERE tenant = $1 AND ns = $2 AND title = $3 AND NOT deleted AND page_id <> $4",
-        &[
-            &tenant,
-            &ns,
-            &title,
-            &i64::try_from(page_id).map_err(store_err)?,
-        ],
+        tenant,
+        ns,
+        title,
+        i64::try_from(page_id).map_err(store_err)?,
     )
     .await
-    .map_err(store_err)?
-    .is_some())
+    .map_err(store_err)
 }
 
 /// The inverse of a deletion the job wrote (`delete/delete` on a page or an entity): the
@@ -1151,15 +1129,12 @@ async fn undeletion_of<C: GenericClient + Partitions>(
         ));
     }
     if let Target::Page(page_id) = &target {
-        let row = GenericClient::query_opt(
-            client,
-            "SELECT ns, title FROM view.page WHERE tenant = $1 AND page_id = $2",
-            &[&tenant, &i64::try_from(*page_id).map_err(store_err)?],
-        )
-        .await
-        .map_err(store_err)?;
-        if let Some(row) = row
-            && title_taken(client, tenant, row.get(0), row.get(1), *page_id).await?
+        let name =
+            queries::pages::name_of(client, tenant, i64::try_from(*page_id).map_err(store_err)?)
+                .await
+                .map_err(store_err)?;
+        if let Some((ns, title)) = name
+            && title_taken(client, tenant, ns, &title, *page_id).await?
         {
             return Ok(Inverse::Skip("the page's title is taken".into()));
         }

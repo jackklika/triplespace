@@ -215,7 +215,7 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
     )
     .await
     .map_err(ApiError::internal)?;
-    ctx.cache_class = crate::http_cache::Class::Private;
+    ctx.cache_class = crate::http_cache::Keep::Private;
     if census_only {
         response.body.insert("import".into(), json!([]));
         response.body.insert(

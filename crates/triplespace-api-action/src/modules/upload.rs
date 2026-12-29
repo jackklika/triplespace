@@ -369,9 +369,9 @@ async fn written(
     out.insert("result".into(), json!("Success"));
     out.insert("filename".into(), json!(t.name.as_str().replace(' ', "_")));
     let signed = i64::try_from(page_id).unwrap_or(0);
-    if let Some(mut v) = queries::files::current(ctx.db(), &ctx.tenant.slug, signed).await? {
+    if let Some(v) = queries::files::current(ctx.db(), &ctx.tenant.slug, signed).await? {
         let all = super::imageinfo::ALL_PROPS.map(str::to_owned);
-        let names = super::imageinfo::names(ctx, std::slice::from_mut(&mut v)).await?;
+        let names = super::imageinfo::names(ctx, std::slice::from_ref(&v)).await?;
         out.insert(
             "imageinfo".into(),
             Value::Object(super::imageinfo::info(
@@ -391,7 +391,7 @@ async fn written(
         let v2 = ctx.formatversion == 2;
         out.insert("watched".into(), if v2 { json!(true) } else { json!("") });
     }
-    ctx.cache_tags.push(crate::http_cache::page_tag(page_id));
+    ctx.subjects.push(crate::http_cache::Subject::Page(page_id));
     Ok(out)
 }
 

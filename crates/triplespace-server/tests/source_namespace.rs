@@ -492,4 +492,152 @@ async fn a_sources_namespace_resolves_and_mints() {
     assert_eq!(r["target"]["title"], format!("Item:{id}"), "{r}");
     let g = reader.get("/wiki/MHC:Q9").await;
     assert_eq!(g.status, StatusCode::SEE_OTHER, "{}", g.body);
+
+    // 0126 §2; 03 §9.10: the link is the item's first change set's. Erasing the item
+    // takes its rows of the identity tables in the erasure's unit of work, and the
+    // cluster the link made, so the views do not wait for a rebuild to lose it.
+    let (db, conn) = database
+        .parse::<Config>()
+        .unwrap()
+        .connect(NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    let farm = triplespace_cli::common::farm_at(&database).await.unwrap();
+    let (ingest, pipeline) = triplespace_cli::common::store(&database, &farm).unwrap();
+
+    // 0126 A15: a later change set of the item, erased by itself, leaves the cluster
+    // standing, and the item's partner, which holds the fused body, is among what the
+    // erasure composed again and takes out of the update stream.
+    let relabel = json!({"labels": {"en": {"language": "en", "value": "Nine again"}}}).to_string();
+    let edited = owner
+        .post_api(
+            "action=wbeditentity",
+            &format!("id={id}&data={}&token={}", enc(&relabel), enc(&token)),
+        )
+        .await;
+    assert!(edited.get("error").is_none(), "{edited}");
+    let at = db
+        .query_one(
+            "SELECT partition, \"offset\" FROM view.activity
+              WHERE tenant = $1 AND target_id = $2 ORDER BY \"offset\" DESC LIMIT 1",
+            &[&TENANT, &id],
+        )
+        .await
+        .unwrap();
+    let partition = scatter_log_postgres::ids::partition_from_db(at.get(0));
+    let offset = u64::try_from(at.get::<_, i64>(1)).unwrap();
+    let owner_key: String = db
+        .query_one(
+            "SELECT actor_key FROM view.actor WHERE tenant = $1 AND name = 'Owner'",
+            &[&TENANT],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let mut cx = scatter_projection::Backend::begin(&ingest).await.unwrap();
+    let erased = triplespace_api_ingest::erasure::erase(
+        &ingest,
+        &pipeline,
+        &mut cx,
+        TENANT,
+        partition,
+        &triplespace_projections::erasure::Erase {
+            targets: triplespace_projections::erasure::Targets::Offsets(vec![offset]),
+            parts: Some(vec!["content".into()]),
+            reason: "privacy".into(),
+            authority: "ticket:9141".into(),
+        },
+        None,
+        &owner_key,
+        9_139,
+    )
+    .await
+    .expect("the change set is erased");
+    scatter_projection::Backend::commit(&ingest, cx)
+        .await
+        .unwrap();
+    assert!(
+        erased.rederived.recomposed.contains(&id),
+        "{:?}",
+        erased.rederived
+    );
+    assert!(
+        erased.rederived.recomposed.iter().any(|m| m != &id),
+        "the item's partner is composed again with it: {:?}",
+        erased.rederived
+    );
+    assert!(
+        named(&db, &id).await >= 3,
+        "the link, its member and its cluster"
+    );
+    let actor: String = db
+        .query_one(
+            "SELECT actor_key FROM view.actor WHERE tenant = $1 AND name = 'Owner'",
+            &[&TENANT],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let mut cx = scatter_projection::Backend::begin(&ingest).await.unwrap();
+    triplespace_api_ingest::erasure::erase_subject(
+        &ingest,
+        &pipeline,
+        &mut cx,
+        TENANT,
+        &triplespace_api_ingest::erasure::Subject::Entity(
+            scatter_wikibase_model::id::EntityId::parse(&id).unwrap(),
+        ),
+        &triplespace_api_ingest::erasure::Asked {
+            parts: None,
+            reason: "privacy".into(),
+            authority: "ticket:9140".into(),
+            comment: None,
+            actor: &actor,
+            now: 9_140,
+        },
+    )
+    .await
+    .expect("the item is erased");
+    scatter_projection::Backend::commit(&ingest, cx)
+        .await
+        .unwrap();
+    assert_eq!(
+        named(&db, &id).await,
+        0,
+        "no identity row names the erased item"
+    );
+    let others: i64 = db
+        .query_one(
+            "SELECT count(*) FROM view.cluster_member WHERE tenant = $1 AND entity_id = 'mhc:Q9'",
+            &[&TENANT],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        others, 0,
+        "and the item it was linked to is in no cluster of one"
+    );
+    let g = reader
+        .get("/w/rest.php/triplespace/v0/resolve?q=MHC:Q9")
+        .await;
+    let r: Value = serde_json::from_str(&g.body).unwrap();
+    assert_ne!(r["target"]["id"], id.as_str(), "{r}");
+}
+
+/// How many rows of the identity tables name `id` on the tenant: its links, its place in
+/// a cluster, and a cluster it is the canonical member of.
+async fn named(db: &tokio_postgres::Client, id: &str) -> i64 {
+    db.query_one(
+        "SELECT (SELECT count(*) FROM view.link WHERE tenant = $1 AND (a = $2 OR b = $2))
+              + (SELECT count(*) FROM view.cluster_member WHERE tenant = $1 AND entity_id = $2)
+              + (SELECT count(*) FROM view.cluster WHERE tenant = $1 AND canonical_id = $2)",
+        &[&TENANT, &id],
+    )
+    .await
+    .unwrap()
+    .get(0)
 }

@@ -46,14 +46,14 @@ use std::time::Duration;
 
 use axum::extract::{Extension, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::response::Response;
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
-use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use triplespace_api_action::App;
 use triplespace_api_action::activity::{actor_key_of, ts_row, viewer};
 use triplespace_api_action::auth::{Caller, bearer};
 use triplespace_api_action::forwarded::Origin;
-use triplespace_api_action::http_cache::{self, Class};
+use triplespace_api_action::http_cache::{self, Class, Keep, TenantWide};
 use triplespace_api_action::tenant::{self, Tenant};
 use triplespace_projections::feed::{
     self, Cursor, Direction, Feed, Flag, TargetSet, parse_timestamp, target_kind,
@@ -62,15 +62,11 @@ use triplespace_projections::feed::{
 /// A REST error: `{"code": …, "message": …}` with a status.
 fn error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
     let body = json!({"code": code, "message": message.into()}).to_string();
-    (
+    http_cache::private((
         status,
-        [
-            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
-            (header::CACHE_CONTROL, "private, no-cache"),
-        ],
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
         body,
-    )
-        .into_response()
+    ))
 }
 
 /// The default and the most rows per page.
@@ -332,8 +328,8 @@ async fn asked(
         formatversion: 2,
         set_cookie: None,
         warnings: Vec::new(),
-        cache_class: Class::Public,
-        cache_tags: Vec::new(),
+        cache_class: Keep::Tenant(TenantWide::List),
+        subjects: Vec::new(),
         accept_language: None,
         batch: std::sync::atomic::AtomicU64::new(0),
         unchanged: std::sync::Mutex::new(None),
@@ -404,7 +400,7 @@ fn mark_unseen(rows: &mut [Value], read: &[feed::Row], holding: &Holding) {
                 k,
                 id,
                 i64::try_from(r.time).unwrap_or(i64::MAX),
-                r.actor.key.as_deref(),
+                r.actor_key(),
                 holder,
             ),
             _ => false,
@@ -454,22 +450,36 @@ pub(crate) async fn serve(
     }
     let body = body.to_string();
     // A feed changes with every write, so the public form caches only briefly at L2
-    // (18 §3.1); an actor's or target's feed tags that target. A watchlist is private.
+    // (18 §3.1). A history is about its entity or its page, whose hiding or erasure
+    // purges it; a feed of no one subject carries its tenant's tag alone, as a list does
+    // (03 §12.4). A watchlist is private.
     let class = if holding.is_some() {
         Class::Private
     } else {
-        Class::Public.permitted(method, credentialed, false, false)
+        Keep::Tenant(TenantWide::List).permitted(method, credentialed, false, false)
     };
-    let tags: Vec<String> = match &feed.set {
+    let subjects: Vec<http_cache::Subject> = match &feed.set {
         TargetSet::Target { id, kind } if *kind == target_kind::ENTITY => {
-            vec![format!("entity:{id}")]
+            vec![http_cache::Subject::Entity(id.clone())]
         }
+        TargetSet::Target { id, kind } if *kind == target_kind::PAGE => id
+            .parse()
+            .ok()
+            .map(http_cache::Subject::Page)
+            .into_iter()
+            .collect(),
         // A cluster's history changes with any member's.
         TargetSet::Cluster { id, members } => std::iter::once(id)
             .chain(members)
-            .map(|m| format!("entity:{m}"))
+            .map(|m| http_cache::Subject::Entity(m.clone()))
             .collect(),
-        _ => vec!["activity".into()],
+        TargetSet::Talk(page)
+        | TargetSet::Titled {
+            page: Some(page), ..
+        } => {
+            vec![http_cache::Subject::Page(*page)]
+        }
+        _ => Vec::new(),
     };
     http_cache::respond(
         headers,
@@ -477,7 +487,7 @@ pub(crate) async fn serve(
         "application/json; charset=utf-8",
         body,
         class,
-        &tags,
+        &subjects,
     )
 }
 
@@ -673,15 +683,8 @@ pub async fn stream(
         .data("{}");
     let changes = futures_util::stream::unfold(sub, next_change);
     let events = futures_util::StreamExt::chain(futures_util::stream::iter([Ok(ready)]), changes);
-    let mut response = Sse::new(events)
-        .keep_alive(KeepAlive::default())
-        .into_response();
     // Not to be stored or buffered on the way (18 §3.1).
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        header::HeaderValue::from_static("private, no-store"),
-    );
-    response
+    http_cache::no_store(Sse::new(events).keep_alive(KeepAlive::default()))
 }
 
 /// The response body.

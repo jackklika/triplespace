@@ -15,7 +15,7 @@
 //! itself when a person registers, which `list=logevents` shows as `newusers/create`,
 //! and by its creator or reviewer otherwise, `newusers/create2` (16 §2.3).
 
-use scatter_actors::actor::{ActorRecord, ActorStatus, check_name, normalize_name};
+use scatter_actors::actor::{ActorRecord, ActorStatus, UserName};
 use scatter_actors::issuer::IssuerRegistry;
 use scatter_actors::key::ActorKey;
 use scatter_ingest::store::{IngestStore as _, Sequence};
@@ -174,8 +174,9 @@ pub(crate) async fn available(
     name: &str,
     derived: bool,
 ) -> Result<String, CreateError> {
-    let name = normalize_name(name);
-    check_name(&name).map_err(CreateError::InvalidName)?;
+    let name = UserName::normalize(name);
+    name.check().map_err(CreateError::InvalidName)?;
+    let name = name.into_string();
     // Every OAuth issuer's `{label}-` is reserved for the names its usernames derive
     // (0102 §2): a subsidiary, a name the CLI makes or a chosen name never has one.
     if !derived && let Some(i) = registry().reserving(&name) {
@@ -270,11 +271,11 @@ pub async fn create(
     now: u64,
 ) -> Result<String, CreateError> {
     if logins::random_names(cx.conn()).await.map_err(store_error)? {
-        let chosen = normalize_name(name);
+        let chosen = UserName::normalize(name);
         let name = if chosen.is_empty() {
             draw_name(cx, secret, tenant).await?
-        } else if logins::is_random_name(&chosen) {
-            available(cx, secret, tenant, &chosen, true).await?
+        } else if logins::is_random_name(chosen.as_str()) {
+            available(cx, secret, tenant, chosen.as_str(), true).await?
         } else {
             return Err(CreateError::RandomName);
         };
@@ -294,8 +295,8 @@ pub async fn create(
     };
     let name = match &derived {
         Some(d) => {
-            let chosen = normalize_name(name);
-            if !chosen.is_empty() && chosen != *d {
+            let chosen = UserName::normalize(name);
+            if !chosen.is_empty() && chosen.as_str() != d {
                 return Err(CreateError::StrictName(d.clone()));
             }
             available(cx, secret, tenant, d, true).await?
@@ -650,23 +651,18 @@ pub async fn rename(
     comment: &str,
     now: u64,
 ) -> Result<(), CreateError> {
-    let row = cx
-        .conn()
-        .query_opt(
-            "SELECT kind, status, name FROM view.actor WHERE tenant = $1 AND actor_key = $2",
-            &[&tenant, &actor_key],
-        )
-        .await
-        .map_err(store_error)?
-        .ok_or_else(|| CreateError::Store(format!("no account `{actor_key}` on `{tenant}`")))?;
-    if row.get::<_, String>(0) != "registered" {
+    let (kind, status, old_name) =
+        triplespace_projections::queries::actors::named_row(cx, tenant, actor_key)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| CreateError::Store(format!("no account `{actor_key}` on `{tenant}`")))?;
+    if kind != "registered" {
         return Err(CreateError::Store(format!(
             "`{actor_key}` is not a registered account"
         )));
     }
     let status: ActorStatus =
-        serde_json::from_value(serde_json::Value::String(row.get(1))).map_err(store_error)?;
-    let old_name: Option<String> = row.get(2);
+        serde_json::from_value(serde_json::Value::String(status)).map_err(store_error)?;
     let key = ActorKey::parse(actor_key).map_err(|e| CreateError::Store(e.to_string()))?;
     let mut record = ActorRecord::registered(new_name);
     record.status = status;
@@ -774,15 +770,10 @@ pub async fn rename_to_derived(
         .await
         .map_err(store_error)?
     {
-        let name: Option<String> = cx
-            .conn()
-            .query_opt(
-                "SELECT name FROM view.actor WHERE tenant = $1 AND actor_key = $2 AND kind = 'registered'",
-                &[&tenant, &actor_key],
-            )
-            .await
-            .map_err(store_error)?
-            .and_then(|r| r.get(0));
+        let name =
+            triplespace_projections::queries::actors::registered_name(cx, &tenant, &actor_key)
+                .await
+                .map_err(store_error)?;
         let Some(from) = name else { continue };
         if from == derived {
             continue;
@@ -925,8 +916,8 @@ pub enum UnbindError {
 }
 
 /// Removes an external identity from the login of a tenant account (0088 §7; 0089 §3):
-/// appends an `erase` of the binding record, reason class `privacy`, erases every part of
-/// it, and deletes its row, in the caller's unit of work. The last way to log in, a
+/// appends an `erase` of the binding record, reason class `privacy`, and erases every part
+/// of it, in the caller's unit of work; the erasure deletes its row (03 §9.10). The last way to log in, a
 /// password counted, is refused.
 ///
 /// # Errors
@@ -977,13 +968,12 @@ pub async fn unbind(
     erase_binding(store, pipeline, cx, &b, actor_key, "unlinkaccount", now)
         .await
         .map_err(|e| unbind_store(&e))?;
-    bindings::delete(cx.conn(), &holder, issuer)
-        .await
-        .map_err(|e| unbind_store(&e))?;
     Ok(())
 }
 
-/// Appends an `erase` of a binding record, reason class `privacy`, and erases its parts.
+/// Erases a binding record, reason class `privacy`, through the one entry point
+/// ([`crate::erasure::erase_own_record`]; 03 §9.10), which deletes the row of
+/// `private.binding` that points at it: `cx` is a connection that may write `private`.
 ///
 /// # Errors
 ///
@@ -997,36 +987,182 @@ pub async fn erase_binding(
     authority: &str,
     now: u64,
 ) -> Result<(), CreateError> {
-    let erase = triplespace_projections::erasure::Erase {
-        targets: triplespace_projections::erasure::Targets::Offsets(vec![b.offset]),
-        parts: None,
-        reason: "privacy".into(),
-        authority: authority.into(),
-    };
-    crate::erasure::append_erase(
+    crate::erasure::erase_own_record(
         store,
         pipeline,
         cx,
-        crate::erasure::Append {
-            partition: b.partition,
-            erase: &erase,
-            targets: &[(
-                b.offset,
-                vec![
-                    scatter_log::body::CONTENT,
-                    scatter_log::body::COMMENT,
-                    scatter_log::body::ATTESTATION,
-                ],
-            )],
-            page_id: None,
-            comment: None,
-            actor,
-            now,
-        },
+        (b.partition, b.offset),
+        authority,
+        actor,
+        now,
     )
     .await
     .map_err(store_error)?;
     Ok(())
+}
+
+/// Why a login was not deleted.
+#[derive(Debug, thiserror::Error)]
+pub enum DeleteLoginError {
+    /// There is no such login.
+    #[error("no such login")]
+    NoLogin,
+    /// It would leave a tenant with no owner who can sign in: `ts-last-owner`.
+    #[error("`{0}` would be left with no owner who can sign in")]
+    LastOwner(String),
+    /// The store failed.
+    #[error("store: {0}")]
+    Store(String),
+}
+
+/// What deleting a login took.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DeletedLogin {
+    /// The name it had.
+    pub name: String,
+    /// The tenant accounts it was bound to, now unbound: `(tenant, actor key)`.
+    pub accounts: Vec<(String, String)>,
+    /// Its external identities, removed: how many.
+    pub identities: usize,
+    /// Its verified addresses as they were, for the security notice (07 §2.9).
+    pub notify: Vec<String>,
+}
+
+/// Whether deleting `login` would leave a tenant with no owner who can sign in: a tenant
+/// where its account is in `owner` and no other member of `owner` is bound to a login.
+async fn last_owner_of(
+    cx: &PgCx,
+    login: i64,
+    accounts: &[(String, String)],
+) -> Result<Option<String>, DeleteLoginError> {
+    let failed = |e: &dyn std::fmt::Display| DeleteLoginError::Store(e.to_string());
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_micros()),
+    )
+    .unwrap_or(i64::MAX);
+    for (tenant, actor_key) in accounts {
+        let owners = triplespace_projections::queries::actors::members(
+            cx.conn(),
+            tenant,
+            scatter_actors::group::OWNER,
+            now,
+        )
+        .await
+        .map_err(|e| failed(&e))?;
+        if !owners.contains(actor_key) {
+            continue;
+        }
+        let mut another = false;
+        for other in owners.iter().filter(|k| *k != actor_key) {
+            if logins::login_of(cx.conn(), tenant, other)
+                .await
+                .map_err(|e| failed(&e))?
+                .is_some_and(|l| l != login)
+            {
+                another = true;
+                break;
+            }
+        }
+        if !another {
+            return Ok(Some(tenant.clone()));
+        }
+    }
+    Ok(None)
+}
+
+/// Deletes a login (0089 A9; 07 §2.8): erases every record keyed `login:{n}` and each of
+/// its binding records through the erasure's entry point
+/// ([`crate::erasure::erase_own_record`]), whose handlers delete their rows, and deletes
+/// what is keyed by the login and is in no record: its password, its sessions and its
+/// email addresses with their pending codes. Its tenant accounts are left as they are,
+/// bound to nothing. With `keep_an_owner` it is refused where a tenant would be left
+/// with no owner who can sign in; an operator's command passes `false`, as it may remove
+/// the last owner from the group (09 §3.6). All in the caller's unit of work, on a
+/// connection that may write `private`.
+///
+/// # Errors
+///
+/// A [`DeleteLoginError`]; the caller rolls back.
+// 0089 A9: the deletion; its holder's route is not built.
+#[allow(clippy::too_many_arguments)]
+pub async fn delete_login(
+    store: &PgIngest,
+    pipeline: &Pipeline<PgIngest>,
+    cx: &mut PgCx,
+    login: i64,
+    actor: &str,
+    authority: &str,
+    keep_an_owner: bool,
+    now: u64,
+) -> Result<DeletedLogin, DeleteLoginError> {
+    let failed = |e: &dyn std::fmt::Display| DeleteLoginError::Store(e.to_string());
+    let Some(row) = logins::get(cx.conn(), login)
+        .await
+        .map_err(|e| failed(&e))?
+    else {
+        return Err(DeleteLoginError::NoLogin);
+    };
+    let accounts = logins::accounts_of(cx.conn(), login)
+        .await
+        .map_err(|e| failed(&e))?;
+    if keep_an_owner && let Some(tenant) = last_owner_of(cx, login, &accounts).await? {
+        return Err(DeleteLoginError::LastOwner(tenant));
+    }
+    let held = bindings::all_of_login(cx.conn(), login)
+        .await
+        .map_err(|e| failed(&e))?;
+    let identities = held.iter().filter(|b| b.issuer != logins::ISSUER).count();
+    for b in &held {
+        erase_binding(store, pipeline, cx, b, actor, authority, now)
+            .await
+            .map_err(|e| failed(&e))?;
+    }
+    // Every record under the login's key, the past names with the current one; the
+    // newest takes the row with it.
+    let records =
+        scatter_log_postgres::log::read_by_key(&*cx, row.partition, &logins::key_of(login))
+            .await
+            .map_err(|e| failed(&e))?;
+    for (offset, record) in records {
+        if record.header().payload_type != logins::PAYLOAD_LOGIN
+            || record.body().content().is_erased()
+        {
+            continue;
+        }
+        crate::erasure::erase_own_record(
+            store,
+            pipeline,
+            cx,
+            (row.partition, offset),
+            authority,
+            actor,
+            now,
+        )
+        .await
+        .map_err(|e| failed(&e))?;
+    }
+    // What is keyed by the login and is in no record.
+    password::remove(cx.conn(), login)
+        .await
+        .map_err(|e| failed(&e))?;
+    triplespace_accounts::session::delete_all_of(cx.conn(), login)
+        .await
+        .map_err(|e| failed(&e))?;
+    let notify = triplespace_accounts::email::remove_all(cx.conn(), &login.to_string())
+        .await
+        .map_err(|e| failed(&e))?
+        .into_iter()
+        .filter(|a| a.verified.is_some())
+        .map(|a| a.address)
+        .collect();
+    Ok(DeletedLogin {
+        name: row.name,
+        accounts,
+        identities,
+        notify,
+    })
 }
 
 /// What enacting `login.external_required` waits on (0101 §2; 07 §2.7): the auth host
@@ -1104,18 +1240,12 @@ where
             })
         })
         .unwrap_or_else(|| vec!["*".into()]);
-    let primary = public
-        .query_opt(
-            "SELECT code, config->>'base' FROM view.registry
-             WHERE tenant = '' AND kind = 'tenant' AND (config->>'base') = $1
-             ORDER BY \"offset\" LIMIT 1",
-            &[&farm_base],
-        )
+    let primary = triplespace_projections::queries::registry::tenant_at_base(public, farm_base)
         .await
         .map_err(store_error)?;
     let (slug, base): (String, String) = primary.map_or_else(
         || (String::new(), farm_base.to_string()),
-        |r| (r.get(0), r.get::<_, Option<String>>(1).unwrap_or_default()),
+        |(slug, base)| (slug, base.unwrap_or_default()),
     );
     let offered = triplespace_accounts::oauth::offered(client, registry, &slug, &base, &issuers)
         .await
@@ -1174,15 +1304,9 @@ pub async fn reclaim(
     let login = if let Some(login) = held {
         login
     } else {
-        let name: Option<String> = cx
-            .conn()
-            .query_opt(
-                "SELECT name FROM view.actor WHERE tenant = $1 AND actor_key = $2",
-                &[&tenant, &actor_key],
-            )
+        let name = triplespace_projections::queries::actors::own_name(cx, tenant, actor_key)
             .await
-            .map_err(store_error)?
-            .and_then(|r| r.get(0));
+            .map_err(store_error)?;
         let login = create_login(
             store,
             pipeline,

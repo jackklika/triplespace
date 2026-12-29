@@ -10,16 +10,48 @@ use crate::settings::{BASE, Saved, read, saved};
 use crate::transport::ClientError;
 use crate::{Client, Incoming};
 
-/// A job's actor.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-pub struct JobActor {
+/// An actor as the REST API writes one (09 §9.9): its key and its name. The API writes
+/// `null` for an actor hidden from the reader, which a field of `Option<ActorRef>` reads
+/// as `None`. A bare string is read as a key with no name, as answers recorded before
+/// 0128 A8 wrote a revision's author.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ActorRef {
     /// The key.
-    #[serde(default)]
     pub key: String,
     /// The name, where the actor has one.
-    #[serde(default)]
     pub name: Option<String>,
 }
+
+impl ActorRef {
+    /// What to show for the actor: its name, else its key.
+    #[must_use]
+    pub fn shown(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.key)
+    }
+}
+
+impl<'de> Deserialize<'de> for ActorRef {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Form {
+            Key(String),
+            Both {
+                #[serde(default)]
+                key: String,
+                #[serde(default)]
+                name: Option<String>,
+            },
+        }
+        Ok(match Form::deserialize(d)? {
+            Form::Key(key) => Self { key, name: None },
+            Form::Both { key, name } => Self { key, name },
+        })
+    }
+}
+
+/// A job's actor.
+pub type JobActor = ActorRef;
 
 /// One reject.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -63,12 +95,13 @@ pub struct JobInfo {
     /// The parameters.
     #[serde(default)]
     pub params: Value,
-    /// The actor.
+    /// The account it runs as; `None` where its name is hidden from the reader, who is
+    /// then given no key either (09 §9.9).
     #[serde(default)]
-    pub actor: JobActor,
-    /// The account it ran for.
+    pub actor: Option<JobActor>,
+    /// The account it ran for, as the reader may see them.
     #[serde(default)]
-    pub requested_by: Option<String>,
+    pub requested_by: Option<ActorRef>,
     /// When it was submitted, ISO 8601 (a queued job).
     #[serde(default)]
     pub submitted: Option<String>,
@@ -105,9 +138,9 @@ pub struct JobInfo {
     /// A batch's hash (0104 §1).
     #[serde(default)]
     pub batch: Option<String>,
-    /// The operator a batch is keyed by.
+    /// The operator a batch is keyed by, as the reader may see them.
     #[serde(default)]
-    pub operator: Option<String>,
+    pub operator: Option<ActorRef>,
     /// A rejected job's reason.
     #[serde(default)]
     pub reason: Option<String>,
@@ -239,5 +272,23 @@ impl Client {
             )
             .await?;
         saved(&r, "close")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // 0128 §1, A8; 09 §9.9: an actor is an object of its key and name, `null` when hidden,
+    // and a bare string is read as a key.
+    #[test]
+    fn an_actor_reads_in_both_forms() {
+        let read = |v: serde_json::Value| serde_json::from_value::<Option<ActorRef>>(v).unwrap();
+        let named = read(serde_json::json!({"key": "lb:7", "name": "Alice"})).unwrap();
+        assert_eq!(named.shown(), "Alice");
+        assert_eq!(named.key, "lb:7");
+        let keyed = read(serde_json::json!("lb:7")).unwrap();
+        assert_eq!((keyed.shown(), keyed.name.as_deref()), ("lb:7", None));
+        assert_eq!(read(serde_json::Value::Null), None);
     }
 }

@@ -7,6 +7,12 @@
 //! shell with no `parts`, and is gone where `parts` names `content`, `text`, `comment` and
 //! `attestation` (0006 A64).
 //!
+//! The same route reaches the records of the tenant's `actors`, `log` and `config`
+//! partitions, which are not revisions (03 §9.10; 0126 A29, A31): an account's record is
+//! refused (`ts-erase-actor`), a setting's record may lose its `content`, and every other
+//! record its `comment` alone (`ts-erase-act`), but a job's event that carries rejected
+//! lines, which may lose its `content` too (0126 A32).
+//!
 //! `POST /entity/{id}/mirror/erase` is an operator's takedown of a mirrored entity (01
 //! §5.4; 0006 A66): every record under its key in the provider's mirror partition, which
 //! is the instance's and which every tenant reads, so it is asked at the primary tenant
@@ -55,6 +61,10 @@ fn refused(e: &EraseError) -> Response {
         EraseError::CurrentRevision(_) => (StatusCode::CONFLICT, "ts-erase-current"),
         EraseError::Structural(_) | EraseError::Minted(_) => {
             (StatusCode::BAD_REQUEST, "ts-erase-structural")
+        }
+        EraseError::Actor(_) => (StatusCode::BAD_REQUEST, "ts-erase-actor"),
+        EraseError::Act(_) | EraseError::InstanceAct(_) | EraseError::Authority(_) => {
+            (StatusCode::BAD_REQUEST, "ts-erase-act")
         }
         EraseError::Part(_) | EraseError::Empty => (StatusCode::BAD_REQUEST, "ts-erase-part"),
         EraseError::Reason(_) => (StatusCode::BAD_REQUEST, "ts-erase-reason"),
@@ -278,17 +288,30 @@ pub async fn post(
         Ok(e) => e,
         Err(r) => return r,
     };
-    answer(
-        &headers,
-        &json!({
-            "erase": {"partition": partition.to_string(), "offset": erased.offset},
-            "erased": {
-                "partition": partition.to_string(),
-                "offset": offset,
-                "parts": erased.parts,
-            },
-        }),
-    )
+    let mut body = json!({
+        "erase": {"partition": partition.to_string(), "offset": erased.offset},
+        "erased": {
+            "partition": partition.to_string(),
+            "offset": offset,
+            "parts": erased.parts,
+        },
+    });
+    // The creation record of a first upload's page, which lost its comment with the
+    // version's, and its text where that was the comment (0126 A29, A35, A36).
+    if !erased.also.is_empty() {
+        body["erased"]["also"] = erased
+            .also
+            .iter()
+            .map(|a| {
+                let mut v = json!({"offset": a.offset, "parts": a.parts});
+                if !a.kept.is_empty() {
+                    v["kept"] = json!(a.kept);
+                }
+                v
+            })
+            .collect();
+    }
+    answer(&headers, &body)
 }
 
 /// `POST /entity/{id}/erase`: every change set of a local entity, or of the tenant's own

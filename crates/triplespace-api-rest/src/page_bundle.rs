@@ -37,7 +37,7 @@ use scatter_wikibase_model::id::EntityId;
 use serde_json::{Value, json};
 use triplespace_api_action::auth::bearer;
 use triplespace_api_action::forwarded::Origin;
-use triplespace_api_action::http_cache::{self, Class};
+use triplespace_api_action::http_cache::{self, Keep};
 use triplespace_api_action::modules::entities::parse_id;
 use triplespace_api_action::{App, entity_json};
 use triplespace_projections::read;
@@ -146,8 +146,8 @@ pub async fn handle(
                 "application/json; charset=utf-8",
                 json!({"code": "entity-not-found", "message": format!("no entity {}", id.as_str())})
                     .to_string(),
-                Class::Public.permitted(&method, false, false, false),
-                &[format!("entity:{}", id.as_str())],
+                Keep::About.permitted(&method, false, false, false),
+                &[http_cache::Subject::Entity(id.as_str().to_owned())],
             );
         }
         Err(r) => return r,
@@ -161,7 +161,7 @@ pub async fn handle(
         .await
         .unwrap_or_else(|_| app.registry());
     // A keyed ID no graph holds is an empty entity, as `wbgetentities` serves it (0009 §4).
-    let mut tags = vec![format!("entity:{}", r.id.as_str())];
+    let mut tags = vec![http_cache::Subject::Entity(r.id.as_str().to_owned())];
     let entity = match served_entity(&client, &r, current.as_ref(), registry, q.get("prefer")).await
     {
         Ok((entity, value_tags)) => {
@@ -219,7 +219,7 @@ pub async fn handle(
         r.alias_of.as_ref().map(EntityId::as_str),
     )
     .to_string();
-    let class = Class::Public.permitted(&method, r.credentialed, false, false);
+    let class = Keep::About.permitted(&method, r.credentialed, false, false);
     http_cache::respond(
         &headers,
         StatusCode::OK,
@@ -231,15 +231,15 @@ pub async fn handle(
 }
 
 /// The entity as the bundle serves it, with its values in the form `prefer` asks for (the
-/// ID asked for's by default; the site asks for local, 04 §4.12; 18 §1.6), and the cache
-/// tags of the entities its values name.
+/// ID asked for's by default; the site asks for local, 04 §4.12; 18 §1.6), and the
+/// entities its values name, which the answer is about too.
 async fn served_entity(
     client: &triplespace_api_action::lease::Conn,
     r: &entity_route::Resolved,
     current: Option<&read::Current>,
     registry: &scatter_providers::Registry,
     prefer: Option<&String>,
-) -> Result<(Value, Vec<String>), String> {
+) -> Result<(Value, Vec<http_cache::Subject>), String> {
     let Some(c) = current else {
         let projected =
             triplespace_projections::inverse::onto_absent_keyed(&**client, &r.tenant.slug, &r.id)

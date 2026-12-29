@@ -124,14 +124,14 @@ async fn tenant_slug(client: &tokio_postgres::Client, given: Option<&str>) -> Re
     if let Some(t) = given {
         return Ok(t.to_string());
     }
-    let row = client
-        .query_opt(
-            "SELECT code FROM view.registry WHERE tenant = '' AND kind = 'tenant' ORDER BY code LIMIT 1",
-            &[],
-        )
-        .await?
-        .context("no tenant is registered")?;
-    Ok(row.get(0))
+    Ok(
+        triplespace_projections::queries::registry::tenant_bases(client)
+            .await?
+            .into_iter()
+            .next()
+            .context("no tenant is registered")?
+            .0,
+    )
 }
 
 /// Runs a settings command.

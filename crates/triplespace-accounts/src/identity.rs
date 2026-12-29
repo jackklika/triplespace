@@ -92,17 +92,12 @@ async fn actor<C: GenericClient>(
     tenant: &str,
     actor_key: &str,
 ) -> Result<Option<ActorRow>, AccountsError> {
-    let row = client
-        .query_opt(
-            "SELECT name, kind, status, operator FROM view.actor WHERE tenant = $1 AND actor_key = $2",
-            &[&tenant, &actor_key],
-        )
-        .await?;
+    let row = triplespace_projections::queries::actors::standing(client, tenant, actor_key).await?;
     Ok(row.map(|r| ActorRow {
-        name: r.get(0),
-        kind: parse_enum(&r.get::<_, String>(1)).unwrap_or(ActorKind::Registered),
-        status: parse_enum(&r.get::<_, String>(2)).unwrap_or_default(),
-        operator: r.get(3),
+        name: r.name,
+        kind: parse_enum(&r.kind).unwrap_or(ActorKind::Registered),
+        status: parse_enum(&r.status).unwrap_or_default(),
+        operator: r.operator,
     }))
 }
 
@@ -117,14 +112,12 @@ async fn groups<C: GenericClient>(
     actor_key: &str,
 ) -> Result<BTreeSet<String>, AccountsError> {
     let now = i64::try_from(now_micros()).unwrap_or(i64::MAX);
-    let rows = client
-        .query(
-            "SELECT \"group\" FROM view.membership
-             WHERE tenant = $1 AND actor_key = $2 AND (expires IS NULL OR expires > $3)",
-            &[&tenant, &actor_key, &now],
-        )
-        .await?;
-    Ok(rows.iter().map(|r| r.get(0)).collect())
+    Ok(
+        triplespace_projections::queries::actors::groups_in_force(client, tenant, actor_key, now)
+            .await?
+            .into_iter()
+            .collect(),
+    )
 }
 
 /// What the actor's blocks remove: the union over layers; a row without `removes` is
@@ -136,21 +129,17 @@ async fn blocked<C: GenericClient>(
     all: &BTreeSet<String>,
 ) -> Result<(BTreeSet<String>, bool), AccountsError> {
     let now = i64::try_from(now_micros()).unwrap_or(i64::MAX);
-    let rows = client
-        .query(
-            "SELECT removes, autoblock FROM view.block
-             WHERE tenant = $1 AND actor_key = $2 AND (expires IS NULL OR expires > $3)",
-            &[&tenant, &actor_key, &now],
-        )
-        .await?;
+    let rows =
+        triplespace_projections::queries::actors::blocks_in_force(client, tenant, actor_key, now)
+            .await?;
     let mut out = BTreeSet::new();
     let mut autoblock = false;
-    for r in rows {
-        match r.get::<_, Option<Vec<String>>>(0) {
+    for (removes, auto) in rows {
+        match removes {
             Some(list) => out.extend(list),
             None => out.extend(all.iter().filter(|p| *p != "read").cloned()),
         }
-        autoblock |= r.get::<_, bool>(1);
+        autoblock |= auto;
     }
     Ok((out, autoblock))
 }

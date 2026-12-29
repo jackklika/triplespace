@@ -167,10 +167,8 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for ThreadProjection {
     fn reset<'a>(&'a self, cx: &'a mut PgCx, partition: u64) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             let info = partition_info(cx, partition).await?;
+            crate::pages::unlink_threads(cx, &info.tenant).await?;
             for q in [
-                "DELETE FROM view.page_link l USING view.thread t
-                 WHERE l.tenant = $1 AND t.tenant = $1 AND l.from_page = t.page_id
-                   AND NOT l.from_render",
                 "DELETE FROM view.post WHERE tenant = $1",
                 "DELETE FROM view.thread_attachment WHERE tenant = $1",
                 "DELETE FROM view.talk_page_thread WHERE tenant = $1",
@@ -208,16 +206,7 @@ async fn touch_talk_pages(cx: &PgCx, at: &At<'_>) -> Result<u64, String> {
     )
     .await
     .map_err(|e| sql(&e))?;
-    cx.execute(
-        "UPDATE view.page p SET latest_revid = $3, latest_at = $4, latest_offset = $5
-         FROM view.thread_attachment a
-         WHERE a.tenant = $1 AND a.thread_id = $2 AND p.tenant = a.tenant
-           AND p.page_id = a.talk_page_id AND p.content_model = 'triplespace-talk'
-           AND (p.latest_offset IS NULL OR p.latest_offset < $5)",
-        &[&at.tenant, &at.thread, &at.revid, &at.time, &at.offset],
-    )
-    .await
-    .map_err(|e| sql(&e))
+    crate::pages::advance_talk_of(cx, at.tenant, at.thread, (at.offset, at.revid, at.time)).await
 }
 
 /// What a post's text links to, as `view.page_link` rows name it (10 §5.2): an entity by
@@ -320,17 +309,9 @@ async fn unlink(
     thread: i64,
 ) -> Result<std::collections::BTreeSet<String>, String> {
     let mut touched = std::collections::BTreeSet::new();
-    for r in cx
-        .query(
-            "DELETE FROM view.page_link WHERE tenant = $1 AND from_page = $2 AND NOT from_render
-             RETURNING target_kind, target_id",
-            &[&tenant, &thread],
-        )
-        .await
-        .map_err(|e| sql(&e))?
-    {
-        if r.get::<_, i16>(0) == crate::common::target_kind::TITLE {
-            touched.insert(format!("title:{}", r.get::<_, String>(1)));
+    for (kind, target) in crate::pages::unlink(cx, tenant, thread).await? {
+        if kind == crate::common::target_kind::TITLE {
+            touched.insert(format!("title:{target}"));
         }
     }
     Ok(touched)
@@ -385,31 +366,21 @@ pub(crate) async fn clear(cx: &PgCx, tenant: &str, thread: u64) -> Result<Vec<i6
             )
             .await
             .map_err(|e| sql(&e))?;
-        match newest {
-            Some(r) => {
-                cx.execute(
-                    "UPDATE view.page SET latest_offset = $3, latest_revid = $4, latest_at = $5
-                     WHERE tenant = $1 AND page_id = $2 AND content_model = 'triplespace-talk'",
-                    &[
-                        &tenant,
-                        talk,
-                        &r.get::<_, i64>(0),
-                        &r.get::<_, i64>(1),
-                        &r.get::<_, std::time::SystemTime>(2),
-                    ],
-                )
-                .await
-                .map_err(|e| sql(&e))?;
-            }
-            None => {
-                for q in [
-                    "DELETE FROM view.talk_page WHERE tenant = $1 AND page_id = $2",
-                    "DELETE FROM view.page WHERE tenant = $1 AND page_id = $2
-                       AND content_model = 'triplespace-talk' AND NOT reserved",
-                ] {
-                    cx.execute(q, &[&tenant, talk]).await.map_err(|e| sql(&e))?;
-                }
-            }
+        if let Some(r) = newest {
+            crate::pages::set_talk_latest(cx, tenant, *talk, (r.get(0), r.get(1), r.get(2)))
+                .await?;
+        } else {
+            // The reports that listed the talk page lose it with its row, here and not
+            // when the worker next runs (03 §9.6; 0126 A7).
+            let reported = crate::reports::keys_of_page(cx, tenant, *talk).await?;
+            cx.execute(
+                "DELETE FROM view.talk_page WHERE tenant = $1 AND page_id = $2",
+                &[&tenant, talk],
+            )
+            .await
+            .map_err(|e| sql(&e))?;
+            crate::pages::drop_talk(cx, tenant, *talk).await?;
+            crate::reports::recompute(cx, tenant, &reported).await?;
         }
     }
     for q in [
@@ -443,14 +414,14 @@ pub(crate) async fn talks(cx: &PgCx, tenant: &str, thread: u64) -> Result<Vec<i6
         .collect())
 }
 
-/// Writes a thread's links again from the text its posts still hold, after the erasure at
-/// `offset` took some of it, as a rebuild derives them (01 §5.3; 0019 A43).
+/// Writes a thread's links again from the text its posts still hold, after an erasure
+/// took some of it, as a rebuild derives them (01 §5.3; 0019 A43). The reports that list
+/// the titles it named are recomputed here, not queued (03 §9.6; 0126 A7).
 pub(crate) async fn relink(
     cx: &PgCx,
     tenant: &str,
     partition: u64,
     thread: u64,
-    offset: u64,
 ) -> Result<(), String> {
     const TITLE: i16 = crate::common::target_kind::TITLE;
     let id = i64_of(thread)?;
@@ -470,18 +441,12 @@ pub(crate) async fn relink(
     let links = current_links(cx, partition, thread, None, &config, &page).await?;
     let mut touched = unlink(cx, tenant, id).await?;
     for (kind, target) in &links {
-        cx.execute(
-            "INSERT INTO view.page_link (tenant, from_page, target_kind, target_id, from_render)
-             VALUES ($1, $2, $3, $4, false) ON CONFLICT DO NOTHING",
-            &[&tenant, &id, kind, target],
-        )
-        .await
-        .map_err(|e| sql(&e))?;
+        crate::pages::link(cx, tenant, id, *kind, target).await?;
         if *kind == TITLE {
             touched.insert(format!("title:{target}"));
         }
     }
-    crate::reports::queue(cx, tenant, partition, offset, &touched).await
+    crate::reports::recompute(cx, tenant, &touched).await
 }
 
 /// Writes the `view.page_link` rows a record's text makes, from the thread's page (14
@@ -531,14 +496,7 @@ async fn link(
     }
     let mut rows = 0;
     for (kind, id) in &links {
-        let n = cx
-            .execute(
-                "INSERT INTO view.page_link (tenant, from_page, target_kind, target_id, from_render)
-                 VALUES ($1, $2, $3, $4, false) ON CONFLICT DO NOTHING",
-                &[&at.tenant, &at.thread, kind, id],
-            )
-            .await
-            .map_err(|e| sql(&e))?;
+        let n = crate::pages::link(cx, at.tenant, at.thread, *kind, id).await?;
         if *kind == TITLE && (n > 0 || editing) {
             touched.insert(format!("title:{id}"));
         }
@@ -568,23 +526,14 @@ async fn apply(cx: &PgCx, at: &At<'_>, rec: &scatter_threads::Record) -> Result<
                 .title
                 .clone()
                 .unwrap_or_else(|| at.thread.to_string());
-            rows += cx
-                .execute(
-                    concat!(
-                        "INSERT INTO view.page (tenant, page_id, ns, title, content_model, latest_offset,
-                       latest_revid, latest_at, revisions, reserved, random)
-                     VALUES ($1, $2, $3, $4, 'triplespace-thread', $5, $6, $7, 1, false, ",
-                        crate::page_random_sql!(),
-                        ")
-                     ON CONFLICT (tenant, page_id) DO UPDATE SET ns = EXCLUDED.ns, title = EXCLUDED.title,
-                       content_model = EXCLUDED.content_model, latest_offset = EXCLUDED.latest_offset,
-                       latest_revid = EXCLUDED.latest_revid, latest_at = EXCLUDED.latest_at,
-                       revisions = 1, reserved = false"
-                    ),
-                    &[&tenant, &at.thread, &NS_THREAD, &title, &at.offset, &at.revid, &at.time],
-                )
-                .await
-                .map_err(|e| sql(&e))?;
+            rows += crate::pages::put_thread(
+                cx,
+                tenant,
+                at.thread,
+                (NS_THREAD, &title),
+                (at.offset, at.revid, at.time),
+            )
+            .await?;
             let subject = scatter_threads::normalize_subject(name).unwrap_or_else(|_| name.clone());
             let (kind, id) = target_columns(target);
             rows += cx
@@ -658,13 +607,7 @@ async fn apply(cx: &PgCx, at: &At<'_>, rec: &scatter_threads::Record) -> Result<
                 .await
                 .map_err(|e| sql(&e))?;
             if let Some(title) = &rec.minted.title {
-                rows += cx
-                    .execute(
-                        "UPDATE view.page SET title = $3 WHERE tenant = $1 AND page_id = $2",
-                        &[&tenant, &at.thread, title],
-                    )
-                    .await
-                    .map_err(|e| sql(&e))?;
+                rows += crate::pages::retitle(cx, tenant, at.thread, title).await?;
             }
         }
         ThreadOp::Move { target, keep } => {
@@ -739,15 +682,14 @@ async fn apply(cx: &PgCx, at: &At<'_>, rec: &scatter_threads::Record) -> Result<
         }
     }
     if !matches!(rec.op, ThreadOp::Create { .. }) {
-        rows += cx
-            .execute(
-                "UPDATE view.page SET latest_offset = $3, latest_revid = $4, latest_at = $5,
-                   revisions = revisions + 1
-                 WHERE tenant = $1 AND page_id = $2 AND (latest_offset IS NULL OR latest_offset < $3)",
-                &[&tenant, &at.thread, &at.offset, &at.revid, &at.time],
-            )
-            .await
-            .map_err(|e| sql(&e))?;
+        rows += crate::pages::advance(
+            cx,
+            tenant,
+            at.thread,
+            (at.offset, Some(at.revid), at.time),
+            1,
+        )
+        .await?;
     }
     Ok(usize::try_from(rows).unwrap_or(usize::MAX))
 }
@@ -892,16 +834,14 @@ async fn talk_page(
     let Some((ns, title)) = named else {
         return Ok(n);
     };
-    let m = cx
-        .execute(
-            "INSERT INTO view.page (tenant, page_id, ns, title, content_model, latest_offset,
-               latest_revid, latest_at, revisions, reserved)
-             VALUES ($1, $2, $3, $4, 'triplespace-talk', $5, $6, $7, 0, false)
-             ON CONFLICT DO NOTHING",
-            &[&tenant, &talk, &ns, &title, &at.offset, &at.revid, &at.time],
-        )
-        .await
-        .map_err(|e| sql(&e))?;
+    let m = crate::pages::put_talk(
+        cx,
+        tenant,
+        talk,
+        (ns, &title),
+        (at.offset, at.revid, at.time),
+    )
+    .await?;
     Ok(n + m)
 }
 

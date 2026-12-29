@@ -10,7 +10,7 @@ use axum::response::Response;
 use serde_json::json;
 use triplespace_api_action::App;
 use triplespace_api_action::forwarded::Origin;
-use triplespace_api_action::http_cache::{self, Class};
+use triplespace_api_action::http_cache::{self, Keep, TenantWide};
 
 use crate::entity_route::internal;
 use crate::settings::prelude_inside;
@@ -39,7 +39,7 @@ pub async fn handle(
         StatusCode::OK,
         "application/json; charset=utf-8",
         json!({ "sources": triplespace_projections::entity_sources::public(&sources) }).to_string(),
-        Class::for_caller(&headers, &caller),
+        Keep::Tenant(TenantWide::Registry).for_caller(&headers, &caller),
         &[],
     )
 }

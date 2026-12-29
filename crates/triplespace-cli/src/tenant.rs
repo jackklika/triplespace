@@ -741,22 +741,18 @@ pub async fn primary_owners(client: &Client) -> Result<(String, String, Vec<(u64
         .await?
         .context("the instance has no primary tenant (no `primary` record)")?;
     let issuer = crate::common::issuer_of(client, &primary).await?;
-    let mut owners: Vec<(u64, String)> = client
-        .query(
-            "SELECT actor_key FROM view.membership WHERE tenant = $1 AND \"group\" = 'owner'",
-            &[&primary],
-        )
-        .await?
-        .iter()
-        .filter_map(|r| {
-            let k: String = r.get(0);
-            ActorKey::parse(&k)
-                .ok()
-                .filter(|a| a.issuer() == issuer)
-                .and_then(|a| a.numeric_subject())
-                .map(|n| (n, k))
-        })
-        .collect();
+    let mut owners: Vec<(u64, String)> =
+        triplespace_projections::queries::actors::owners(client, &primary)
+            .await?
+            .into_iter()
+            .filter_map(|k| {
+                ActorKey::parse(&k)
+                    .ok()
+                    .filter(|a| a.issuer() == issuer)
+                    .and_then(|a| a.numeric_subject())
+                    .map(|n| (n, k))
+            })
+            .collect();
     owners.sort();
     Ok((primary, issuer, owners))
 }

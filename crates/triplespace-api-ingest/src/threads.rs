@@ -27,7 +27,6 @@ use scatter_ingest::{
     IngestError, IngestStore, MintedValue, RawRecord, Request, Written, write_raw,
 };
 use scatter_log::cbor::Value;
-use scatter_log_postgres::PgClient;
 use scatter_projection::Pipeline;
 use scatter_threads::{
     Check, Invalid, Limits, MARKDOWN, Minted, NS_THREAD, PAYLOAD_THREAD, Pages, Statuses, Target,
@@ -35,6 +34,7 @@ use scatter_threads::{
 };
 use triplespace_projections::PgCx;
 use triplespace_projections::acl_read::{page_chain, removed, thread_chain};
+use triplespace_projections::queries;
 use triplespace_projections::threads::{own_talk_page, read_record, target_columns};
 
 use crate::PgIngest;
@@ -166,14 +166,10 @@ fn targets(op: &ThreadOp) -> Vec<&Target> {
 /// The talk page ID a target has, if one was minted.
 async fn talk_of(cx: &PgCx, tenant: &str, target: &Target) -> Result<Option<u64>, ThreadError> {
     let (kind, id) = target_columns(target);
-    let row = cx
-        .query_opt(
-            "SELECT page_id FROM view.talk_page WHERE tenant = $1 AND target_kind = $2 AND target_id = $3",
-            &[&tenant, &kind, &id],
-        )
+    let page = queries::threads::talk_page_of(cx, tenant, kind, &id)
         .await
         .map_err(store_err)?;
-    Ok(row.and_then(|r| u64::try_from(r.get::<_, i64>(0)).ok()))
+    Ok(page.and_then(|p| u64::try_from(p).ok()))
 }
 
 async fn facts(cx: &PgCx, tenant: &str, op: &ThreadOp, now: u64) -> Result<Facts, ThreadError> {
@@ -184,20 +180,11 @@ async fn facts(cx: &PgCx, tenant: &str, op: &ThreadOp, now: u64) -> Result<Facts
             Target::Page(page) => {
                 let id = i64::try_from(*page).map_err(store_err)?;
                 // A document page, or a local entity's page (14 §1.3).
-                let row = cx
-                    .query_opt(
-                        "SELECT 1 FROM view.page
-                         WHERE tenant = $1 AND page_id = $2 AND NOT deleted AND latest_offset IS NOT NULL
-                         UNION ALL
-                         SELECT 1 FROM view.entity
-                         WHERE tenant = $1 AND page_id = $2 AND NOT deleted
-                         LIMIT 1",
-                        &[&tenant, &id],
-                    )
+                let stands = queries::threads::target_page_stands(cx, tenant, id)
                     .await
                     .map_err(store_err)?;
                 // A deleted page takes no threads (0023 §4).
-                row.is_some()
+                stands
                     && !removed(
                         &page_chain(cx, tenant, *page)
                             .await
@@ -205,28 +192,17 @@ async fn facts(cx: &PgCx, tenant: &str, op: &ThreadOp, now: u64) -> Result<Facts
                         Timestamp(now),
                     )
             }
-            Target::Actor(key) => cx
-                .query_opt(
-                    "SELECT 1 FROM view.actor WHERE tenant = $1 AND actor_key = $2",
-                    &[&tenant, key],
-                )
+            Target::Actor(key) => queries::actors::known(cx, tenant, key)
                 .await
-                .map_err(store_err)?
-                .is_some(),
+                .map_err(store_err)?,
         };
         f.exists.insert(t.clone(), exists);
         let pinned = match talk_of(cx, tenant, t).await? {
             Some(talk) => {
                 let talk = i64::try_from(talk).map_err(store_err)?;
-                let n: i64 = cx
-                    .query_one(
-                        "SELECT count(*) FROM view.thread_attachment
-                         WHERE tenant = $1 AND talk_page_id = $2 AND pinned IS NOT NULL",
-                        &[&tenant, &talk],
-                    )
+                let n = queries::threads::pinned_count(cx, tenant, talk)
                     .await
-                    .map_err(store_err)?
-                    .get(0);
+                    .map_err(store_err)?;
                 usize::try_from(n).unwrap_or(usize::MAX)
             }
             None => 0,
@@ -269,17 +245,12 @@ async fn title(
             .replace('%', "\\%")
             .replace('_', "\\_")
     );
-    let taken: BTreeSet<String> = cx
-        .query(
-            "SELECT title FROM view.page WHERE tenant = $1 AND ns = $2 AND NOT deleted
-               AND (title = $3 OR title LIKE $4)",
-            &[&tenant, &NS_THREAD, &base, &pattern],
-        )
-        .await
-        .map_err(store_err)?
-        .iter()
-        .map(|r| r.get(0))
-        .collect();
+    let taken: BTreeSet<String> =
+        queries::pages::titles_taken(cx, tenant, NS_THREAD, &base, &pattern)
+            .await
+            .map_err(store_err)?
+            .into_iter()
+            .collect();
     Ok(mint_title(date, subject, |t| {
         taken.contains(t) && Some(t) != own
     }))
@@ -297,14 +268,10 @@ async fn talk_or_mint(
     // A thread or a board is its own talk page.
     if let Target::Page(id) = target
         && let Ok(page) = i64::try_from(*id)
-        && let Some(row) = cx
-            .query_opt(
-                "SELECT ns FROM view.page WHERE tenant = $1 AND page_id = $2",
-                &[&tenant, &page],
-            )
+        && let Some(ns) = queries::pages::ns_of(cx, tenant, page)
             .await
             .map_err(store_err)?
-        && own_talk_page(row.get(0))
+        && own_talk_page(ns)
     {
         return Ok(*id);
     }

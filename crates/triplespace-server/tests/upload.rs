@@ -18,6 +18,7 @@ use triplespace_cli::instance;
 const DB: &str = "tsuploadapi_test";
 const TENANT: &str = "wiki";
 const HOST: &str = "wiki.example";
+mod common;
 
 fn admin_config() -> Option<Config> {
     let url = std::env::var("TRIPLESPACE_TEST_DATABASE_URL").ok()?;
@@ -605,15 +606,18 @@ async fn files_and_site_assets_are_served() {
     assert_eq!(head(&h, "cross-origin-resource-policy"), "cross-origin");
     assert!(head(&h, "content-security-policy").ends_with("sandbox"));
     assert!(head(&h, "content-disposition").starts_with("inline; filename=\"Logo.png\""));
+    // 0127 §1 (A10): with no purge address set, a proxy keeps the bytes as long as any
+    // other answer; the thirty days are given only where it is purged.
     assert_eq!(
         head(&h, "cache-control"),
-        "public, max-age=86400, s-maxage=2592000"
+        "public, max-age=86400, s-maxage=60"
     );
     assert_eq!(head(&h, "etag"), format!("\"{sha256}\""));
-    assert!(head(&h, "cache-tag").starts_with(&format!("blob:{TENANT}:{sha256},file:{TENANT}:")));
+    // 0127 A5: the one writer's form, the tags in the order of their text.
+    assert!(head(&h, "cache-tag").starts_with(&format!("blob:{TENANT}:{sha256}, file:{TENANT}:")));
     // 12 §4.4 (0039 A24): the page's and the tenant's tags too, which hiding or deleting
     // the file and making the wiki private purge.
-    let tags = head(&h, "cache-tag");
+    let tags = head(&h, "cache-tag").replace(", ", ",");
     let page_tag = tags
         .split(',')
         .find_map(|t| t.strip_prefix(&format!("file:{TENANT}:")))
@@ -1131,6 +1135,13 @@ async fn a_registry_serves_its_stored_credentials() {
         "type": ["VerifiableCredential", "OpenBadgeCredential"],
         "issuer": format!("https://{HOST}{REST}/credential/issuer"),
         "validFrom": made,
+        // 0128 §2; 25 §5.4: the entry the award's ID gives, without which nothing is served.
+        "credentialStatus": triplespace_credentials::Position::of_award(&award)
+            .unwrap()
+            .entry(&triplespace_credentials::Registry {
+                base: &format!("https://{HOST}{REST}"),
+                name: "",
+            }),
         "credentialSubject": {
             "id": format!("https://{HOST}/user/1"),
             "type": ["AchievementSubject"],
@@ -1447,6 +1458,27 @@ async fn an_erased_version_loses_its_bytes() {
     use serde_json::json;
     use triplespace_api_action::blob_worker;
     const REST: &str = "/w/rest.php/triplespace/v0";
+    /// The deletion queue's row of `GET /version`'s queue report: how many wait, and how
+    /// many the store has refused as often as the worker's attempt limit.
+    async fn waiting_to_go(owner: &mut Browser) -> (u64, u64) {
+        let (status, _, version) = owner
+            .raw("GET", &format!("{REST}/version"), &[], None)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let version: Value = serde_json::from_slice(&version).unwrap();
+        let row = version["queues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|q| q["consumer"] == "blob-delete")
+            .cloned()
+            .unwrap_or_else(|| panic!("{version}"));
+        assert_eq!(row["tenant"], TENANT, "{row}");
+        (
+            row["waiting"].as_u64().unwrap(),
+            row["failed"].as_u64().unwrap(),
+        )
+    }
 
     let Some((database, key_file, blobs)) = setup("tsblobdestroy_test").await else {
         eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
@@ -1603,6 +1635,19 @@ async fn an_erased_version_loses_its_bytes() {
     assert_eq!(refs(sha(&first)).await, None);
     assert_eq!(queued().await, 1);
     assert!(at(&sha(&first)).exists(), "destroying is the job's");
+    // 0126 §1 (A39); 03 §9.9: the object waiting to be destroyed is in the queue report,
+    // and one the store keeps refusing is counted as failed there, though it is still
+    // tried: the row has no ceiling, so a deletion that does not happen is to be seen.
+    assert_eq!(waiting_to_go(&mut owner).await, (1, 0));
+    client
+        .execute("UPDATE ops.blob_delete SET attempts = 1000000", &[])
+        .await
+        .unwrap();
+    assert_eq!(waiting_to_go(&mut owner).await, (0, 1));
+    client
+        .execute("UPDATE ops.blob_delete SET attempts = 0", &[])
+        .await
+        .unwrap();
     let pass = blob_worker::drain(&app).await.unwrap();
     assert_eq!((pass.destroyed, pass.kept, pass.failed), (1, 0, 0));
     assert!(!at(&sha(&first)).exists());
@@ -1692,6 +1737,581 @@ async fn an_erased_version_loses_its_bytes() {
     let pass = blob_worker::drain(&app).await.unwrap();
     assert_eq!((pass.destroyed, pass.kept, pass.failed), (0, 0, 0));
     assert!(at(&sha(&first)).exists() && at(&sha(&second)).exists());
+}
+
+/// 0126 §3; 03 §9.11 steps 2 and 3, for an upload: a file is uploaded twice with a marker
+/// in its name, in each version's comment and in its description page's text and
+/// category, and each version's hash is a marker too. The old version's record is erased,
+/// then the comment of the record that created the page, and then the page whole; after
+/// each, no column of any table of `view`, `private`, `log` or `ops` holds a text that
+/// was erased, when the erasure answers and once the workers have run.
+///
+/// A first upload writes two records in one request, the page's creation and the version,
+/// and each carries the upload's comment (12 §3.1): erasing the version's record takes the
+/// creation record's comment with it (0126 A29, A35). An erased version's hash is named
+/// by the two queues that act on it, and the test says where (0126 A8): the one that
+/// destroys the bytes, until its job has run, and the purge queue, whose tag for the bytes
+/// is the hash, until the queue is pruned (0126 A29, A34).
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn an_erased_upload_is_in_no_store() {
+    use axum::http::StatusCode;
+    use serde_json::json;
+    use triplespace_api_action::blob_worker;
+    const REST: &str = "/w/rest.php/triplespace/v0";
+    const NAME: &str = "Batteryfile9130";
+    const FIRST_COMMENT: &str = "batteryupload9131";
+    const TEXT: &str = "batteryfiletext9132";
+    const CATEGORY: &str = "Batteryfilecat9133";
+    const COMMENT: &str = "batteryupload9134";
+
+    let Some((database, key_file, blobs)) = setup("tsuploadbattery_test").await else {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    };
+    let (app, router) = site_app(&database, &key_file, &blobs).await;
+    let mut owner = Browser {
+        router,
+        cookie: None,
+    };
+    owner.login("Owner", "owner-secret-1234").await;
+    let token = owner.csrf().await;
+    let (first, second) = (png(31), png(32));
+    let sha = |b: &[u8]| scatter_blob::Sha256::of(b).hex();
+    let (old_hash, new_hash) = (sha(&first), sha(&second));
+    let filename = format!("{NAME}.png");
+    let text = format!("{TEXT} [[Category:{CATEGORY}]]");
+    for (bytes, comment) in [(&first, FIRST_COMMENT), (&second, COMMENT)] {
+        let r = owner
+            .multipart(
+                "upload",
+                &[
+                    ("filename", &filename),
+                    ("comment", comment),
+                    ("text", &text),
+                    ("ignorewarnings", "1"),
+                    ("token", &token),
+                ],
+                Some(bytes),
+            )
+            .await;
+        assert_eq!(r["upload"]["result"], "Success", "{r}");
+    }
+    let drain = || async {
+        triplespace_cli::worker::run(triplespace_cli::worker::WorkerCommand::Run(
+            triplespace_cli::worker::Run {
+                at: triplespace_cli::worker::At {
+                    database: database.clone(),
+                },
+                workers: 1,
+                until_idle: true,
+                idle_ms: 10,
+            },
+        ))
+        .await
+        .expect("the worker runs until idle");
+        blob_worker::drain(&app).await.expect("the blob job runs");
+    };
+    drain().await;
+
+    let client = triplespace_cli::common::connect(&database).await.unwrap();
+    let row = client
+        .query_one(
+            "SELECT partition, \"offset\", page_id FROM view.file_version
+              WHERE tenant = $1 AND sha256 = $2",
+            &[&TENANT, &old_hash],
+        )
+        .await
+        .unwrap();
+    let partition = scatter_log_postgres::ids::partition_from_db(row.get::<_, i64>(0));
+    let (offset, page): (i64, i64) = (row.get(1), row.get(2));
+    let all: &[&str] = &[
+        NAME,
+        FIRST_COMMENT,
+        TEXT,
+        CATEGORY,
+        COMMENT,
+        &old_hash,
+        &new_hash,
+    ];
+    common::held_first(&database, all).await;
+
+    // The old version's record, whole: its comment and its hash are in no store, and
+    // what the page and the current version say stays.
+    let body = json!({"reason": "privacy", "authority": "ticket:7", "token": token});
+    let (status, _, answer) = owner
+        .raw(
+            "POST",
+            &format!("{REST}/record/{partition}/{offset}/erase"),
+            &[],
+            Some(body.clone()),
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&answer)
+    );
+    let (destroy, purge) = ("ops.blob_delete.sha256", "ops.purge.tag");
+    common::held_only(
+        &database,
+        &[&old_hash],
+        &[destroy, purge],
+        "when the version's erasure answers",
+    )
+    .await;
+    // 0126 A29, A35: the record that created the page held the same comment, and lost
+    // it in the same erasure; the answer names it.
+    let answer: serde_json::Value = serde_json::from_slice(&answer).unwrap();
+    let also = answer["erased"]["also"].as_array().expect("the creation");
+    assert_eq!(also.len(), 1, "{answer}");
+    assert_eq!(also[0]["parts"], json!(["comment"]), "{answer}");
+    let creation = client
+        .query_one(
+            "SELECT payload_type FROM log.record WHERE partition = $1 AND \"offset\" = $2",
+            &[
+                &scatter_log_postgres::ids::partition_to_db(partition),
+                &also[0]["offset"].as_i64().unwrap(),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(creation.get::<_, String>(0), "scatter:v0/page");
+    common::held_only(
+        &database,
+        &[FIRST_COMMENT],
+        &[],
+        "when the version's erasure answers",
+    )
+    .await;
+    drain().await;
+    common::held_only(&database, &[&old_hash], &[purge], "after the workers ran").await;
+    common::held_only(&database, &[FIRST_COMMENT], &[], "after the workers ran").await;
+    // 0126 A29, A34: the queue's row leaves once it is old enough and every consumer has
+    // passed it. A consumer that has sent nothing keeps every row; one the server does
+    // not run keeps none.
+    client
+        .execute(
+            "INSERT INTO ops.purge_hook (url, position) VALUES ('https://cdn.example/purge', 0)",
+            &[],
+        )
+        .await
+        .unwrap();
+    let behind = ["https://cdn.example/purge".to_string()];
+    let age = std::time::Duration::ZERO;
+    let kept = triplespace_projections::purges::prune(&client, age, &behind)
+        .await
+        .expect("the queue is pruned");
+    assert_eq!(kept, 0, "a consumer has not passed the rows");
+    let pruned = triplespace_projections::purges::prune(&client, age, &[])
+        .await
+        .expect("the queue is pruned");
+    assert!(pruned > 0, "the queue held rows");
+    common::held_only(&database, &[&old_hash], &[], "after the queue was pruned").await;
+    common::held_first(&database, &[NAME, TEXT, CATEGORY, COMMENT, &new_hash]).await;
+
+    // The page, whole: nothing of the file is in any store.
+    let (status, _, answer) = owner
+        .raw(
+            "POST",
+            &format!("{REST}/page/{page}/erase"),
+            &[],
+            Some(body.clone()),
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&answer)
+    );
+    let texts = [NAME, FIRST_COMMENT, TEXT, CATEGORY, COMMENT];
+    let hashes = [old_hash.as_str(), new_hash.as_str()];
+    common::held_only(&database, &texts, &[], "when the page's erasure answers").await;
+    common::held_only(
+        &database,
+        &hashes,
+        &[destroy, purge],
+        "when the page's erasure answers",
+    )
+    .await;
+    drain().await;
+    common::held_only(&database, &texts, &[], "after the workers ran").await;
+    common::held_only(&database, &hashes, &[purge], "after the workers ran").await;
+}
+
+/// 0126 A29, A36; 01 §5.1: an upload that gives no `text` makes its comment the
+/// description page's first text. Erasing the first version takes the creation record's
+/// comment and, with it, that text, once the page has a later revision; the text of a
+/// page's latest revision stays, and the answer says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_uploads_comment_goes_from_the_pages_first_text() {
+    use axum::http::StatusCode;
+    use serde_json::json;
+    const REST: &str = "/w/rest.php/triplespace/v0";
+    const EDITED: &str = "firsttext9151";
+    const CURRENT: &str = "firsttext9152";
+
+    let Some((database, key_file, blobs)) = setup("tsuploadtext_test").await else {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    };
+    let (_app, router) = site_app(&database, &key_file, &blobs).await;
+    let mut owner = Browser {
+        router,
+        cookie: None,
+    };
+    owner.login("Owner", "owner-secret-1234").await;
+    let token = owner.csrf().await;
+    let client = triplespace_cli::common::connect(&database).await.unwrap();
+    let mut versions = Vec::new();
+    for (name, comment, seed) in [
+        ("Edited9151.png", EDITED, 41),
+        ("Current9152.png", CURRENT, 42),
+    ] {
+        let bytes = png(seed);
+        let r = owner
+            .multipart(
+                "upload",
+                &[
+                    ("filename", name),
+                    ("comment", comment),
+                    ("ignorewarnings", "1"),
+                    ("token", &token),
+                ],
+                Some(&bytes),
+            )
+            .await;
+        assert_eq!(r["upload"]["result"], "Success", "{r}");
+        let row = client
+            .query_one(
+                "SELECT partition, \"offset\" FROM view.file_version
+                  WHERE tenant = $1 AND sha256 = $2",
+                &[&TENANT, &scatter_blob::Sha256::of(&bytes).hex()],
+            )
+            .await
+            .unwrap();
+        versions.push((
+            scatter_log_postgres::ids::partition_from_db(row.get::<_, i64>(0)),
+            row.get::<_, i64>(1),
+        ));
+    }
+    let r = owner
+        .post_api(
+            "action=edit",
+            &format!(
+                "title=File:Edited9151.png&text=A+description.&token={}",
+                enc(&token)
+            ),
+        )
+        .await;
+    assert_eq!(r["edit"]["result"], "Success", "{r}");
+
+    let body = json!({"reason": "privacy", "authority": "ticket:8", "token": token});
+    let mut also = Vec::new();
+    for (partition, offset) in versions {
+        let (status, _, answer) = owner
+            .raw(
+                "POST",
+                &format!("{REST}/record/{partition}/{offset}/erase"),
+                &[],
+                Some(body.clone()),
+            )
+            .await;
+        let answer = String::from_utf8_lossy(&answer).into_owned();
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        also.push(answer["erased"]["also"][0].clone());
+    }
+    // The page that was edited since: its first text went with the comment.
+    assert_eq!(also[0]["parts"], json!(["text", "comment"]), "{}", also[0]);
+    assert!(also[0].get("kept").is_none(), "{}", also[0]);
+    common::held_only(&database, &[EDITED], &[], "when the erasure answers").await;
+    // The page whose first revision is its latest: the comment went, and the text is
+    // what the page says now.
+    assert_eq!(also[1]["parts"], json!(["comment"]), "{}", also[1]);
+    assert_eq!(also[1]["kept"], json!(["text"]), "{}", also[1]);
+    let holders: i64 = client
+        .query_one(
+            "SELECT count(*) FROM log.record WHERE encode(body, 'escape') LIKE '%' || $1 || '%'",
+            &[&CURRENT],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(holders, 1, "one record holds the text");
+}
+
+/// What a public answer at `path` carries in `Cache-Tag` beside its tenant's tag.
+async fn carried(anon: &mut Browser, path: &str) -> Vec<String> {
+    let (status, h, body) = anon.raw("GET", path, &[], None).await;
+    assert_eq!(
+        status,
+        axum::http::StatusCode::OK,
+        "{path}: {}",
+        String::from_utf8_lossy(&body)
+    );
+    let head = |name: &str| {
+        h.get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string()
+    };
+    assert!(head("cache-control").starts_with("public"), "{path}");
+    let tenant = format!("tenant:{TENANT}");
+    let tags: Vec<String> = head("cache-tag")
+        .split(',')
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty() && *t != tenant)
+        .collect();
+    assert!(!tags.is_empty(), "{path} carries no tag of its subject");
+    tags
+}
+
+/// 0127 §2; 03 §10.5: a subject of every kind, a page, an entity, a record and a file
+/// version: hiding it and erasing it each queue every tag that a public answer about it
+/// carries, since both take them from the one function. No route writes a record's ACL
+/// on an upload record yet, so a file version's hiding is checked where its projection
+/// is (`triplespace-projections/tests/files.rs`), and its erasure here.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn hiding_or_erasing_a_subject_queues_every_tag_its_answers_carry() {
+    use axum::http::StatusCode;
+    use serde_json::json;
+    const REST: &str = "/w/rest.php/triplespace/v0";
+    const FILE: &str = "Tagfile9142.png";
+
+    let Some((database, key_file, blobs)) = setup("tsuploadtags_test").await else {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    };
+    let router = site(&database, &key_file, &blobs).await;
+    let mut owner = Browser {
+        router: router.clone(),
+        cookie: None,
+    };
+    owner.login("Owner", "owner-secret-1234").await;
+    let token = owner.csrf().await;
+    let mut anon = Browser {
+        router,
+        cookie: None,
+    };
+    let client = triplespace_cli::common::connect(&database).await.unwrap();
+
+    // A page; a second page, whose first revision is the record; an entity; a file with
+    // two versions, the older of which is the file version.
+    let mut pages = Vec::new();
+    let mut first_revid = 0;
+    for (title, text) in [
+        ("Project:Tagged9140", "First."),
+        ("Project:Record9141", "First."),
+        ("Project:Record9141", "Second."),
+    ] {
+        let r = owner
+            .post_api(
+                "action=edit",
+                &format!("title={title}&text={text}&token={}", enc(&token)),
+            )
+            .await;
+        let page = r["edit"]["pageid"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{r}"));
+        if !pages.contains(&page) {
+            pages.push(page);
+            first_revid = r["edit"]["newrevid"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("{r}"));
+        }
+    }
+    let page = pages[0];
+    let revision = client
+        .query_one(
+            "SELECT partition, \"offset\" FROM view.activity WHERE tenant = $1 AND revid = $2",
+            &[&TENANT, &i64::try_from(first_revid).unwrap()],
+        )
+        .await
+        .unwrap();
+    let record = (
+        scatter_log_postgres::ids::partition_from_db(revision.get::<_, i64>(0)),
+        revision.get::<_, i64>(1),
+    );
+    let created = owner
+        .post_api(
+            "action=wbeditentity",
+            &format!(
+                "new=item&data={}&token={}",
+                enc(r#"{"labels":{"en":{"language":"en","value":"Tagged 9143"}}}"#),
+                enc(&token)
+            ),
+        )
+        .await;
+    let entity = created["entity"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{created}"))
+        .to_string();
+    let (older, newer) = (png(41), png(42));
+    for bytes in [&older, &newer] {
+        let r = owner
+            .multipart(
+                "upload",
+                &[
+                    ("filename", FILE),
+                    ("comment", "a version"),
+                    ("ignorewarnings", "1"),
+                    ("token", &token),
+                ],
+                Some(bytes),
+            )
+            .await;
+        assert_eq!(r["upload"]["result"], "Success", "{r}");
+    }
+    let hash = scatter_blob::Sha256::of(&older).hex();
+    let uploaded = client
+        .query_one(
+            "SELECT partition, \"offset\" FROM view.file_version
+              WHERE tenant = $1 AND sha256 = $2",
+            &[&TENANT, &hash],
+        )
+        .await
+        .unwrap();
+    let version = (
+        scatter_log_postgres::ids::partition_from_db(uploaded.get::<_, i64>(0)),
+        uploaded.get::<_, i64>(1),
+    );
+
+    // What a public answer about each carries.
+    let of_page = carried(
+        &mut anon,
+        "/w/api.php?action=parse&page=Project:Tagged9140&prop=text&format=json&formatversion=2",
+    )
+    .await;
+    assert_eq!(of_page, [format!("page:{page}")]);
+    let of_entity = carried(
+        &mut anon,
+        &format!("/w/api.php?action=wbgetentities&ids={entity}&format=json"),
+    )
+    .await;
+    assert!(
+        of_entity.contains(&format!("entity:{entity}")),
+        "{of_entity:?}"
+    );
+    let of_record = carried(
+        &mut anon,
+        &format!("{REST}/record/{}/{}", record.0, record.1),
+    )
+    .await;
+    assert_eq!(of_record, [format!("record:{}:{}", record.0, record.1)]);
+    let of_version = carried(&mut anon, &format!("/media/file/{hash}/{FILE}")).await;
+    assert_eq!(of_version.len(), 4, "{of_version:?}");
+    for prefix in ["blob:", "file:", "record:", "page:"] {
+        assert!(
+            of_version.iter().any(|t| t.starts_with(prefix)),
+            "{prefix} in {of_version:?}"
+        );
+    }
+
+    // What a path queued since `after`.
+    let last = || async {
+        client
+            .query_one("SELECT coalesce(max(id), 0) FROM ops.purge", &[])
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+    };
+    let queued = |reason: &'static str, after: i64| {
+        let client = &client;
+        async move {
+            client
+                .query(
+                    "SELECT tag FROM ops.purge
+                      WHERE tenant = $1 AND reason = $2 AND id > $3 ORDER BY id",
+                    &[&TENANT, &reason, &after],
+                )
+                .await
+                .unwrap()
+                .iter()
+                .map(|r| r.get::<_, String>(0))
+                .collect::<Vec<String>>()
+        }
+    };
+    let holds = |queued: &[String], carried: &[String], what: &str| {
+        for tag in carried {
+            assert!(queued.contains(tag), "{what}: {tag} is not in {queued:?}");
+        }
+    };
+
+    // The moderation path: a `read` restriction on the page and on the entity, and the
+    // record's content hidden.
+    let restriction = json!({
+        "restrictions": {"read": {"group": "owner"}}, "reason": "test", "token": token,
+    });
+    for (path, carried, what) in [
+        (
+            format!("{REST}/acl/page/{page}"),
+            &of_page,
+            "hiding the page",
+        ),
+        (
+            format!("{REST}/acl/entity/{entity}"),
+            &of_entity,
+            "hiding the entity",
+        ),
+    ] {
+        let at = last().await;
+        let (status, _, body) = owner
+            .raw("PUT", &path, &[], Some(restriction.clone()))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        holds(&queued("acl", at).await, carried, what);
+    }
+    let at = last().await;
+    let r = owner
+        .post_api(
+            "action=revisiondelete",
+            &format!(
+                "type=revision&ids={first_revid}&hide=content&reason=test&token={}",
+                enc(&token)
+            ),
+        )
+        .await;
+    assert_eq!(r["revisiondelete"]["items"][0]["texthidden"], true, "{r}");
+    holds(&queued("acl", at).await, &of_record, "hiding the record");
+
+    // The erasure path, for each of the four.
+    let ask = json!({"reason": "privacy", "authority": "ticket:7", "token": token});
+    for (path, carried, what) in [
+        (
+            format!("{REST}/page/{page}/erase"),
+            &of_page,
+            "erasing the page",
+        ),
+        (
+            format!("{REST}/entity/{entity}/erase"),
+            &of_entity,
+            "erasing the entity",
+        ),
+        (
+            format!("{REST}/record/{}/{}/erase", record.0, record.1),
+            &of_record,
+            "erasing the record",
+        ),
+        (
+            format!("{REST}/record/{}/{}/erase", version.0, version.1),
+            &of_version,
+            "erasing the file version",
+        ),
+    ] {
+        let at = last().await;
+        let (status, _, body) = owner.raw("POST", &path, &[], Some(ask.clone())).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{what}: {}",
+            String::from_utf8_lossy(&body)
+        );
+        holds(&queued("erase", at).await, carried, what);
+    }
 }
 
 /// 12 §9; 01 §8.2, §8.3 (0039 §14, A25): a bundle written with `--blobs include` lists

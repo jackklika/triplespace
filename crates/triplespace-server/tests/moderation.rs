@@ -23,6 +23,8 @@ const DB: &str = "tsmoderation_test";
 const HOST: &str = "librarybase.org";
 mod common;
 // The crate's root is this file, so the module's place is said.
+#[path = "moderation/battery.rs"]
+mod battery;
 #[path = "moderation/erasure.rs"]
 mod erasure;
 #[path = "moderation/integrity.rs"]
@@ -5896,6 +5898,22 @@ async fn an_import_writes_only_what_its_importer_may() {
             "{r}"
         );
     }
+    // 0008 A58: the job records them, so its own page says what the answer said.
+    let id = r["job"]["id"].as_u64().expect("the job's ID");
+    let page = bob.rest("GET", &format!("/jobs/{id}"), None).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(page.body["counts"]["rejected"], 3, "{}", page.body);
+    assert_eq!(
+        page.body["rejects"].as_array().map(Vec::len),
+        Some(3),
+        "{}",
+        page.body
+    );
+    assert_eq!(
+        page.body["rejects"][0]["reason"], "`Project:Vault`: you may not edit or create it",
+        "{}",
+        page.body
+    );
     let v = alice.api(&format!("{latest}Vault")).await;
     assert_eq!(content(&v), "Vault text.", "{v}");
     let v = alice.api(&format!("{latest}Locked")).await;
@@ -6676,7 +6694,8 @@ async fn farm_wide_ip_blocks() {
 /// form stays reachable (0014 §5 step 1; 03 §9.4, §9.6): a page's read ACL, set and
 /// retired; an entity's; a record's hidden parts, which bump the record's page; a set's
 /// restriction, every member, and a set's members coming and going, only those touched.
-/// A protection hides nothing and bumps nothing.
+/// A protection hides nothing and bumps nothing. An account's hide bumps nothing either,
+/// and queues its tenant's tag (0014 A50).
 #[tokio::test]
 #[allow(clippy::too_many_lines, clippy::many_single_char_names)]
 async fn hiding_bumps_the_generation() {
@@ -6898,6 +6917,54 @@ async fn hiding_bumps_the_generation() {
         "retiring the set bumps its member"
     );
     assert_eq!(page_gen(joiner).await, 2, "a former member is untouched");
+
+    // An account's hide (03 §9.6; 0014 A50): no entity or page is the account, so nothing
+    // is bumped, and the answers that show it (a history, a thread, a diff, its own pages)
+    // carry their subjects' tags and the tenant's, never the account's. So the hide
+    // queues the tenant's tag beside the account's, and showing the account again does
+    // too: a proxy drops its copies with the name, and then those without it.
+    let _mallory = account(&alice.router, "Mallory", "mallory-secret-1234").await;
+    let key: String = db
+        .query_one(
+            "SELECT actor_key FROM view.actor WHERE tenant = $1 AND name = 'Mallory'",
+            &[&TENANT],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let tenant_tag = format!("tenant:{TENANT}");
+    let before = tagged(tenant_tag.clone()).await;
+    let pages = (page_gen(hidden).await, page_gen(revised).await);
+    let r = alice
+        .api_post(&format!("action=block&user=Mallory&hidename=1&token={t}"))
+        .await;
+    assert_eq!(r["block"]["hidename"], true, "{r}");
+    assert_eq!(tagged(format!("actor:{key}")).await, 1);
+    assert_eq!(
+        tagged(tenant_tag.clone()).await,
+        before + 1,
+        "hiding an account queues its tenant's tag"
+    );
+    // Alice is not in the suppression group, so the name no longer leads her to the
+    // account (09 §6.3); its key does.
+    let r = alice
+        .api_post(&format!(
+            "action=block&user={}&reblock=1&token={t}",
+            enc(&key)
+        ))
+        .await;
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(tagged(format!("actor:{key}")).await, 2);
+    assert_eq!(
+        tagged(tenant_tag).await,
+        before + 2,
+        "and so does showing it again"
+    );
+    assert_eq!(
+        (page_gen(hidden).await, page_gen(revised).await),
+        pages,
+        "an account's hide bumps nothing"
+    );
 }
 
 /// L0 holds ACLs and sets under the tenant's L0 epoch (03 §12.2; 0014 A39), which every
@@ -7674,6 +7741,10 @@ async fn a_write_meets_the_restriction_on_what_it_writes_to() {
         ))
         .await;
     assert!(r.get("error").is_none(), "{r}");
+    let r = bob
+        .api_post(&format!("action=block&user=203.0.113.0/24&token={bt}"))
+        .await;
+    assert!(r.get("error").is_none(), "{r}");
     let blocks = "action=query&list=blocks";
     let seen = anon.api(blocks).await;
     assert_eq!(seen["query"]["blocks"][0]["by"], "Bob", "{seen}");
@@ -7697,6 +7768,14 @@ async fn a_write_meets_the_restriction_on_what_it_writes_to() {
     let unseen = anon.api(blocks).await;
     assert!(!unseen.to_string().contains("Bob"), "{unseen}");
     assert_eq!(unseen["query"]["blocks"][0]["byhidden"], true, "{unseen}");
+    // 0128 §1; 09 §9.9: so with a block on an address, which gave the blocker's number.
+    let listed = unseen["query"]["blocks"].as_array().unwrap();
+    assert_eq!(listed.len(), 2, "{unseen}");
+    for b in listed {
+        assert_eq!(b["byhidden"], true, "{unseen}");
+        assert!(b.get("by").is_none() && b.get("byid").is_none(), "{unseen}");
+    }
+    assert!(!unseen.to_string().contains(&bob_key), "{unseen}");
 
     // 0122 A7: the profile of an account whose name is hidden answers as a name with no
     // account does, echoing what was asked and never the key it resolved to.
@@ -7712,6 +7791,244 @@ async fn a_write_meets_the_restriction_on_what_it_writes_to() {
             assert!(!shown.contains(&bob_key), "the key is not shown: {shown}");
         }
     }
+    // 0128 §1: the route reads the account through the viewer (`Viewer::actor_named`), which
+    // answers a hidden one as none and a visible one with its key and name.
+    let r = anon.rest("GET", "/actor/Carol", None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["name"], "Carol", "{}", r.body);
+    assert!(r.body["key"].is_string(), "{}", r.body);
+
+    // 0128 §1, A6; 09 §9.9: a record's own actor is shown as any other, so the block Bob
+    // made is by nobody in either feed, with no key or user ID to tie it to him; and a feed
+    // asked for by his key answers as one asked for by no account.
+    let log = anon
+        .api("action=query&list=logevents&letype=block&leprop=user|userid|type")
+        .await;
+    let event = &log["query"]["logevents"][0];
+    assert_eq!(event["userhidden"], true, "{log}");
+    assert!(
+        event.get("user").is_none() && event.get("userid").is_none(),
+        "{log}"
+    );
+    let feed = anon.rest("GET", "/activity?log_type=block", None).await;
+    assert_eq!(feed.status, StatusCode::OK, "{}", feed.body);
+    assert_eq!(
+        feed.body["rows"][0]["actor"],
+        json!({"hidden": true}),
+        "{}",
+        feed.body
+    );
+    assert!(!feed.body.to_string().contains(&bob_key), "{}", feed.body);
+    let his = anon
+        .rest("GET", &format!("/activity?actor={}", enc(&bob_key)), None)
+        .await;
+    assert_eq!(his.status, StatusCode::OK, "{}", his.body);
+    assert_eq!(his.body["rows"], json!([]), "{}", his.body);
+    // 0128 A10: nor does a feed of the events about him say which are his.
+    let asked = format!("/activity?target={}", enc(&format!("actor:{bob_key}")));
+    let r = anon.rest("GET", &asked, None).await;
+    assert_eq!(r.status, StatusCode::OK, "{asked}: {}", r.body);
+    assert_eq!(r.body["rows"], json!([]), "{asked}: {}", r.body);
+    // 0128 A13: a feed that leaves his rows out leaves nothing out, so that it says
+    // neither which rows are his nor, by coming back empty, that the key is a hidden
+    // account's: it is the feed that leaves out a key no account has, row for row, and
+    // his block is in it, by nobody.
+    let whole = anon.rest("GET", "/activity", None).await;
+    assert_eq!(whole.status, StatusCode::OK, "{}", whole.body);
+    assert!(
+        whole.body["rows"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|r| r["actor"] == json!({"hidden": true}))),
+        "{}",
+        whole.body
+    );
+    for left_out in [bob_key.as_str(), "iss:no-such-account"] {
+        let asked = format!("/activity?exclude_actor={}", enc(left_out));
+        let r = anon.rest("GET", &asked, None).await;
+        assert_eq!(r.status, StatusCode::OK, "{asked}: {}", r.body);
+        assert_eq!(r.body["rows"], whole.body["rows"], "{asked}: {}", r.body);
+    }
+    let changes = anon.api("action=query&list=recentchanges").await;
+    for left_out in [bob_key.as_str(), "No such account"] {
+        let without = anon
+            .api(&format!(
+                "action=query&list=recentchanges&rcexcludeuser={}",
+                enc(left_out)
+            ))
+            .await;
+        assert_eq!(
+            without["query"]["recentchanges"], changes["query"]["recentchanges"],
+            "{left_out}: {without}"
+        );
+    }
+    let his = anon
+        .api(&format!(
+            "action=query&list=usercontribs&ucuser={}",
+            enc(&bob_key)
+        ))
+        .await;
+    assert!(
+        his["query"]["usercontribs"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{his}"
+    );
+
+    // 0128 §1; 09 §9.9: a job's account is written from the reader's `ShownActor`, so the
+    // job a hidden account ran names nobody, by name or by key, in the list and alone, and
+    // a visible account's job gives its key and name.
+    let carol_key: String = db
+        .query_one(
+            "SELECT actor_key FROM view.actor WHERE tenant = $1 AND name = 'Carol'",
+            &[&TENANT],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    for (job, actor) in [(9001_i64, &bob_key), (9002, &carol_key)] {
+        db.execute(
+            "INSERT INTO view.job
+               (tenant, job_id, actor_key, source, graph, params, status, started, start_offset)
+             VALUES ($1, $2, $3, 'upload', 'pages', '{}', 'finished', now(), 0)",
+            &[&TENANT, &job, actor],
+        )
+        .await
+        .unwrap();
+    }
+    let list = anon.rest("GET", "/jobs", None).await;
+    assert_eq!(list.status, StatusCode::OK, "{}", list.body);
+    let job = |id: u64| {
+        list.body["jobs"]
+            .as_array()
+            .and_then(|jobs| jobs.iter().find(|j| j["id"] == id))
+            .cloned()
+            .unwrap_or_else(|| panic!("job {id} is listed: {}", list.body))
+    };
+    assert!(job(9001)["actor"].is_null(), "{}", list.body);
+    assert_eq!(job(9002)["actor"]["key"], carol_key, "{}", list.body);
+    assert_eq!(job(9002)["actor"]["name"], "Carol", "{}", list.body);
+    let one = anon.rest("GET", "/jobs/9001", None).await;
+    assert_eq!(one.status, StatusCode::OK, "{}", one.body);
+    assert!(one.body["actor"].is_null(), "{}", one.body);
+    for shown in [list.body.to_string(), one.body.to_string()] {
+        assert!(
+            !shown.contains(&bob_key) && !shown.contains("Bob"),
+            "the hidden account is not named: {shown}"
+        );
+    }
+
+    // 0128 §1, A9; 09 §9.9: the accounts a job names beside the one it runs as are actors
+    // too. A batch's operator and the account a job was run for are `null` for a hidden
+    // account, and the parameters hold no key of theirs for a reader who is shown them:
+    // Dave, who manages jobs and may not see Bob's name.
+    db.execute(
+        "INSERT INTO view.job
+           (tenant, job_id, actor_key, requested_by, source, graph, params, status, started,
+            start_offset)
+         VALUES ($1, 9003, $2, $3, 'batch', 'pages', $4, 'finished', now(), 0),
+                ($1, 9004, $2, $2, 'upload', 'pages', '{}', 'finished', now(), 0)",
+        &[
+            &TENANT,
+            &carol_key,
+            &bob_key,
+            &json!({"batch": "abc", "operator": bob_key, "requested_by": bob_key}),
+        ],
+    )
+    .await
+    .unwrap();
+    let mut dave = account(&alice.router, "Dave", "dave-secret-1234").await;
+    grant(&app, "Dave", "sysop").await;
+    grant(&app, "Dave", "bureaucrat").await;
+    let one = anon.rest("GET", "/jobs/9003", None).await;
+    assert_eq!(one.status, StatusCode::OK, "{}", one.body);
+    assert_eq!(one.body["batch"], "abc", "{}", one.body);
+    let whole = dave.rest("GET", "/jobs/9003", None).await;
+    assert_eq!(whole.status, StatusCode::OK, "{}", whole.body);
+    assert_eq!(
+        whole.body["params"],
+        json!({"batch": "abc"}),
+        "{}",
+        whole.body
+    );
+    for shown in [&one.body, &whole.body] {
+        assert!(
+            shown["operator"].is_null() && shown["requested_by"].is_null(),
+            "{shown}"
+        );
+        assert!(!shown.to_string().contains(&bob_key), "{shown}");
+    }
+    let named = anon.rest("GET", "/jobs/9004", None).await;
+    assert_eq!(
+        named.body["requested_by"],
+        json!({"key": carol_key, "name": "Carol"}),
+        "{}",
+        named.body
+    );
+
+    // 0128 §1, A9; 09 §9.9: the account a write was asked about is written as any actor
+    // is. By Bob's name there is no such account for Dave; by his ID each write is made,
+    // and its answer says that the account is hidden and nothing else of it.
+    let dt = enc(&dave.csrf().await);
+    let bob_id = bob_key.rsplit(':').next().unwrap().to_string();
+    let hidden_alone = |answer: &Value, name: &str, id: &str| {
+        assert_eq!(answer["userhidden"], true, "{answer}");
+        assert!(
+            answer.get(name).is_none() && answer.get(id).is_none(),
+            "{answer}"
+        );
+        assert!(!answer.to_string().contains("Bob"), "{answer}");
+    };
+    for by_name in [
+        format!("action=block&user=Bob&token={dt}"),
+        format!("action=renameuser&user=Bob&newuser=Robert&token={dt}"),
+    ] {
+        let r = dave.api_post(&by_name).await;
+        assert_eq!(r["error"]["code"], "nosuchuser", "{by_name}: {r}");
+    }
+    let r = dave.userrights("user=Bob&add=propertycreator").await;
+    assert_eq!(r["error"]["code"], "nosuchuser", "{r}");
+    let r = dave
+        .api_post(&format!(
+            "action=block&userid={bob_id}&reason=Testing&token={dt}"
+        ))
+        .await;
+    assert!(r.get("error").is_none(), "{r}");
+    hidden_alone(&r["block"], "user", "userID");
+    let r = dave
+        .api_post(&format!("action=unblock&userid={bob_id}&token={dt}"))
+        .await;
+    assert!(r.get("error").is_none(), "{r}");
+    hidden_alone(&r["unblock"], "user", "userid");
+    let r = dave
+        .userrights(&format!("userid={bob_id}&add=propertycreator"))
+        .await;
+    assert!(r.get("error").is_none(), "{r}");
+    hidden_alone(&r["userrights"], "user", "userid");
+    assert_eq!(r["userrights"]["added"], json!(["propertycreator"]), "{r}");
+    let r = dave
+        .api_post(&format!(
+            "action=renameuser&userid={bob_id}&newuser=Robert&token={dt}"
+        ))
+        .await;
+    assert!(r.get("error").is_none(), "{r}");
+    hidden_alone(&r["renameuser"], "from", "userid");
+    assert_eq!(r["renameuser"]["to"], "Robert", "{r}");
+    // A visible account is named in the same fields, by the same writer.
+    let carol_id: u64 = carol_key.rsplit(':').next().unwrap().parse().unwrap();
+    let r = dave.userrights("user=Carol&add=propertycreator").await;
+    assert_eq!(r["userrights"]["user"], "Carol", "{r}");
+    assert_eq!(r["userrights"]["userid"], carol_id, "{r}");
+    // `list=users` has no flag for a hidden account, which is `missing` there.
+    let r = anon
+        .api(&format!(
+            "action=query&list=users&ususers={}",
+            enc("Robert|Carol")
+        ))
+        .await;
+    let users = r["query"]["users"].as_array().unwrap();
+    assert_eq!(users[0], json!({"name": "Robert", "missing": true}), "{r}");
+    assert_eq!(users[1]["name"], "Carol", "{r}");
+    assert_eq!(users[1]["userid"], carol_id, "{r}");
 }
 
 /// Two decisions the reading of 2026-12-08 waited on (W6, W11; 09 §2.2, §3.2, §4.2).
@@ -8408,9 +8725,16 @@ async fn a_hidden_account_is_not_named_by_a_diff_or_found_by_its_name() {
     // Before the hide, both diffs say who.
     let c = anon.rest("GET", &change, None).await;
     assert_eq!(c.status, StatusCode::OK, "{}", c.body);
-    assert_eq!(c.body["revision"]["actor"], key.as_str(), "{}", c.body);
+    assert_eq!(
+        c.body["revision"]["actor"]["key"],
+        key.as_str(),
+        "{}",
+        c.body
+    );
     let c = anon.rest("GET", &compare, None).await;
-    assert_eq!(c.body["from"]["actor"], key.as_str(), "{}", c.body);
+    // 0128 §1, A8: an author is written as every actor is, with its name.
+    assert_eq!(c.body["from"]["actor"]["key"], key.as_str(), "{}", c.body);
+    assert!(c.body["from"]["actor"]["name"].is_string(), "{}", c.body);
     // And her name finds her account, for a thread on her talk page.
     let hello = |name: &str, token: &str| json!({"subject": "Hello", "target": {"kind": "actor", "name": name}, "text": "Hi", "token": token});
     let r = bob
@@ -8443,7 +8767,12 @@ async fn a_hidden_account_is_not_named_by_a_diff_or_found_by_its_name() {
     // Alice is in the suppression group and reads the account's name: the diff names it
     // to her.
     let c = alice.rest("GET", &change, None).await;
-    assert_eq!(c.body["revision"]["actor"], key.as_str(), "{}", c.body);
+    assert_eq!(
+        c.body["revision"]["actor"]["key"],
+        key.as_str(),
+        "{}",
+        c.body
+    );
 
     // The hidden name is no account's, as a name nobody holds is none: the same status
     // and code, and a message that differs only by the name asked.
@@ -8648,7 +8977,7 @@ async fn version_etags_answer_without_building() {
 }
 
 /// `cache.s_maxage` (0014 §5 rule 3, §6; 03 §9.6 step 3, §10.1; 0014 A43): a deployment whose proxy cannot
-/// purge by tag gives it a shorter `s-maxage`, and every public answer carries it, with
+/// purge by tag gives it a shorter `s-maxage`, and every public answer about subjects carries it, with
 /// `stale-while-revalidate` following it down; an answer to a session stays private. Two
 /// apps over one database: the second is set before its first request, as the server is.
 #[tokio::test]
@@ -8695,7 +9024,8 @@ async fn a_deployment_sets_the_proxy_s_maxage() {
         r.headers[header::CACHE_CONTROL],
         "public, max-age=0, s-maxage=10, stale-while-revalidate=50"
     );
-    // A REST answer, built by another route, is given it too.
+    // An answer about no one target takes the deployment's value where it is under the
+    // default, and is never kept longer than the default (0127 §1, A5, A8; 03 §10.4).
     let r = anonymous
         .send("GET", "/w/rest.php/triplespace/v0/version", None, None, &[])
         .await;

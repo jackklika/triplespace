@@ -935,6 +935,109 @@ async fn a_dump_with_the_stream_applied_is_the_later_dump() {
     dump(&database, &dumps).await;
     assert_eq!(reloaded, dump_lines(&dumps, "wikibase-skolem.nt.gz").1);
 
+    // 0118 §8 (A11, A29); 09 §9.7: a read restriction on a namespace begins a new epoch
+    // of the stream and queues no entity. The stream is not served from the moment the
+    // restriction is applied; the fill then empties what it stored, and a consumer at
+    // the old epoch is told to reload. Lifting it begins another.
+    let before = updates::head(&client, TENANT)
+        .await
+        .unwrap()
+        .unwrap()
+        .cursor;
+    assert!(deltas(&client).await > 0);
+    let acl_ns = async |ns: i32, method: &str, body: Value| {
+        let req = Request::builder()
+            .method(method)
+            .uri(format!("{REST}/acl/namespace/{ns}"))
+            .header(header::HOST, HOST)
+            .header(header::COOKIE, format!("triplespace_session={session}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let r = router_with(app.clone(), triplespace_api_rest::routes())
+            .oneshot(req)
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK, "{method} acl on the namespace");
+    };
+    let work = async || -> i64 {
+        client
+            .query_one(
+                "SELECT count(*) FROM ops.projection_work WHERE projection = 'rdf_delta' AND tenant = $1",
+                &[&TENANT],
+            )
+            .await
+            .unwrap()
+            .get(0)
+    };
+    let shown = async || -> i64 {
+        client
+            .query_one(
+                "SELECT count(*) FROM view.rdf_shown WHERE tenant = $1 AND entity_id = $2",
+                &[&TENANT, &hidden],
+            )
+            .await
+            .unwrap()
+            .get(0)
+    };
+    let mut epoch = before.epoch;
+    // A namespace that holds no entity, then the items' own: under the second, the fill
+    // records nothing of an item, and a dump holds none; lifted, the item is back.
+    let items = triplespace_projections::acl_read::type_namespace("item").unwrap();
+    for (ns, method, body) in [
+        (
+            4,
+            "PUT",
+            serde_json::json!({"restrictions": {"read": {"group": "sysop"}}, "reason": "test", "token": csrf}),
+        ),
+        (
+            4,
+            "DELETE",
+            serde_json::json!({"reason": "test", "token": csrf}),
+        ),
+        (
+            items,
+            "PUT",
+            serde_json::json!({"restrictions": {"read": {"group": "sysop"}}, "reason": "test", "token": csrf}),
+        ),
+        (
+            items,
+            "DELETE",
+            serde_json::json!({"reason": "test", "token": csrf}),
+        ),
+    ] {
+        acl_ns(ns, method, body).await;
+        assert_eq!(updates::head(&client, TENANT).await.unwrap(), None);
+        assert_eq!(work().await, 1, "one fill and no entity is queued");
+        let r = fetch(format!("{REST}/updates?from={before}"), None).await;
+        assert_ne!(r.status(), StatusCode::OK, "{method}");
+        app.work_until_idle(100_000).await.unwrap();
+        let after = updates::head(&client, TENANT)
+            .await
+            .unwrap()
+            .unwrap()
+            .cursor;
+        epoch += 1;
+        assert_eq!(after.epoch, epoch, "{method}");
+        assert_eq!(
+            deltas(&client).await,
+            0,
+            "the stored deltas went with the epoch"
+        );
+        let r = fetch(format!("{REST}/updates?from={before}"), None).await;
+        assert_eq!(r.status(), StatusCode::GONE, "{method}");
+        dump(&database, &dumps).await;
+        let (cursor, lines) = dump_lines(&dumps, "wikibase-skolem.nt.gz");
+        assert_eq!(cursor.as_deref(), Some(after.to_string().as_str()));
+        let restricted = ns == items && method == "PUT";
+        assert_eq!(shown().await == 0, restricted, "namespace {ns}, {method}");
+        assert_eq!(
+            lines.iter().any(|l| l.contains("Withheld label, renamed")),
+            !restricted,
+            "namespace {ns}, {method}"
+        );
+    }
+
     // Off again: nothing is stored and nothing more is queued.
     updates::set_enabled(&client, TENANT, false).await.unwrap();
     assert_eq!(updates::head(&client, TENANT).await.unwrap(), None);

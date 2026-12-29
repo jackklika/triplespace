@@ -508,6 +508,79 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for RevisionStateProjection {
     }
 }
 
+/// Writes the text of a page's revisions as their states, for [`crate::pages`]: a page's
+/// revision is kept where an entity's is, under the page's ID (10 §3). `revisions` is the
+/// revision IDs, their offsets and their texts, in step.
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn put_texts(
+    cx: &PgCx,
+    tenant: &str,
+    entity_id: &str,
+    partition: i64,
+    revisions: (&[i64], &[i64], &[&[u8]]),
+) -> Result<u64, String> {
+    let (revids, offsets, texts) = revisions;
+    cx.execute(
+        "INSERT INTO view.entity_revision (tenant, revid, entity_id, partition, \"offset\", state)
+         SELECT $1, t.revid, $2, $3, t.o, t.state
+         FROM unnest($4::bigint[], $5::bigint[], $6::bytea[]) AS t(revid, o, state)
+         ON CONFLICT (tenant, revid) DO NOTHING",
+        &[&tenant, &entity_id, &partition, &revids, &offsets, &texts],
+    )
+    .await
+    .map_err(|e| sql(&e))
+}
+
+/// Deletes the state one record wrote, when an erasure takes the record's content.
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn forget_at(cx: &PgCx, partition: i64, offset: i64) -> Result<u64, String> {
+    cx.execute(
+        "DELETE FROM view.entity_revision WHERE partition = $1 AND \"offset\" = $2",
+        &[&partition, &offset],
+    )
+    .await
+    .map_err(|e| sql(&e))
+}
+
+/// Deletes the states a partition's records wrote for a tenant, for a reset of the page
+/// projection.
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn forget_partition(
+    cx: &PgCx,
+    tenant: &str,
+    partition: i64,
+) -> Result<u64, String> {
+    cx.execute(
+        "DELETE FROM view.entity_revision e WHERE e.tenant = $1 AND e.partition = $2",
+        &[&tenant, &partition],
+    )
+    .await
+    .map_err(|e| sql(&e))
+}
+
+/// Deletes every state kept under one ID, a page's or an entity's.
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn forget_entity(cx: &PgCx, tenant: &str, entity_id: &str) -> Result<u64, String> {
+    cx.execute(
+        "DELETE FROM view.entity_revision WHERE tenant = $1 AND entity_id = $2",
+        &[&tenant, &entity_id],
+    )
+    .await
+    .map_err(|e| sql(&e))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -11,6 +11,7 @@ publish = false
 
 [dependencies]
 triplespace-db.workspace = true
+triplespace-projections.workspace = true
 scatter-actors.workspace = true
 scatter-log.workspace = true
 scatter-challenge.workspace = true

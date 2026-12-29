@@ -177,13 +177,11 @@ pub async fn run(args: Adopt) -> Result<()> {
         )
     })?;
     let farm = farm_of(&client).await?;
-    let owner: Option<String> = client
-        .query_opt(
-            "SELECT m.actor_key FROM view.membership m WHERE m.tenant = $1 AND m.\"group\" = 'owner' ORDER BY m.actor_key LIMIT 1",
-            &[&args.tenant],
-        )
-        .await?
-        .map(|r| r.get(0));
+    let owner: Option<String> =
+        triplespace_projections::queries::actors::owners(&client, &args.tenant)
+            .await?
+            .into_iter()
+            .next();
     let actor = match (&args.subsidiary, owner) {
         (Some(s), _) => ActorKey::parse(s)
             .map_err(|e| anyhow::anyhow!("{e}"))?
@@ -192,16 +190,8 @@ pub async fn run(args: Adopt) -> Result<()> {
         (None, None) => bail!("no owner found for `{}`; pass --subsidiary", args.tenant),
     };
     if !args.no_accounts {
-        let held: Vec<(String, String)> = client
-            .query(
-                "SELECT actor_key, name FROM view.actor
-                 WHERE tenant = $1 AND kind IN ('registered', 'bot') AND name IS NOT NULL",
-                &[&args.tenant],
-            )
-            .await?
-            .iter()
-            .map(|r| (r.get(0), r.get(1)))
-            .collect();
+        let held: Vec<(String, String)> =
+            triplespace_projections::queries::actors::named_accounts(&client, &args.tenant).await?;
         let adopted: Vec<(String, String)> = survey
             .accounts()
             .iter()

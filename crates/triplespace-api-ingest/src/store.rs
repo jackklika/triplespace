@@ -9,7 +9,7 @@ use scatter_log::header::Header;
 use scatter_log::record::Record;
 use scatter_log::store::{Appended, Draft, Slot};
 use scatter_log_postgres::PgClient;
-use scatter_log_postgres::ids::{from_db, partition_from_db, partition_to_db};
+use scatter_log_postgres::ids::{from_db, partition_from_db};
 use scatter_log_postgres::{log, reads, sequences};
 use scatter_projection::{
     Backend, Budget, Pipeline, ProjectionError, QueueLag, Queued, Stored, Work,
@@ -19,6 +19,8 @@ use scatter_wikibase_fusion::key::value_key;
 use scatter_wikibase_model::id::EntityId;
 use scatter_wikibase_model::value::{DataType, DataValue};
 use triplespace_projections::common::Partitions;
+use triplespace_projections::queries::entities::SourceCursor;
+use triplespace_projections::queries::{self, entities};
 use triplespace_projections::{PgBackend, PgCx};
 
 /// The store: the projections' backend plus the ingest reads.
@@ -55,21 +57,22 @@ impl std::fmt::Debug for PgIngest {
     }
 }
 
-/// A cursor from a `view.entity_source` row whose columns from `at` are `offset`,
-/// `upstream_version`, `content_hash`, `synced_at` and `size`.
-fn cursor_from(r: &tokio_postgres::Row, at: usize) -> Result<Cursor, IngestError> {
-    let hash: Vec<u8> = r.get(at + 2);
-    let synced: std::time::SystemTime = r.get(at + 3);
-    let synced_at = synced
+/// An ingest's cursor from the entity's row of sources, as the projections read it.
+fn cursor_from(c: SourceCursor) -> Result<Cursor, IngestError> {
+    let synced_at = c
+        .synced_at
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(store)?
         .as_micros();
     Ok(Cursor {
-        offset: from_db(r.get(at))?,
-        version: r.get(at + 1),
-        content_hash: hash.try_into().map_err(|_| store("a 32-byte hash"))?,
+        offset: from_db(c.offset)?,
+        version: c.upstream_version,
+        content_hash: c
+            .content_hash
+            .try_into()
+            .map_err(|_| store("a 32-byte hash"))?,
         synced_at: u64::try_from(synced_at).map_err(store)?,
-        size: u64::try_from(r.get::<_, i32>(at + 4)).map_err(store)?,
+        size: u64::try_from(c.size).map_err(store)?,
     })
 }
 
@@ -276,17 +279,13 @@ impl PgIngest {
         tenant: &str,
         property: &EntityId,
     ) -> Result<Option<scatter_wikibase_model::entity::Entity>, IngestError> {
-        let row = cx.query_opt(
-                "SELECT tenant, resolved FROM view.entity WHERE id = $1 AND (tenant = $2 OR tenant = '') AND type = 'property'
-                 ORDER BY tenant DESC LIMIT 1",
-                &[&property.as_str(), &tenant],
-            )
+        let row = entities::property_row(cx, tenant, property.as_str())
             .await
             .map_err(db)?;
-        let Some(row) = row else {
+        let Some((owner, resolved)) = row else {
             return Ok(None);
         };
-        if let Some(bytes) = row.get::<_, Option<Vec<u8>>>(1) {
+        if let Some(bytes) = resolved {
             let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(store)?;
             // The data type is read on its own, so that a state this crate cannot read in
             // full still has one.
@@ -306,19 +305,13 @@ impl PgIngest {
             entity.datatype = datatype;
             return Ok(Some(entity));
         }
-        let owner: String = row.get(0);
-        let source = cx.query_opt(
-                "SELECT graph, \"offset\" FROM view.entity_source WHERE entity_id = $1 AND (tenant = $2 OR tenant = '')
-                 ORDER BY tenant DESC LIMIT 1",
-                &[&property.as_str(), &owner],
-            )
+        let source = entities::source_of(cx, &owner, property.as_str())
             .await
             .map_err(db)?;
-        let Some(source) = source else {
+        let Some((graph, offset)) = source else {
             return Ok(None);
         };
-        let graph: String = source.get(0);
-        let offset = from_db(source.get(1))?;
+        let offset = from_db(offset)?;
         let partition_owner = if graph.starts_with("mirror/") {
             ""
         } else {
@@ -817,14 +810,11 @@ impl IngestStore for PgIngest {
         } else {
             tenant
         };
-        let row = cx.query_opt(
-                "SELECT \"offset\", upstream_version, content_hash, synced_at, size FROM view.entity_source
-                 WHERE tenant = $1 AND entity_id = $2 AND graph = $3",
-                &[&owner, &entity_id.as_str(), &graph],
-            )
+        entities::cursor(cx, owner, entity_id.as_str(), graph)
             .await
-            .map_err(db)?;
-        row.map(|r| cursor_from(&r, 0)).transpose()
+            .map_err(db)?
+            .map(cursor_from)
+            .transpose()
     }
 
     async fn cursors(
@@ -843,21 +833,11 @@ impl IngestStore for PgIngest {
             tenant
         };
         let ids: Vec<&str> = entity_ids.iter().map(EntityId::as_str).collect();
-        let rows = cx
-            .query(
-                "SELECT \"offset\", upstream_version, content_hash, synced_at, size, entity_id
-                 FROM view.entity_source WHERE tenant = $1 AND entity_id = ANY($2) AND graph = $3",
-                &[&owner, &ids, &graph],
-            )
+        entities::cursors(cx, owner, &ids, graph)
             .await
-            .map_err(db)?;
-        rows.iter()
-            .map(|r| {
-                Ok((
-                    EntityId::parse(r.get(5)).map_err(store)?,
-                    cursor_from(r, 0)?,
-                ))
-            })
+            .map_err(db)?
+            .into_iter()
+            .map(|(id, c)| Ok((EntityId::parse(&id).map_err(store)?, cursor_from(c)?)))
             .collect()
     }
 
@@ -920,15 +900,11 @@ impl IngestStore for PgIngest {
         } else {
             tenant
         };
-        let rows = cx
-            .query(
-                "SELECT entity_id FROM view.entity_source WHERE tenant = $1 AND graph = $2",
-                &[&owner, &graph],
-            )
+        entities::ids_in_graph(cx, owner, graph)
             .await
-            .map_err(db)?;
-        rows.iter()
-            .map(|r| EntityId::parse(r.get(0)).map_err(store))
+            .map_err(db)?
+            .iter()
+            .map(|id| EntityId::parse(id).map_err(store))
             .collect()
     }
 
@@ -940,16 +916,11 @@ impl IngestStore for PgIngest {
         let Some(provider) = graph.strip_prefix("mirror/") else {
             return Ok(BTreeMap::new());
         };
-        let rows = cx
-            .query(
-                "SELECT upstream_id, keyed_type || ':' || key FROM view.keyed_map
-                 WHERE tenant = '' AND provider = $1 AND NOT alias",
-                &[&provider],
-            )
+        entities::keyed_owners(cx, provider)
             .await
-            .map_err(db)?;
-        rows.iter()
-            .map(|r| Ok((r.get(0), EntityId::parse(r.get(1)).map_err(store)?)))
+            .map_err(db)?
+            .into_iter()
+            .map(|(upstream, id)| Ok((upstream, EntityId::parse(&id).map_err(store)?)))
             .collect()
     }
 
@@ -968,29 +939,20 @@ impl IngestStore for PgIngest {
                         property,
                         triplespace_projections::resolvers::bound(),
                     );
-                    let row = cx
-                        .query_opt(
-                            "SELECT entity_id FROM view.identifier
-                             WHERE (tenant = $1 OR tenant = '') AND property = $2 AND value_key = $3
-                             ORDER BY tenant DESC LIMIT 1",
-                            &[&tenant, &property.as_str(), &k.as_str()],
-                        )
+                    let found = entities::by_identifier(cx, tenant, property.as_str(), k.as_str())
                         .await
                         .map_err(db)?;
-                    if let Some(r) = row {
-                        return Ok(Some(EntityId::parse(r.get(0)).map_err(store)?));
+                    if let Some(id) = found {
+                        return Ok(Some(EntityId::parse(&id).map_err(store)?));
                     }
                 }
                 Ok(None)
             }
             MatchKey::Entity(id) => {
-                let row = cx.query_opt(
-                        "SELECT 1 FROM view.entity WHERE id = $1 AND (tenant = $2 OR tenant = '') LIMIT 1",
-                        &[&id.as_str(), &tenant],
-                    )
+                let held = entities::exists(cx, tenant, id.as_str())
                     .await
                     .map_err(db)?;
-                Ok(row.map(|_| id.clone()))
+                Ok(held.then(|| id.clone()))
             }
         }
     }
@@ -1001,13 +963,10 @@ impl IngestStore for PgIngest {
         keyed_type: &str,
         key: &str,
     ) -> Result<Option<u64>, IngestError> {
-        let row = cx.query_opt(
-                "SELECT surrogate FROM view.keyed_surrogate WHERE tenant = '' AND keyed_type = $1 AND key = $2",
-                &[&keyed_type, &key],
-            )
+        entities::keyed_surrogate(cx, keyed_type, key)
             .await
-            .map_err(db)?;
-        row.map(|r| u64::try_from(r.get::<_, i64>(0)).map_err(store))
+            .map_err(db)?
+            .map(|n| u64::try_from(n).map_err(store))
             .transpose()
     }
 
@@ -1030,21 +989,9 @@ impl IngestStore for PgIngest {
     }
 
     async fn only_adoptions(&self, cx: &mut PgCx, partition: u64) -> Result<bool, IngestError> {
-        // The activity projection names every change set's operation and the job that
-        // wrote it; the write path projects inline, so it is current for anything this
-        // instance wrote. A row is an adoption when its operation is `adopt` (a
-        // `--current-only` record) or an adoption job wrote it: a revision adopted with its
-        // history shows the source's summary and names no operation (0035 A12).
-        let row = cx.query_one(
-                "SELECT NOT EXISTS (SELECT 1 FROM view.activity a WHERE a.partition = $1 AND a.kind IN ('edit', 'erased')
-                                    AND a.summary_op IS DISTINCT FROM 'adopt'
-                                    AND NOT EXISTS (SELECT 1 FROM view.job j
-                                                    WHERE j.tenant = a.tenant AND j.job_id = a.job_id AND j.mode = 'adopt'))",
-                &[&partition_to_db(partition)],
-            )
+        queries::activity::only_adoptions(cx, partition)
             .await
-            .map_err(db)?;
-        Ok(row.get(0))
+            .map_err(db)
     }
 
     async fn surrogate_actor(
@@ -1054,16 +1001,9 @@ impl IngestStore for PgIngest {
         kind: &str,
         raw: &str,
     ) -> Result<Option<String>, IngestError> {
-        let row = cx
-            .query_opt(
-                "SELECT actor_key FROM view.actor
-                 WHERE tenant = $1 AND issuer = 'actor' AND kind = $2 AND raw = $3
-                 ORDER BY \"offset\" LIMIT 1",
-                &[&tenant, &kind, &raw],
-            )
+        queries::actors::surrogate_actor(cx, tenant, kind, raw)
             .await
-            .map_err(db)?;
-        Ok(row.map(|r| r.get(0)))
+            .map_err(db)
     }
 
     async fn adoption_sources(
@@ -1071,14 +1011,9 @@ impl IngestStore for PgIngest {
         cx: &mut PgCx,
         tenant: &str,
     ) -> Result<Vec<String>, IngestError> {
-        let rows = cx
-            .query(
-                "SELECT DISTINCT source FROM view.job WHERE tenant = $1 AND mode = 'adopt'",
-                &[&tenant],
-            )
+        queries::jobs::adoption_sources(cx, tenant)
             .await
-            .map_err(db)?;
-        Ok(rows.iter().map(|r| r.get(0)).collect())
+            .map_err(db)
     }
 
     async fn running_jobs(
@@ -1089,17 +1024,12 @@ impl IngestStore for PgIngest {
         graph: &str,
         followers: bool,
     ) -> Result<Vec<u64>, IngestError> {
-        let rows = cx
-            .query(
-                "SELECT job_id FROM view.job
-                  WHERE tenant = $1 AND source = $2 AND graph = $3 AND status = 'running'
-                    AND ($4 OR params->>'follow' IS DISTINCT FROM 'true')
-                  ORDER BY job_id",
-                &[&tenant, &source, &graph, &followers],
-            )
+        Ok(queries::jobs::running(cx, tenant, source, graph, followers)
             .await
-            .map_err(db)?;
-        Ok(rows.iter().map(|r| partition_from_db(r.get(0))).collect())
+            .map_err(db)?
+            .into_iter()
+            .map(partition_from_db)
+            .collect())
     }
 
     async fn compact_range(

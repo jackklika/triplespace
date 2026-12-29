@@ -18,7 +18,7 @@
 use axum::body::Bytes;
 use axum::extract::{Extension, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use scatter_projection::Backend as _;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -30,15 +30,11 @@ use crate::entity_route::{error, internal};
 use crate::settings::prelude;
 
 fn json_response(status: StatusCode, body: &Value) -> Response {
-    (
+    triplespace_api_action::http_cache::no_store((
         status,
-        [
-            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
-            (header::CACHE_CONTROL, "private, no-store"),
-        ],
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
         body.to_string(),
-    )
-        .into_response()
+    ))
 }
 
 fn invalid() -> Response {
@@ -49,12 +45,14 @@ fn invalid() -> Response {
     )
 }
 
+/// The name of the account the invitation opens, which the code's holder is told as the
+/// account itself would be (09 §9.9).
 async fn owner_name<C: scatter_log_postgres::PgClient>(
     client: &C,
     tenant: &str,
     actor_key: &str,
 ) -> Result<Option<String>, tokio_postgres::Error> {
-    triplespace_projections::queries::actors::name(client, tenant, actor_key).await
+    triplespace_projections::queries::actors::own_name(client, tenant, actor_key).await
 }
 
 async fn site_name<C: tokio_postgres::GenericClient>(client: &C, tenant: &Tenant) -> String {

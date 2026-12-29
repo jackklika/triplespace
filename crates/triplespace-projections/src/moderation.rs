@@ -29,6 +29,7 @@ use scatter_log::header::Header;
 use scatter_log::record::Record;
 use scatter_log_postgres::PgClient;
 use scatter_projection::{Applied, Backend, BoxFuture, Projection, Step};
+use triplespace_cache_control::{Subject, Tag, tags_of};
 
 use scatter_log::cbor::Value;
 
@@ -137,13 +138,7 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for ModerationProjection {
                 }
                 Target::Entity(id) => {
                     let deleted = acl.as_ref().is_some_and(deletes);
-                    let n = cx
-                        .execute(
-                            "UPDATE view.entity SET deleted = $3 WHERE tenant = $1 AND id = $2",
-                            &[&tenant, id, &deleted],
-                        )
-                        .await
-                        .map_err(|e| sql(&e))?;
+                    let n = crate::entities::set_deleted(cx, &tenant, id, deleted).await?;
                     // A read restriction changes what the public form holds, with or
                     // without a deletion: the stream removes or restores it (02 §6.3).
                     crate::rdf_work::queue(cx, &tenant, &[id.as_str()]).await?;
@@ -155,13 +150,7 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for ModerationProjection {
                     let v = own | acl.as_ref().map_or(0, |a| visibility_bits(a, suppressed));
                     let p = scatter_log_postgres::ids::partition_to_db(*partition);
                     let o = i64::try_from(*offset).map_err(|e| e.to_string())?;
-                    cx.execute(
-                        "UPDATE view.activity SET visibility = $4
-                         WHERE tenant = $1 AND partition = $2 AND \"offset\" = $3",
-                        &[&tenant, &p, &o, &v],
-                    )
-                    .await
-                    .map_err(|e| sql(&e))?
+                    crate::activity::set_visibility(cx, &tenant, p, o, v).await?
                         // The same bits on the record's file version, where it is one.
                         + crate::files::set_visibility(
                             cx,
@@ -236,8 +225,11 @@ async fn read_before(
 /// set bumps and tags every member when its restriction changed, and otherwise only its
 /// own tag, since the members it added or removed are bumped and tagged where the members
 /// are written (crate::actors); a property bumps every entity that uses it and queues
-/// the tenant's tag rather than one per entity (0014 A37). `talk` is the talk page whose
-/// deletion the ACL changed with its page, if any.
+/// the tenant's tag rather than one per entity (0014 A37); an actor bumps nothing, since
+/// no entity or page is the account, and queues the tenant's tag beside its own, since
+/// the answers that show an account carry their own subjects' tags and none the
+/// account's (0014 A50). `talk` is the talk page whose deletion the ACL changed with its
+/// page, if any.
 async fn purge(
     cx: &PgCx,
     tenant: &str,
@@ -246,44 +238,71 @@ async fn purge(
     restriction_changed: bool,
     record: &Record,
 ) -> Result<(), String> {
-    let mut tags: Vec<String> = Vec::new();
+    let mut tags: Vec<Tag> = Vec::new();
     match target {
         Target::Page(p) => {
-            let page = i64::try_from(*p).map_err(|e| e.to_string())?;
-            let pages: Vec<i64> = std::iter::once(page).chain(talk).collect();
-            crate::generation::bump(cx, tenant, &[], &pages).await?;
-            tags.extend(pages.iter().map(|p| format!("page:{p}")));
+            let subjects: Vec<Subject> = std::iter::once(Subject::Page(*p))
+                .chain(talk.and_then(|t| u64::try_from(t).ok()).map(Subject::Page))
+                .collect();
+            crate::purges::bump(cx, tenant, &subjects).await?;
+            tags.extend(tags_of(&subjects));
         }
         Target::Entity(e) => {
-            crate::generation::bump(cx, tenant, std::slice::from_ref(e), &[]).await?;
-            tags.push(format!("entity:{e}"));
+            let subjects = [Subject::Entity(e.clone())];
+            crate::purges::bump(cx, tenant, &subjects).await?;
+            tags.extend(tags_of(&subjects));
         }
-        Target::Actor(a) => tags.push(format!("actor:{a}")),
+        Target::Actor(a) => {
+            tags.push(Tag::Actor(a.to_string()));
+            // A history, a thread, a diff and the account's own pages show the account
+            // and are kept by a proxy under their subjects' tags and the tenant's: the
+            // tenant's is the one that reaches them all (03 §9.6; 0014 A50).
+            tags.push(Tag::Tenant(tenant.to_owned()));
+        }
         Target::Record { partition, offset } => {
-            tags.push(format!("record:{partition}:{offset}"));
-            if let Some(tag) = bump_record_subject(cx, tenant, *partition, *offset).await? {
-                tags.push(tag);
+            // The record, the page or entity it was written to and, for an upload's, the
+            // file version: each queues the tags its answers carry (03 §10.5).
+            let mut subjects =
+                crate::purges::subjects_of_record(cx, tenant, *partition, *offset).await?;
+            // A post's record is written to its thread, and the talk pages that list the
+            // thread draw its posts in their own answers, their histories among them:
+            // each is bumped and tagged as the thread is, as an erasure does (0127 A7;
+            // 0019 A45).
+            let mut listing = Vec::new();
+            for s in &subjects {
+                if let Subject::Page(thread) = s {
+                    for talk in crate::threads::talks(cx, tenant, *thread).await? {
+                        listing.extend(u64::try_from(talk).ok().map(Subject::Page));
+                    }
+                }
             }
+            for talk in listing {
+                if !subjects.contains(&talk) {
+                    subjects.push(talk);
+                }
+            }
+            crate::purges::bump(cx, tenant, &subjects).await?;
+            tags.extend(tags_of(&subjects));
         }
         Target::Namespace(n) => {
-            tags.push(format!("ns:{n}"));
-            tags.push(format!("tenant:{tenant}"));
-            bump_epoch(cx, tenant).await?;
+            tags.push(Tag::Ns(*n));
+            tags.push(Tag::Tenant(tenant.to_owned()));
+            coarse(cx, tenant, restriction_changed).await?;
         }
         Target::Tenant(t) => {
-            tags.push(format!("tenant:{t}"));
+            tags.push(Tag::Tenant(t.clone()));
             if t.as_str() != tenant {
-                tags.push(format!("tenant:{tenant}"));
+                tags.push(Tag::Tenant(tenant.to_owned()));
             }
             bump_epoch(cx, tenant).await?;
         }
         Target::Graph(g) => {
-            tags.push(format!("graph:{g}"));
-            tags.push(format!("tenant:{tenant}"));
-            bump_epoch(cx, tenant).await?;
+            tags.push(Tag::Graph(g.clone()));
+            tags.push(Tag::Tenant(tenant.to_owned()));
+            coarse(cx, tenant, restriction_changed).await?;
         }
         Target::Set(id) => {
-            tags.push(format!("set:{id}"));
+            tags.push(Tag::Set(id.to_string()));
             // A set whose restriction is as it was changed its members only: those added
             // or removed are bumped and tagged where the members are written
             // (crate::actors), and no other member's answer changed, so none is tagged
@@ -296,121 +315,84 @@ async fn purge(
                     )
                     .await
                     .map_err(|e| sql(&e))?;
-                let (mut entities, mut pages) = (Vec::new(), Vec::new());
-                for m in members {
-                    let (kind, id): (String, String) = (m.get(0), m.get(1));
-                    tags.push(format!("{kind}:{id}"));
-                    match kind.as_str() {
-                        "entity" => entities.push(id),
-                        _ => pages.extend(id.parse::<i64>().ok()),
-                    }
-                }
-                crate::generation::bump(cx, tenant, &entities, &pages).await?;
+                let subjects: Vec<Subject> = members
+                    .iter()
+                    .filter_map(|m| member_subject(&m.get::<_, String>(0), m.get(1)))
+                    .collect();
+                crate::purges::bump(cx, tenant, &subjects).await?;
+                tags.extend(tags_of(&subjects));
                 // The update stream holds the public form of each member, which the
                 // set's restriction has just changed (09 §9.7; 0118 §8).
-                let ids: Vec<&str> = entities.iter().map(String::as_str).collect();
+                let ids: Vec<&str> = subjects
+                    .iter()
+                    .filter_map(|s| match s {
+                        Subject::Entity(id) => Some(id.as_str()),
+                        _ => None,
+                    })
+                    .collect();
                 crate::rdf_work::queue(cx, tenant, &ids).await?;
             }
         }
         Target::Statement(guid) => {
-            tags.push(target.key().trim_start_matches("acl:").to_string());
+            tags.push(Tag::Statement(guid.clone()));
             if let Some(entity) = crate::generation::statement_entity(guid) {
-                crate::generation::bump(cx, tenant, std::slice::from_ref(&entity), &[]).await?;
-                tags.push(format!("entity:{entity}"));
+                let subjects = [Subject::Entity(entity)];
+                crate::purges::bump(cx, tenant, &subjects).await?;
+                tags.extend(tags_of(&subjects));
             }
         }
         Target::Property(property) => {
-            tags.push(target.key().trim_start_matches("acl:").to_string());
+            tags.push(Tag::Property(property.clone()));
             crate::generation::bump_users_of(cx, tenant, property).await?;
-            tags.push(format!("tenant:{tenant}"));
+            tags.push(Tag::Tenant(tenant.to_owned()));
         }
-        Target::Blob(_) => {
-            tags.push(target.key().trim_start_matches("acl:").to_string());
-        }
+        Target::Blob(takedown) => tags.push(Tag::Takedown(*takedown)),
     }
     queue_acl_purges(cx, tenant, &tags, record).await
+}
+
+/// A set's member as the subject its answers are about: an entity by its ID, a page by
+/// its number. `None` for a page whose ID is no number.
+pub(crate) fn member_subject(kind: &str, id: String) -> Option<Subject> {
+    match kind {
+        "entity" => Some(Subject::Entity(id)),
+        _ => id.parse().ok().map(Subject::Page),
+    }
 }
 
 /// Queues `tags` for the purge consumers as the ACL `record`'s (03 §9.6 steps 2 and 3).
 pub(crate) async fn queue_acl_purges(
     cx: &PgCx,
     tenant: &str,
-    tags: &[String],
+    tags: &[Tag],
     record: &Record,
 ) -> Result<(), String> {
     let h = record.header();
-    for tag in tags {
-        cx.execute(
-            "INSERT INTO ops.purge (tenant, tag, reason, partition, \"offset\")
-             VALUES ($1, $2, 'acl', $3, $4)",
-            &[
-                &tenant,
-                tag,
-                &scatter_log_postgres::ids::partition_to_db(h.partition),
-                &i64::try_from(h.offset).map_err(|e| e.to_string())?,
-            ],
-        )
-        .await
-        .map_err(|e| sql(&e))?;
-    }
-    Ok(())
+    crate::purges::queue(
+        cx,
+        tenant,
+        tags,
+        crate::purges::Reason::Acl,
+        Some((h.partition, h.offset)),
+    )
+    .await
 }
 
-/// Bumps the page or entity a record was written to, and returns its tag.
-pub(crate) async fn bump_record_subject(
-    cx: &PgCx,
-    tenant: &str,
-    partition: u64,
-    offset: u64,
-) -> Result<Option<String>, String> {
-    let subject = cx
-        .query_opt(
-            "SELECT target_kind, target_id FROM view.activity
-              WHERE tenant = $1 AND partition = $2 AND \"offset\" = $3",
-            &[
-                &tenant,
-                &scatter_log_postgres::ids::partition_to_db(partition),
-                &i64::try_from(offset).map_err(|e| e.to_string())?,
-            ],
-        )
-        .await
-        .map_err(|e| sql(&e))?
-        .map(|r| (r.get::<_, Option<i16>>(0), r.get::<_, Option<String>>(1)));
-    Ok(match subject {
-        Some((Some(crate::common::target_kind::ENTITY), Some(id))) => {
-            crate::generation::bump(cx, tenant, std::slice::from_ref(&id), &[]).await?;
-            Some(format!("entity:{id}"))
-        }
-        Some((Some(crate::common::target_kind::PAGE), Some(id))) => match id.parse::<i64>() {
-            Ok(page) => {
-                crate::generation::bump(cx, tenant, &[], &[page]).await?;
-                Some(format!("page:{page}"))
-            }
-            Err(_) => None,
-        },
-        // A file version has no activity row yet (0039 A21), and its page is its subject:
-        // the page's answers, `prop=imageinfo` among them, show the version (0039 A24).
-        _ => {
-            let page: Option<i64> = cx
-                .query_opt(
-                    "SELECT page_id FROM view.file_version WHERE partition = $1 AND \"offset\" = $2",
-                    &[
-                        &scatter_log_postgres::ids::partition_to_db(partition),
-                        &i64::try_from(offset).map_err(|e| e.to_string())?,
-                    ],
-                )
-                .await
-                .map_err(|e| sql(&e))?
-                .map(|r| r.get(0));
-            match page {
-                Some(page) => {
-                    crate::generation::bump(cx, tenant, &[], &[page]).await?;
-                    Some(format!("page:{page}"))
-                }
-                None => None,
-            }
-        }
-    })
+/// A page's tag (03 §10.5), from its ID as the views hold it.
+pub(crate) fn page_tag(page: i64) -> Result<Tag, String> {
+    Ok(Tag::Page(u64::try_from(page).map_err(|e| e.to_string())?))
+}
+
+/// What a restriction on a namespace or on a graph does in place of reaching each thing
+/// under it: the tenant's visibility epoch moves (03 §9.6) and, where the `read`
+/// restriction changed, the update stream begins a new epoch, with no entity queued (09
+/// §9.7; 0118 A11).
+async fn coarse(cx: &PgCx, tenant: &str, restriction_changed: bool) -> Result<(), String> {
+    bump_epoch(cx, tenant).await?;
+    if restriction_changed {
+        crate::rdf_work::refill(cx, tenant).await?;
+    }
+    Ok(())
 }
 
 async fn bump_epoch(cx: &PgCx, tenant: &str) -> Result<(), String> {
@@ -435,13 +417,7 @@ async fn page(
     let page = i64::try_from(id).map_err(|e| e.to_string())?;
     let mut rows = reserve(cx, tenant, page, acl).await?;
     let deleted = acl.is_some_and(deletes);
-    rows += cx
-        .execute(
-            "UPDATE view.page SET deleted = $3 WHERE tenant = $1 AND page_id = $2",
-            &[&tenant, &page, &deleted],
-        )
-        .await
-        .map_err(|e| sql(&e))?;
+    rows += crate::pages::set_deleted(cx, tenant, page, deleted).await?;
     // The talk page goes with it, or comes back unless its own ACL deletes it.
     let talk = cx
         .query_opt(
@@ -467,16 +443,7 @@ async fn page(
         if deleted && !talk_deleted {
             return Ok((rows, None));
         }
-        let changed = cx
-            .query_opt(
-                "UPDATE view.page SET deleted = $3
-                  WHERE tenant = $1 AND page_id = $2 AND deleted IS DISTINCT FROM $3
-                 RETURNING page_id",
-                &[&tenant, &t, &talk_deleted],
-            )
-            .await
-            .map_err(|e| sql(&e))?;
-        if changed.is_some() {
+        if crate::pages::change_deleted(cx, tenant, t, talk_deleted).await? {
             rows += 1;
             return Ok((rows, Some(t)));
         }
@@ -491,26 +458,8 @@ async fn reserve(cx: &PgCx, tenant: &str, page: i64, acl: Option<&Acl>) -> Resul
     match acl.and_then(|a| a.reserved.as_ref()) {
         Some(r) => {
             let ns = i32::try_from(r.namespace).map_err(|e| e.to_string())?;
-            cx.execute(
-                concat!(
-                    "INSERT INTO view.page (tenant, page_id, ns, title, content_model, reserved, random)
-                 VALUES ($1, $2, $3, $4, '', true, ",
-                    crate::page_random_sql!(),
-                    ")
-                 ON CONFLICT DO NOTHING"
-                ),
-                &[&tenant, &page, &ns, &r.title],
-            )
-            .await
-            .map_err(|e| sql(&e))
+            crate::pages::reserve(cx, tenant, page, ns, &r.title).await
         }
-        None => cx
-            .execute(
-                "DELETE FROM view.page
-                 WHERE tenant = $1 AND page_id = $2 AND reserved AND latest_offset IS NULL",
-                &[&tenant, &page],
-            )
-            .await
-            .map_err(|e| sql(&e)),
+        None => crate::pages::unreserve(cx, tenant, page).await,
     }
 }

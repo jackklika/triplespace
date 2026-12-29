@@ -436,7 +436,7 @@ class Cast:
         a.edit("Project:Secret", "Hush. The password is swordfish. [[Category:Vault]]")
         a.edit("Project:Secret/Sub", "Subpage hush.")
         a.edit("Project:Open", "Public text linking [[Project:Secret]] and {{Project:Secret}}.")
-        self.secret = a.page_id("Project:Secret")
+        self.locked_page = a.page_id("Project:Secret")
         self.gem = a.new_item("Hidden Gem", "secretdesc")
         self.plain = a.new_item("Plain Item")
         self.plain_page = a.page_id(f"Item:{self.plain}")
@@ -470,7 +470,7 @@ LISTING = CONTENT + [":Secret"]
 
 def leaks(x):
     """Every route that could carry the confidential page's or entity's content or name."""
-    gem, pid = x.gem, x.secret
+    gem, pid = x.gem, x.locked_page
     # The page's own revisions, newest first: a probe by revision ID has to name real ones.
     revs = [r["revid"] for r in x.alice.api(action="query", prop="revisions", rvprop="ids", rvlimit=50,
                                             titles="Project:Secret")["query"]["pages"][0]["revisions"]]
@@ -569,7 +569,7 @@ def oracles(x):
     # editor to roll back.
     rt = b.token("rollback")
     for key, hidden, missing in (("title", "Project:Secret", "Project:Nonexistent123"),
-                                 ("pageid", x.secret, 99999999)):
+                                 ("pageid", x.locked_page, 99999999)):
         for user in ("Alice", "Mallory"):
             r = b.post(action="rollback", user=user, token=rt, **{key: hidden}).get("error", {})
             r2 = b.post(action="rollback", user=user, token=rt, **{key: missing}).get("error", {})
@@ -600,19 +600,19 @@ def escalation(x):
     deny("user defines a group", m.rest("PUT", "/group/evil", {"permissions": ["*"], "token": mt}))
     for path, body in [("/acl/tenant/librarybase", {"restrictions": {"read": {"group": "user"}}}),
                        ("/acl/namespace/4", {"restrictions": {"edit": {"group": "user"}}}),
-                       (f"/acl/page/{x.secret}", {"restrictions": {"edit": {"group": "user"}}})]:
+                       (f"/acl/page/{x.locked_page}", {"restrictions": {"edit": {"group": "user"}}})]:
         deny(f"user writes {path}", m.rest("PUT", path, dict(body, token=mt)))
     deny("user lists empty groups", m.rest("GET", "/acl/empty-groups"))
     deny("user blocks the owner", m.post(action="block", user="Alice", token=mt))
     deny("bureaucrat appoints an owner", c.userrights(user="Mallory", add="owner"))
     bt = b.token()
-    deny("sysop outside the group lifts the ACL", b.rest("DELETE", f"/acl/page/{x.secret}", {"token": bt}))
+    deny("sysop outside the group lifts the ACL", b.rest("DELETE", f"/acl/page/{x.locked_page}", {"token": bt}))
     deny("sysop outside the group re-points the ACL",
-         b.rest("PUT", f"/acl/page/{x.secret}", {"restrictions": {"read": {"group": "sysop"}}, "token": bt}))
+         b.rest("PUT", f"/acl/page/{x.locked_page}", {"restrictions": {"read": {"group": "sysop"}}, "token": bt}))
     deny("sysop outside the group unprotects", b.protect("Project:Secret", "read=all"))
     deny("sysop puts the hidden page in a set",
          b.rest("POST", "/acl/set", {"name": "s", "restrictions": {"edit": {"group": "sysop"}},
-                                     "members": [{"kind": "page", "id": x.secret}], "token": bt}))
+                                     "members": [{"kind": "page", "id": x.locked_page}], "token": bt}))
     deny("sysop defines a delegating group",
          b.rest("PUT", "/group/helpers", {"permissions": [], "adds": ["sysop"], "token": bt}))
     # Scoped group: delete within namespace 4 only.
@@ -674,7 +674,7 @@ def includes(x):
 def threads(x):
     """A thread on the confidential page's talk page: `tstalk=1` took the talk page along."""
     a, at = x.alice, x.alice.token()
-    st, r = a.rest("POST", "/thread", {"target": {"kind": "page", "id": x.secret},
+    st, r = a.rest("POST", "/thread", {"target": {"kind": "page", "id": x.locked_page},
                                        "subject": "Secret talk", "text": "The code is zq4711.", "token": at})
     must("board member opens a thread on the talk page", (st, r))
     thread, thread_title = r.get("thread"), r.get("title")
@@ -736,7 +736,7 @@ def discussions(x):
     open_talk = a.rest("GET", f"/thread/{pub}")[1]["home"]["talk_page_id"]
     # A confidential thread: homed on the confidential page's talk page, listed on the public one.
     c = x.carol
-    st, r = c.rest("POST", "/thread", {"target": {"kind": "page", "id": x.secret}, "subject": "Board only",
+    st, r = c.rest("POST", "/thread", {"target": {"kind": "page", "id": x.locked_page}, "subject": "Board only",
                                        "text": "Ballot zq9931.", "also": [{"kind": "page", "id": open_id}],
                                        "token": c.token()})
     must("board member lists a confidential thread on the public talk page", (st, r))
@@ -842,7 +842,7 @@ def discussions(x):
     mover = r.get("thread")
     b = a.rest("GET", f"/thread/{mover}")[1]["base"]
     must("board member moves a public thread into the confidential talk page",
-         c.rest("POST", f"/thread/{mover}/move", {"target": {"kind": "page", "id": x.secret}, "base": b,
+         c.rest("POST", f"/thread/{mover}/move", {"target": {"kind": "page", "id": x.locked_page}, "base": b,
                                                  "token": c.token()}))
     b = c.rest("GET", f"/thread/{mover}")[1]["base"]
     must("and renames it there",
@@ -900,7 +900,7 @@ def watching(x):
     else:
         finding("ORACLE: the raw list tells a confidential page from a missing one", json.dumps(raw)[:300])
     gone = m.rest("PUT", "/watchlist/page/999999999", {"token": m.token()})
-    hid = m.rest("PUT", f"/watchlist/page/{x.secret}", {"token": m.token()})
+    hid = m.rest("PUT", f"/watchlist/page/{x.locked_page}", {"token": m.token()})
     if (gone[0], gone[1].get("code")) == (hid[0], hid[1].get("code")):
         ok("watching a hidden page ID answers as a missing one")
     else:
@@ -908,7 +908,7 @@ def watching(x):
     must("the owner, in board, watches it with notifications",
          a.post(action="watch", titles="Project:Secret", tsnotify="1", token=a.token("watch")))
     must("a board member who is a sysop changes it", c.edit("Project:Secret", "Hush. Watched 4242."))
-    st, r = c.rest("POST", "/thread", {"target": {"kind": "page", "id": x.secret}, "subject": "Watched 4242",
+    st, r = c.rest("POST", "/thread", {"target": {"kind": "page", "id": x.locked_page}, "subject": "Watched 4242",
                                        "text": "Watched 4242 in the talk.", "token": c.token()})
     must("and starts a thread on its talk page", (st, r))
     for who in x.outsiders:
@@ -1224,15 +1224,16 @@ def updates(x):
         drain()
         held("the entity returns to the stream when its set is retired", start, label)
 
-        # Its namespace: decided as a new epoch of the stream (0118 A11), and not built.
+        # Its namespace: a new epoch of the stream, which stores nothing the restriction
+        # hides (0118 A11; 09 §9.7).
         ns = a.api(action="query", prop="info", titles=f"Item:{fruit}")["query"]["pages"][0]["ns"]
         must("the instance restricts the items' namespace to board", acl_cli(f"namespace:{ns}", BOARD))
         try:
             drain()
             absent("an item of a restricted namespace is absent for a reader outside the group",
                    anon.api(action="wbgetentities", ids=fruit), [label])
-            owed("0118 A11", "the stream names nothing of an entity whose namespace is restricted", since(start),
-                 [f"quince {stamp}"])
+            absent("the stream names nothing of an entity whose namespace is restricted", since(start),
+                   [f"quince {stamp}"])
         finally:
             must("the instance lifts the namespace's restriction", acl_cli(f"namespace:{ns}"))
         drain()
@@ -1364,11 +1365,12 @@ def private_tenant(a, group="user"):
 
 
 def dumps(x):
-    """The dumps (02 §4.1; 09 §9.7; 0118 A6, A8): a dump and its bundle hold what a reader
-    without credentials may read on the day it is taken, whoever asks for it; a restriction
-    written later leaves the dump and shows in the next one; a suppression withdraws the
-    dumps that could hold its target, at once and for every name they are asked by; and a
-    tenant that reader may not read serves none."""
+    """The dumps (02 §4.1; 09 §9.7; 0118 A6, A8, A24, A25): a dump and its bundle hold what
+    a reader without credentials may read on the day it is taken, whoever asks for it; a
+    confidential restriction written later withdraws the dumps taken before it and shows
+    in the next one; a suppression withdraws the dumps that could hold its target, at once
+    and for every name they are asked by; and a tenant that reader may not read serves
+    none, and has none left when it is public again."""
     if not (ARGS.cli and ARGS.dumps_dir):
         print("-- dumps: skipped (no --cli or no --dumps-dir)")
         return
@@ -1424,9 +1426,15 @@ def dumps(x):
         absent(f"a dump and its bundle hold nothing confidential as {who.name}", dump_texts(who, first)[1], confidential)
     must("`latest` names it", {} if first in served(anon, "/dumps/latest/manifest.json")[1] else {"error": "not it"})
 
-    # A restriction that is not a suppression: the next dump is without the entity, and
-    # the earlier one stays, what was public on its day (0118 A6).
+    # A confidential restriction: the dumps taken before it are withdrawn, as a
+    # suppression's are, and the next dump is without the entity (0118 A24, A25).
     restrict("the entity that was public in the first dump", f"entity/{late}")
+    # A dump older than the record the suppression below names, for it to leave.
+    before = take()
+    must("a confidential restriction withdraws the dump taken before it",
+         {} if first not in dump_texts(anon)[0] else {"error": "the first is still listed"})
+    code = status(f"/dumps/{first}/manifest.json")
+    must("and the withdrawn dump's manifest answers as no dump's does", {} if code == 404 else {"error": code})
     old = a.new_item(f"Suppressed sloe {stamp}")
     old_rev = a.api(action="query", prop="revisions", rvprop="ids",
                     titles=f"Item:{old}")["query"]["pages"][0]["revisions"][0]["revid"]
@@ -1435,7 +1443,8 @@ def dumps(x):
     second = take()
     absent("the next dump is without an entity restricted since", dump_texts(anon, second)[1],
            [f"Latecomer medlar {stamp}", f"medlar description {stamp}"])
-    must("a restriction withdraws no dump", {} if first in dump_texts(anon)[0] else {"error": "the first is gone"})
+    must("the restriction, standing, withdraws no dump taken after it",
+         {} if before in dump_texts(anon)[0] else {"error": "the dump taken after it is gone"})
     sloe = f"Suppressed sloe {stamp}"
     if must("a dump's bundle holds a public item's earlier revision",
             {} if sloe in dump_texts(anon, second)[1] else {"error": "not held"}):
@@ -1451,13 +1460,13 @@ def dumps(x):
         names, text = dump_texts(anon)
         absent("a dump served holds nothing of a suppressed revision", text, [sloe])
         must("the dump taken while the revision stood is no longer listed, and the one before it is",
-             {} if first in names and second not in names else {"error": names})
+             {} if before in names and second not in names else {"error": names})
         gone = {path: status(path) for path in (
             f"/dumps/{second}/manifest.json", f"/dumps/{second}/local.json.gz", f"/dumps/local/{second}/local.nq.gz",
             f"/dumps/local/bundle/{second}/", f"/dumps/local/bundle/{second}/bundle.cbor")}
         must("its files answer as no dump's do", {} if set(gone.values()) == {404} else {"error": gone})
         must("`latest` passes over it",
-             {} if first in served(anon, "/dumps/latest/manifest.json")[1] else {"error": "not the first"})
+             {} if before in served(anon, "/dumps/latest/manifest.json")[1] else {"error": "not the one before"})
         third = take()
         absent("a dump taken after the suppression holds nothing of the revision", dump_texts(anon, third)[1], [sloe])
         must("and its bundle says a record is withheld",
@@ -1472,7 +1481,9 @@ def dumps(x):
         must("a suppression lifted brings no dump back", {} if second not in names else {"error": names})
         must("and withdraws none taken while it stood (0118 A18)", {} if third in names else {"error": names})
 
-    # A tenant a reader without credentials may not read serves no dump, to anyone.
+    # A tenant a reader without credentials may not read serves no dump, to anyone. Its
+    # restriction is a confidential one, so the dumps taken before it are withdrawn, and
+    # lifting it brings none back: the next dump is the first it serves (0118 A24).
     with private_tenant(a):
         for who in (anon, b):
             absent(f"a private tenant's dumps as {who.name}", dump_texts(who)[1], [f"Dumped persimmon {stamp}", third])
@@ -1480,8 +1491,12 @@ def dumps(x):
                                                  f"/dumps/{third}/manifest.json", "/dumps/latest/local.json.gz",
                                                  f"/dumps/local/bundle/{third}/bundle.cbor")}
         must("and each route answers as with no dump", {} if set(codes.values()) == {404} else {"error": codes})
-    must("the dumps are served again when the tenant is public",
-         {} if f"Dumped persimmon {stamp}" in dump_texts(anon, third)[1] else {"error": "not served"})
+    names = dump_texts(anon)[0]
+    must("a tenant made public again has none of the dumps taken before it was private",
+         {} if not set(names) & set(taken) else {"error": names})
+    fourth = take()
+    must("and serves the dump taken since",
+         {} if f"Dumped persimmon {stamp}" in dump_texts(anon, fourth)[1] else {"error": "not served"})
     for target in (f"entity/{shut}", f"entity/{late}"):
         a.rest("DELETE", f"/acl/{target}", {"token": a.token()})
     if st < 400:
@@ -1835,11 +1850,11 @@ def account(x):
             return r.status_code, r.text
 
     # Preferences. Bob's time zone is a word nothing else on the wiki says.
-    secret = "Pacific/Kiritimati"
+    bobs_zone = "Pacific/Kiritimati"
     must("Bob sets a preference",
-         b.rest("PATCH", prefs, {"set": {"timezone": secret}, "token": b.token()}), secret)
-    same("and reads it back", zone(b), secret)
-    actor = b.rest("GET", "/account")[1]["actor"]
+         b.rest("PATCH", prefs, {"set": {"timezone": bobs_zone}, "token": b.token()}), bobs_zone)
+    same("and reads it back", zone(b), bobs_zone)
+    actor = b.rest("GET", "/account")[1]["actor"]["key"]
     for who in (m, c, anon):
         probes = [
             ("their own preferences", lambda w: w.rest("GET", prefs)),
@@ -1875,7 +1890,7 @@ def account(x):
                                                                token=m.token()))
     deny("action=options without its token", b.post(action="options", optionname="timezone",
                                                     optionvalue="UTC"))
-    same("after all that Bob's preference stands", zone(b), secret)
+    same("after all that Bob's preference stands", zone(b), bobs_zone)
     # A key is its bot: its preferences are the bot's, not its operator's.
     bot = f"BobPrefBot{stamp}"
     must("Bob creates a subsidiary", b.rest("POST", "/account/subsidiaries", {"name": bot, "token": b.token()}))
@@ -1889,7 +1904,7 @@ def account(x):
            k.api(action="query", meta="userinfo", uiprop="options"), ["Kiritimati"])
     k.rest("PATCH", prefs, {"set": {"timezone": "UTC"}, "reset_all": True, "token": k.token()})
     k.post(action="options", reset=1, token=k.token())
-    same("whatever the key did to preferences, Bob's stands", zone(b), secret)
+    same("whatever the key did to preferences, Bob's stands", zone(b), bobs_zone)
     must("Bob resets his own", delete(b, "timezone"))
     same("the key still acts as the bot",
          k.api(action="query", meta="userinfo")["query"]["userinfo"].get("name"), bot)
@@ -2757,8 +2772,10 @@ def imports(x):
     """`action=import` (0008 §9.4, A56; 10 §6.4): an import writes a page as an edit does. A
     holder of `import` writes nothing onto a page they may not read or edit, nor a title
     they may not create, on the request path or under the runner; the census and the
-    answer tell a confidential page from no page no better than a refusal must; and what
-    everyone reads of the job names nothing restricted."""
+    answer tell a confidential page from no page no better than a refusal must; what
+    everyone reads of the job names nothing restricted; and its rejected lines, which
+    its actor reads, say of the pages left out what the answer said and no more
+    (0008 A58)."""
     a, b, c, anon = x.alice, x.bob, x.carol, x.anon
     stamp = int(time.time()) % 100000
     vault, locked, kept, ghost = (f"Project:Strongroom{stamp}", f"Project:Locked{stamp}",
@@ -2799,11 +2816,23 @@ def imports(x):
         return who.api(action="query", prop="revisions", rvprop="content|user", rvslots="main", rvlimit=20,
                        titles=title)
 
-    def public(what, job):
+    def public(what, job, actor=None):
+        """What each outsider reads of a job. Its `actor` reads its rejected lines too
+        (0008 A58), which name the titles the actor sent in: there the page's name is the
+        actor's own word and no leak, its text still is one, and the lines must say the
+        same of every page left out."""
         for who in (anon, x.mallory, b):
             name = who.name or "anon"
-            absent(f"{what}: the job names nothing restricted for {name}", who.rest("GET", f"/jobs/{job}"), hidden)
-            absent(f"{what}: nor its page for {name}", who.raw(f"/wiki/Special:Jobs/{job}"), hidden)
+            mine = who is actor
+            needles = hidden[1:] if mine else hidden
+            st, row = who.rest("GET", f"/jobs/{job}")
+            absent(f"{what}: the job names nothing restricted for {name}", (st, row), needles)
+            absent(f"{what}: nor its page for {name}", who.raw(f"/wiki/Special:Jobs/{job}"), needles)
+            if mine:
+                lines = row.get("rejects") if isinstance(row, dict) else None
+                reasons = {line["reason"].split("`: ", 1)[-1] for line in lines or []}
+                must(f"{what}: the job's rejected lines read the same for {name}, whatever kept each page out",
+                     {} if len(reasons) == 1 else {"error": lines})
             absent(f"{what}: nor the log for {name}", who.api(action="query", list="logevents", lelimit=50), hidden)
             absent(f"{what}: nor recent changes for {name}",
                    who.api(action="query", list="recentchanges", rclimit=50, rcprop="title|comment|loginfo|user"),
@@ -2862,7 +2891,7 @@ def imports(x):
     else:
         finding("ALLOWED: a sysop plants a thread on a confidential page's talk page", json.dumps(r["job"])[:300])
     must("the page it may write arrived", latest(anon, ghost), "ghost new")
-    public("request path", r["job"]["id"])
+    public("request path", r["job"]["id"], actor=b)
 
     # The same file under the runner.
     base = a.rest("GET", "/settings")[1].get("base")
@@ -2885,7 +2914,7 @@ def imports(x):
             absent("the reserved title is still free under the runner",
                    anon.api(action="query", prop="info", titles=kept), ["pageid"])
             must("the page it may write arrived under the runner", latest(anon, f"{ghost}b"), "ghost new")
-            public("runner", job)
+            public("runner", job, actor=b)
     finally:
         base = a.rest("GET", "/settings")[1].get("base")
         a.rest("PATCH", "/settings", {"unset": ["import.sync_pages"], "base": base, "token": a.token()})
@@ -2916,7 +2945,7 @@ def bearer(x):
            bot.api(action="query", prop="revisions", rvprop="content", titles="Project:Secret"), ["Hush"])
     deny("bot grants itself a group", bot.post(action="userrights", user="AliceBot", add="board",
                                              token=bot.token("userrights")))
-    deny("bot writes an ACL", bot.rest("PUT", f"/acl/page/{x.secret}",
+    deny("bot writes an ACL", bot.rest("PUT", f"/acl/page/{x.locked_page}",
                                        {"restrictions": {"edit": {"group": "bot"}}, "token": bot.token()}))
     deny("bot edits a page without the grant",
          bot.post(action="edit", title="Project:BotScratch", text="x", token=bot.token()))

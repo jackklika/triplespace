@@ -242,17 +242,11 @@ async fn unlisted(
     threshold: usize,
 ) -> Result<Vec<String>, CrawlError> {
     let cap = i64::try_from(threshold).unwrap_or(i64::MAX - 1) + 1;
-    let rows = client
-        .query(
-            "SELECT s.entity_id FROM view.entity_source s
-             WHERE s.tenant = $1 AND s.graph = $2
-               AND NOT EXISTS (SELECT 1 FROM pg_temp.crawl_listed l
-                               WHERE l.entity_id = s.entity_id)
-             ORDER BY s.entity_id LIMIT $3",
-            &[&tenant, &graph, &cap],
-        )
-        .await
-        .map_err(|e| store(&e))?;
+    let rows = triplespace_projections::queries::entities::not_in_crawl_listing(
+        client, tenant, graph, cap,
+    )
+    .await
+    .map_err(|e| store(&e))?;
     if rows.len() > threshold {
         return Err(CrawlError::Threshold {
             count: rows.len(),
@@ -261,11 +255,6 @@ async fn unlisted(
     }
     Ok(rows
         .iter()
-        .filter_map(|r| {
-            registry
-                .parse_foreign_id(r.get::<_, &str>(0))
-                .ok()
-                .map(|f| f.upstream_id())
-        })
+        .filter_map(|r| registry.parse_foreign_id(r).ok().map(|f| f.upstream_id()))
         .collect())
 }

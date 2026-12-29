@@ -40,7 +40,8 @@ use scatter_wikibase_ids::IdForm;
 use serde_json::{Value, json};
 use triplespace_api_action::auth::{Caller, bearer};
 use triplespace_api_action::forwarded::Origin;
-use triplespace_api_action::http_cache::{self, Class};
+use triplespace_api_action::http_cache::{self, Keep, TenantWide};
+use triplespace_api_action::l1_entry::{Key, Segment};
 use triplespace_api_action::modules::entities::parse_id;
 use triplespace_api_action::modules::search::{self, EntityHit};
 use triplespace_api_action::pages::Site;
@@ -214,22 +215,20 @@ where
     let vis = triplespace_api_action::entity_cache::visibility_epoch(client, tenant)
         .await
         .map_err(|e| internal(&e))?;
-    let key = triplespace_api_action::l1_entry::key(
-        l1,
+    let key = Key::suggestions(
+        l1.epoch(),
         tenant,
-        &[
-            "sug",
-            &chain.join("|"),
-            &format!("all.{limit}"),
-            &triplespace_api_action::l1_vis::of_index(hidden, vis),
-            q,
-        ],
+        &Segment::new(&chain.join("|")),
+        &Segment::new(&format!("all.{limit}")),
+        &triplespace_api_action::l1_vis::of_index(hidden, vis),
+        &Segment::new(q),
     );
     triplespace_api_action::l1_entry::through(l1, app.json_flights(), &key, TTL, compute).await
 }
 
 /// The suggestions for `q` along `chain`, at most `limit` a group, for a reader whose
-/// index is `hidden`: the body, and the `Cache-Tag`s of the entities it names.
+/// index is `hidden`: the body, and the IDs of the entities it names, which the answer
+/// is about.
 #[allow(clippy::too_many_arguments)]
 async fn suggestions(
     app: &App,
@@ -242,7 +241,7 @@ async fn suggestions(
     chain: &[String],
     limit: u32,
 ) -> Result<(Value, Vec<String>), Response> {
-    let mut tags: Vec<String> = Vec::new();
+    let mut about: Vec<String> = Vec::new();
     let mut body = json!({"q": q, "language": chain, "groups": []});
 
     // The lookups, bounded and cancelled with the request (0014 A32): the entity the text
@@ -295,7 +294,7 @@ async fn suggestions(
                 .1
             },
         );
-        tags.push(format!("entity:{id}"));
+        about.push(id.clone());
         body["goto"] = json!({"kind": "entity", "id": id, "title": title});
     } else if let Some(p) = pages.iter().find(|p| search::names_page(site, q, p)) {
         body["goto"] = json!({
@@ -311,7 +310,7 @@ async fn suggestions(
         if hits.is_empty() {
             continue;
         }
-        tags.extend(hits.iter().map(|h| format!("entity:{}", h.id)));
+        about.extend(hits.iter().map(|h| h.id.clone()));
         let hits: Vec<Value> = hits.iter().map(|h| entity_entry(h, registry)).collect();
         groups.push(json!({"kind": kind, "hits": hits}));
     }
@@ -323,9 +322,9 @@ async fn suggestions(
         groups.push(json!({"kind": "page", "hits": hits}));
     }
     body["groups"] = Value::Array(groups);
-    tags.sort();
-    tags.dedup();
-    Ok((body, tags))
+    about.sort();
+    about.dedup();
+    Ok((body, about))
 }
 
 /// The handler.
@@ -421,7 +420,7 @@ pub async fn handle(
     };
 
     let compute = || async {
-        let (body, tags) = suggestions(
+        let (body, about) = suggestions(
             &app,
             client,
             &tenant.slug,
@@ -433,6 +432,11 @@ pub async fn handle(
             limit,
         )
         .await?;
+        // Kept as the tags the answer carries, each written by the one type (03 §10.5).
+        let tags: Vec<String> = about
+            .into_iter()
+            .map(|id| http_cache::Tag::Entity(id).to_string())
+            .collect();
         Ok::<_, Response>(Some(json!({"body": body, "tags": tags})))
     };
     let kept = match kept_suggestions(
@@ -452,24 +456,25 @@ pub async fn handle(
         Err(r) => return r,
     };
     let body = kept["body"].clone();
-    let tags: Vec<String> = kept["tags"]
+    let subjects: Vec<http_cache::Subject> = kept["tags"]
         .as_array()
-        .map(|t| {
-            t.iter()
-                .filter_map(|t| t.as_str().map(str::to_string))
-                .collect()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| match http_cache::Tag::parse(t.as_str()?)? {
+            http_cache::Tag::Entity(id) => Some(http_cache::Subject::Entity(id)),
+            _ => None,
         })
-        .unwrap_or_default();
+        .collect();
 
     let credentialed = caller.has_session() || bearer(&headers).is_some();
-    let class = Class::Public.permitted(&method, credentialed, false, false);
+    let class = Keep::Tenant(TenantWide::List).permitted(&method, credentialed, false, false);
     http_cache::respond(
         &headers,
         StatusCode::OK,
         "application/json; charset=utf-8",
         body.to_string(),
         class,
-        &tags,
+        &subjects,
     )
 }
 

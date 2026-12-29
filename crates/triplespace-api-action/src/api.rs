@@ -10,7 +10,7 @@ use triplespace_db::lease::Conn;
 use crate::app::App;
 use crate::auth::Caller;
 use crate::forwarded::Origin;
-use crate::http_cache::{self, Class};
+use crate::http_cache::{self, Keep, TenantWide};
 use crate::modules;
 use crate::params::Params;
 use crate::response::{ApiError, ApiResponse};
@@ -41,11 +41,11 @@ pub struct Ctx {
     pub set_cookie: Option<String>,
     /// Warnings gathered along the way.
     pub warnings: Vec<(String, String)>,
-    /// The cache class a module asks for; the request may only lower it
-    /// ([`Class::permitted`]).
-    pub cache_class: Class,
-    /// The `Cache-Tag`s of the entities the response drew on (0014 §5).
-    pub cache_tags: Vec<String>,
+    /// How the module asks for its answer to be kept; the request may only lower it
+    /// ([`Keep::permitted`]). An action's is set from `keep_of` before it runs.
+    pub cache_class: Keep,
+    /// What the response is about (0014 §5; 03 §10.5): a public answer carries their tags.
+    pub subjects: Vec<http_cache::Subject>,
     /// The request's `Accept-Language`, for the preferences negotiated from it (0085 §2.2).
     pub accept_language: Option<String>,
     /// The batch the write joined (0104 §1), which the response reports; 0 for none.
@@ -343,8 +343,8 @@ pub async fn handle(
         formatversion,
         set_cookie: None,
         warnings: Vec::new(),
-        cache_class: Class::Public,
-        cache_tags: Vec::new(),
+        cache_class: Keep::Private,
+        subjects: Vec::new(),
         accept_language: accept_language(&headers),
         batch: std::sync::atomic::AtomicU64::new(0),
         unchanged: std::sync::Mutex::new(None),
@@ -378,8 +378,8 @@ pub async fn handle(
         _ => {
             let value = response.to_value();
             // A public answer is about the pages it lists (03 §9.6, §12.4; 0014 A36).
-            if class != Class::Private {
-                ctx.cache_tags.extend(http_cache::listed_page_tags(&value));
+            if class.is_public() {
+                ctx.subjects.extend(http_cache::listed_pages(&value));
             }
             ("application/json; charset=utf-8", value.to_string())
         }
@@ -390,7 +390,7 @@ pub async fn handle(
         content_type,
         body,
         class,
-        &ctx.cache_tags,
+        &ctx.subjects,
         version_of(&ctx, &response),
     );
     with_error_and_cookie(&response, &mut r);
@@ -449,13 +449,25 @@ async fn dispatch(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
     }
     let action = ctx.params.get("action").unwrap_or("help").to_string();
     modules::query::report_action(&action);
+    ctx.cache_class = keep_of(&action);
     run_action(ctx, &action).await
 }
+
+/// A module's run, boxed (see `action_modules`).
+type ActionFuture<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<ApiResponse, ApiError>> + Send + 'a>>;
 
 /// Declares every `action=` module once: its name, whether it must be POSTed, and what runs
 /// it. [`ACTION_MODULES`], which `action=paraminfo` and the help text read, and the dispatch
 /// in [`run_action`] are both generated from the one table, so a module cannot be dispatched
 /// without being advertised, or advertised without being dispatched.
+///
+/// Each module's future is built and boxed in a function of its own. A debug build gives
+/// every future a function awaits a place in that function's frame, so awaited inline the
+/// modules together cost [`run_action`] some 400 kB of stack for whichever one ran, and
+/// the site calling the API in-process on a test thread's 2 MiB overflowed
+/// (`docs/testing/gotchas.md`). Built in `module`, a future's place is in a frame that is
+/// gone before the future is polled.
 macro_rules! action_modules {
     ($ctx:ident, $action:ident; $( $($name:literal)|+ , $post:literal => $run:expr ;)+) => {
         /// The `action=` modules, as `action=paraminfo` lists them: `(name, must be POSTed)`.
@@ -463,7 +475,13 @@ macro_rules! action_modules {
 
         async fn run_action($ctx: &mut Ctx, $action: &str) -> Result<ApiResponse, ApiError> {
             match $action {
-                $($($name)|+ => $run,)+
+                $($($name)|+ => {
+                    #[allow(unused_variables)]
+                    fn module<'a>($ctx: &'a mut Ctx, $action: &'a str) -> ActionFuture<'a> {
+                        Box::pin(async move { $run })
+                    }
+                    module($ctx, $action).await
+                })+
                 other => Err(ApiError::new(
                     "badvalue",
                     format!("Unrecognized value for parameter \"action\": {other}."),
@@ -471,6 +489,23 @@ macro_rules! action_modules {
             }
         }
     };
+}
+
+/// How an action's answer may be kept where the request allows it (03 §10.4): each action
+/// a `GET` may run says why its answer is the tenant's alone where it names no subject,
+/// and an action that must be POSTed is private, as a `POST`'s answer always is. A
+/// module lowers it for what it finds (`meta=userinfo`, a watchlist).
+#[must_use]
+pub(crate) fn keep_of(action: &str) -> Keep {
+    match action {
+        // A list of pages or entities, or of none of those asked for.
+        "query" | "wbgetentities" | "wbsearchentities" => Keep::Tenant(TenantWide::List),
+        // The modules this API serves.
+        "paraminfo" | "help" => Keep::Tenant(TenantWide::Registry),
+        // About the pages they read; private where they read none, as for given text.
+        "parse" | "compare" => Keep::About,
+        _ => Keep::Private,
+    }
 }
 
 action_modules! { ctx, action;
@@ -514,4 +549,23 @@ action_modules! { ctx, action;
     "wbeditentity" | "wbcreateclaim" | "wbsetclaim" | "wbremoveclaims" | "wbsetlabel"
         | "wbsetdescription" | "wbsetaliases" | "wbsetclaimvalue" | "wbsetqualifier" | "wbremovequalifiers"
         | "wbsetreference" | "wbremovereferences", true => modules::write::run(ctx, action).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // 0127 §1 (A12); 03 §10.4: every action a `GET` may run says how its answer is kept,
+    // and with what reason where it names no subject; an action that must be POSTed, and
+    // one this API does not serve, is private.
+    #[test]
+    fn every_action_a_get_may_run_says_how_it_is_kept() {
+        for (name, post) in ACTION_MODULES {
+            assert_eq!(keep_of(name) == Keep::Private, *post, "{name}");
+        }
+        assert_eq!(keep_of("query"), Keep::Tenant(TenantWide::List));
+        assert_eq!(keep_of("help"), Keep::Tenant(TenantWide::Registry));
+        assert_eq!(keep_of("compare"), Keep::About);
+        assert_eq!(keep_of("nosuchaction"), Keep::Private);
+    }
 }

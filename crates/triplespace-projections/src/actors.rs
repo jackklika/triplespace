@@ -97,17 +97,21 @@ async fn set_members(cx: &PgCx, tenant: &str, set: u64, record: &Record) -> Resu
     }
     // A member added or removed is shown or hidden by the set's ACL: its
     // generation goes up, and no other member's does (03 §9.4, §9.6).
-    let (mut entities, mut pages, mut tags) = (Vec::new(), Vec::new(), Vec::new());
-    for (kind, id) in before.symmetric_difference(&after) {
-        tags.push(format!("{kind}:{id}"));
-        match kind.as_str() {
-            "entity" => entities.push(id.clone()),
-            _ => pages.extend(id.parse::<i64>().ok()),
-        }
-    }
-    crate::generation::bump(cx, tenant, &entities, &pages).await?;
+    let touched: Vec<triplespace_cache_control::Subject> = before
+        .symmetric_difference(&after)
+        .filter_map(|(kind, id)| crate::moderation::member_subject(kind, id.clone()))
+        .collect();
+    let entities: Vec<String> = touched
+        .iter()
+        .filter_map(|s| match s {
+            triplespace_cache_control::Subject::Entity(id) => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    crate::purges::bump(cx, tenant, &touched).await?;
     // Their answers, and theirs alone, are tagged for the proxy: a page joining a set of
     // 10,000 queues one tag, not 10,000 (03 §9.6: a set's purges are exact).
+    let tags = triplespace_cache_control::tags_of(&touched);
     crate::moderation::queue_acl_purges(cx, tenant, &tags, record).await?;
     // And the update stream removes or restores it, as it does for an entity's own
     // restriction (09 §9.7; 0118 §8): the stream holds the public form.
@@ -125,6 +129,23 @@ async fn tenant_entry(cx: &PgCx, slug: &str) -> Result<crate::tenants::TenantEnt
 }
 
 // --- actors and account links --------------------------------------------------------
+
+/// Drops the row of the link whose record has just lost its content, as the projection
+/// does when it replays the erased record (0007 §7): the erasure's handler for
+/// `view.account_link` (03 §9.10; 0126 §2), so that no caller deletes the row itself.
+///
+/// # Errors
+///
+/// The database's, as text.
+pub(crate) async fn unlink(cx: &PgCx, tenant: &str, record: &Record) -> Result<(), String> {
+    cx.execute(
+        "DELETE FROM view.account_link WHERE tenant = $1 AND \"offset\" = $2",
+        &[&tenant, &offset_db(record)?],
+    )
+    .await
+    .map_err(|e| sql(&e))?;
+    Ok(())
+}
 
 /// `view.actor` and `view.account_link`.
 #[derive(Debug)]

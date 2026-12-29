@@ -28,6 +28,8 @@ use tokio_postgres::GenericClient;
 use triplespace_projections::common::Partitions;
 use triplespace_projections::common::{content, target_kind, to_jsonb};
 use triplespace_projections::pages::PAYLOAD as PAYLOAD_PAGE;
+use triplespace_projections::queries::activity::{self, SubjectRevision};
+use triplespace_projections::queries::entities;
 
 use crate::PgIngest;
 
@@ -133,11 +135,6 @@ fn store_err(e: impl std::fmt::Display) -> RollbackError {
     RollbackError::Store(IngestError::Store(e.to_string()))
 }
 
-/// The subject's revisions under its key: the conditions every read of them shares.
-const REVISIONS: &str = "SELECT \"offset\", revid, actor_key FROM view.activity
-     WHERE tenant = $1 AND target_kind = $2 AND target_id = $3 AND partition = $4
-       AND kind IN ('edit', 'erased')";
-
 /// One row of the subject's history.
 struct Row {
     offset: u64,
@@ -145,13 +142,11 @@ struct Row {
     actor: Option<String>,
 }
 
-fn row(r: &tokio_postgres::Row) -> Row {
+fn row((offset, revid, actor): SubjectRevision) -> Row {
     Row {
-        offset: u64::try_from(r.get::<_, i64>(0)).unwrap_or(0),
-        revid: r
-            .get::<_, Option<i64>>(1)
-            .and_then(|v| u64::try_from(v).ok()),
-        actor: r.get(2),
+        offset: u64::try_from(offset).unwrap_or(0),
+        revid: revid.and_then(|v| u64::try_from(v).ok()),
+        actor,
     }
 }
 
@@ -216,62 +211,39 @@ async fn run<C: GenericClient + Partitions>(
     let db_partition = scatter_log_postgres::ids::partition_to_db(partition);
     // The subject's revisions, newest first: the latest, then the latest that is not
     // `from`'s. A record whose actor is hidden or erased is nobody's run.
-    let top = GenericClient::query_opt(
-        client,
-        &format!("{REVISIONS} ORDER BY \"offset\" DESC LIMIT 1"),
-        &[&tenant, &kind, &key, &db_partition],
-    )
-    .await
-    .map_err(store_err)?
-    .map(|r| row(&r))
-    .ok_or(RollbackError::Missing)?;
+    let subject = activity::Subject {
+        tenant,
+        kind,
+        key,
+        partition: db_partition,
+    };
+    let top = activity::newest_revision(client, subject, None)
+        .await
+        .map_err(store_err)?
+        .map(row)
+        .ok_or(RollbackError::Missing)?;
     if !top.actor.as_ref().is_some_and(|a| request.from.contains(a)) {
         return Err(RollbackError::AlreadyRolled {
             current: top.actor,
             revid: top.revid,
         });
     }
-    let last = GenericClient::query_opt(
-        client,
-        &format!("{REVISIONS} AND (actor_key IS NULL OR actor_key <> ALL($5)) ORDER BY \"offset\" DESC LIMIT 1"),
-        &[&tenant, &kind, &key, &db_partition, &request.from],
-    )
-    .await
-    .map_err(store_err)?
-    .map(|r| row(&r))
-    .ok_or(RollbackError::OnlyAuthor)?;
-    let run: Vec<u64> = GenericClient::query(
-        client,
-        &format!("{REVISIONS} AND \"offset\" > $5 ORDER BY \"offset\""),
-        &[
-            &tenant,
-            &kind,
-            &key,
-            &db_partition,
-            &i64::try_from(last.offset).map_err(store_err)?,
-        ],
-    )
-    .await
-    .map_err(store_err)?
-    .iter()
-    .map(|r| row(r).offset)
-    .collect();
+    let last = activity::newest_revision(client, subject, Some(request.from))
+        .await
+        .map_err(store_err)?
+        .map(row)
+        .ok_or(RollbackError::OnlyAuthor)?;
+    let last_offset = i64::try_from(last.offset).map_err(store_err)?;
+    let run: Vec<u64> = activity::revisions_after(client, subject, last_offset)
+        .await
+        .map_err(store_err)?
+        .into_iter()
+        .map(|r| row(r).offset)
+        .collect();
     // The state that revision left: the newest stored state at or below it.
-    let state: Option<Vec<u8>> = GenericClient::query_opt(
-        client,
-        "SELECT state FROM view.entity_revision
-         WHERE tenant = $1 AND entity_id = $2 AND partition = $3 AND \"offset\" <= $4
-         ORDER BY \"offset\" DESC LIMIT 1",
-        &[
-            &tenant,
-            &key,
-            &db_partition,
-            &i64::try_from(last.offset).map_err(store_err)?,
-        ],
-    )
-    .await
-    .map_err(store_err)?
-    .map(|r| r.get(0));
+    let state = entities::state_at(client, tenant, key, db_partition, Some(last_offset))
+        .await
+        .map_err(store_err)?;
     let Some(state) = state else {
         return Err(RollbackError::NoState(
             "the earlier revision's content is not stored".into(),
@@ -340,16 +312,9 @@ async fn run<C: GenericClient + Partitions>(
                 }
             }
             let text = String::from_utf8_lossy(&state).into_owned();
-            let current: Option<Vec<u8>> = GenericClient::query_opt(
-                client,
-                "SELECT state FROM view.entity_revision
-                 WHERE tenant = $1 AND entity_id = $2 AND partition = $3
-                 ORDER BY \"offset\" DESC LIMIT 1",
-                &[&tenant, &key, &db_partition],
-            )
-            .await
-            .map_err(store_err)?
-            .map(|r| r.get(0));
+            let current = entities::state_at(client, tenant, key, db_partition, None)
+                .await
+                .map_err(store_err)?;
             if current.as_deref() != Some(text.as_bytes()) {
                 let op = PageOp::Edit {
                     model: None,

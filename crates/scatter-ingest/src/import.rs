@@ -133,7 +133,7 @@ pub trait ImportHost<S: IngestStore> {
 }
 
 /// An import.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Import {
     /// Where the file came from: `upload`, a site alias, or a URL.
     pub source: String,
@@ -146,6 +146,11 @@ pub struct Import {
     /// The job ID the runner minted at submission (0104 §4), under which the start record
     /// is written; `None` mints one at the start.
     pub job_id: Option<u64>,
+    /// Pages of the file the host left out before the job began, such as those its
+    /// importer may not write or it could not read: the job records them among its
+    /// rejected lines and counts them, so that its record says what the file held and
+    /// what became of it (0008 A58).
+    pub left_out: Vec<Reject>,
 }
 
 /// A job's counts by outcome.
@@ -310,6 +315,11 @@ pub async fn run_import_then<S: IngestStore, H: ImportHost<S>>(
     let job_attestation = job.record_attestation();
     let mut counts = ImportCounts::default();
     let mut rejects = Vec::new();
+    for r in import.left_out {
+        counts.rejected += 1;
+        job.reject(r.clone());
+        rejects.push(r);
+    }
     let mut reports = Vec::new();
     let mut surrogates: BTreeMap<(String, String), String> = BTreeMap::new();
     for (i, page) in pages.into_iter().enumerate() {

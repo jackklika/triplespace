@@ -179,13 +179,8 @@ pub async fn run(cmd: SourceCommand) -> Result<()> {
 async fn write_source(which: &Which, source: Option<EntitySource>) -> Result<Option<EntitySource>> {
     let client = connect(&which.at.database).await?;
     let farm = farm_of(&client).await?;
-    let base = client
-        .query_opt(
-            "SELECT config->>'base' FROM view.registry WHERE tenant = '' AND kind = 'tenant' AND code = $1",
-            &[&which.at.tenant],
-        )
+    let base = triplespace_projections::queries::registry::tenant_base(&client, &which.at.tenant)
         .await?
-        .and_then(|r| r.get::<_, Option<String>>(0))
         .with_context(|| format!("no tenant `{}`", which.at.tenant))?;
     let (store, pipeline) = store(&which.at.database, &farm)?;
     let mut cx = store.begin().await?;

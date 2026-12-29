@@ -40,7 +40,9 @@ pub type Peer = Option<Extension<ConnectInfo<SocketAddr>>>;
 /// puts a deployment's `s-maxage` in place of the default: the API's rule for
 /// `cache.s_maxage` (0014 A43), which the standalone web tier applies to its pages with
 /// `web.cache.s_maxage` (03 §10.1; 0014 A48), from the crate both share (0005 A140).
-pub use triplespace_cache_control::{S_MAXAGE, STALE_WHILE_REVALIDATE, with_s_maxage};
+pub use triplespace_cache_control::{
+    CachePolicy, Proxy, S_MAXAGE, STALE_WHILE_REVALIDATE, with_s_maxage,
+};
 
 /// How long a client waits before trying again after a `503`.
 const RETRY_AFTER: &str = "30";
@@ -579,15 +581,11 @@ fn plain(
             return (StatusCode::INTERNAL_SERVER_ERROR, "Internal error\n").into_response();
         }
     };
-    (
+    no_store((
         StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-store"),
-        ],
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
         html,
-    )
-        .into_response()
+    ))
 }
 
 /// A call a page needed failed after the frame's had succeeded: the API is away (`503`),
@@ -597,7 +595,7 @@ fn plain(
 pub fn api_failed(cx: &Context, headers: &HeaderMap, error: &ClientError) -> Response {
     if let ClientError::Limited { wait } = error {
         let wait = *wait;
-        let mut r = respond(cx, headers, StatusCode::TOO_MANY_REQUESTS, |m| Page {
+        let r = respond(cx, headers, StatusCode::TOO_MANY_REQUESTS, |m| Page {
             title: m.get("ts-ratelimited-title"),
             body: cx.message(
                 MessageKind::Warning,
@@ -605,10 +603,10 @@ pub fn api_failed(cx: &Context, headers: &HeaderMap, error: &ClientError) -> Res
             ),
             ..Page::default()
         });
+        // Kept by no one, and so with no tag: the writer takes it off.
+        let mut r = no_store(r);
         let h = r.headers_mut();
-        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         h.remove(header::ETAG);
-        h.remove("cache-tag");
         h.insert(header::RETRY_AFTER, HeaderValue::from(wait));
         return r;
     }
@@ -620,15 +618,14 @@ pub fn api_failed(cx: &Context, headers: &HeaderMap, error: &ClientError) -> Res
         }
         _ => (StatusCode::BAD_GATEWAY, "ts-api-unexpected"),
     };
-    let mut r = respond(cx, headers, status, |m| Page {
+    let r = respond(cx, headers, status, |m| Page {
         title: m.get("ts-api-unavailable-title"),
         body: cx.message(MessageKind::Error, &m.get(key)),
         ..Page::default()
     });
+    let mut r = no_store(r);
     let h = r.headers_mut();
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.remove(header::ETAG);
-    h.remove("cache-tag");
     if status == StatusCode::SERVICE_UNAVAILABLE {
         h.insert(header::RETRY_AFTER, HeaderValue::from_static(RETRY_AFTER));
     }
@@ -681,57 +678,48 @@ pub const MAX_CACHE_TAGS: usize = 128;
 /// the proxies that purge by tag, the smallest of which is 8 KiB for a whole header.
 pub const MAX_CACHE_TAG_BYTES: usize = 4096;
 
-/// The `Cache-Tag` value of a page drawn from `inputs`: every tag of every input, once,
-/// in order. `Err` when the list is over [`MAX_CACHE_TAGS`] or [`MAX_CACHE_TAG_BYTES`]:
-/// a list cut short would leave a kept page that a purge of the tag cut off never
-/// reaches, so such a page is not kept by a proxy at all ([`caching`]).
-fn cache_tags(inputs: &[CacheInfo]) -> Result<Option<String>, ()> {
-    let mut tags: Vec<&str> = inputs
+/// Whether the tags of a page drawn from `inputs`, every tag of every input once, are
+/// within [`MAX_CACHE_TAGS`] and [`MAX_CACHE_TAG_BYTES`]: a list cut short would leave a
+/// kept page that a purge of the tag cut off never reaches, so a page over either is not
+/// kept by a proxy at all ([`caching`]).
+fn tags_fit(inputs: &[CacheInfo]) -> bool {
+    let mut tags: Vec<String> = inputs
         .iter()
-        .flat_map(|i| i.tags.iter().map(String::as_str))
+        .flat_map(|i| i.tags.iter().map(ToString::to_string))
         .collect();
     tags.sort_unstable();
     tags.dedup();
-    if tags.is_empty() {
-        return Ok(None);
-    }
-    let value = tags.join(", ");
-    if tags.len() > MAX_CACHE_TAGS || value.len() > MAX_CACHE_TAG_BYTES {
-        return Err(());
-    }
-    Ok(Some(value))
+    tags.len() <= MAX_CACHE_TAGS && tags.join(", ").len() <= MAX_CACHE_TAG_BYTES
 }
 
 /// The caching headers of a page drawn from `inputs`. With the client's choice of a
 /// response's subjects (`CacheInfo::about`), this implements 0057 §6 (A24) for the
 /// pages built so far; a Table page's rows wait on Table pages.
 pub fn caching(h: &mut HeaderMap, etag: Option<&str>, inputs: &[CacheInfo]) {
-    let tags = cache_tags(inputs);
     // Over the cap, the page is the viewer's alone: no proxy keeps what no purge reaches.
-    let public = inputs.iter().all(|i| i.public) && tags.is_ok();
-    let cc = if public {
-        format!(
-            "public, max-age=0, s-maxage={S_MAXAGE}, stale-while-revalidate={STALE_WHILE_REVALIDATE}"
-        )
-    } else {
-        "private, no-cache".to_string()
-    };
-    if let Ok(v) = HeaderValue::from_str(&cc) {
-        h.insert(header::CACHE_CONTROL, v);
-    }
+    // An input is public only where the API answered a request with no credential, so
+    // the page is the same for every reader the proof asks about (03 §10.1, §10.3).
+    let proof = triplespace_cache_control::Cacheable::test(triplespace_cache_control::Request {
+        get: true,
+        credentialed: false,
+        sets_cookie: false,
+        failed: false,
+        open: inputs.iter().all(|i| i.public) && tags_fit(inputs),
+    });
+    let policy = proof.map_or_else(CachePolicy::private, |proof| {
+        // Each tag is written by the one type that read it (03 §10.5; 0127 §2).
+        CachePolicy::drawn(proof, inputs.iter().flat_map(|i| i.tags.iter().cloned()))
+    });
     if let Some(v) = etag.and_then(|e| HeaderValue::from_str(e).ok()) {
         h.insert(header::ETAG, v);
     }
+    // A page varies by the cookie, which the writer leaves as it finds it.
     h.insert(
         header::VARY,
         HeaderValue::from_static("Cookie, Accept-Language"),
     );
-    if public
-        && let Ok(Some(tags)) = tags
-        && let Ok(v) = HeaderValue::from_str(&tags)
-    {
-        h.insert("cache-tag", v);
-    }
+    // implements 0127 §1 (A12): the site's pages are written by the one writer too.
+    policy.write(Proxy::unpurged(S_MAXAGE), h);
 }
 
 /// A `304` for a client that holds the response already, when the status allows one.
@@ -935,7 +923,7 @@ fn full_urls(html: &str, server: &str) -> String {
 /// reloads the page instead of swapping in markup its styles do not match (0057 §8).
 #[must_use]
 pub fn build_skew() -> Response {
-    (StatusCode::CONFLICT, [(header::CACHE_CONTROL, "no-store")]).into_response()
+    no_store(StatusCode::CONFLICT)
 }
 
 /// `400` for a region no page has, MediaWiki-shaped.
@@ -946,15 +934,11 @@ pub fn unknown_region(region: &str) -> Response {
         "info": format!("Unrecognized value for parameter \"region\": {region}."),
     }})
     .to_string();
-    (
+    no_store((
         StatusCode::BAD_REQUEST,
-        [
-            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-store"),
-        ],
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
         body,
-    )
-        .into_response()
+    ))
 }
 
 /// The main page's title when the API does not say (a stock Wikibase says `Main Page`).
@@ -1140,6 +1124,30 @@ pub struct ModerationTabs {
     pub rollback: bool,
 }
 
+/// `response` with `policy` written on it by the one writer (03 §10.4; 0127 §1). A public
+/// page is written at the default `s-maxage`; the site's layer puts the deployment's in
+/// its place afterwards, until the public pages are written here too.
+#[must_use]
+pub fn with_policy(response: impl IntoResponse, policy: &CachePolicy) -> Response {
+    let mut r = response.into_response();
+    policy.write(Proxy::unpurged(S_MAXAGE), r.headers_mut());
+    r
+}
+
+/// `response` for the reader who asked alone, who revalidates it
+/// ([`CachePolicy::private`]).
+#[must_use]
+pub fn private(response: impl IntoResponse) -> Response {
+    with_policy(response, &CachePolicy::private())
+}
+
+/// `response` kept by no one ([`CachePolicy::no_store`]): a download, an answer that sets
+/// a cookie.
+#[must_use]
+pub fn no_store(response: impl IntoResponse) -> Response {
+    with_policy(response, &CachePolicy::no_store())
+}
+
 /// Relays the API's `Set-Cookie` headers on a response, which is then the viewer's alone
 /// and kept by no one (0057 §4, §6).
 #[must_use]
@@ -1147,16 +1155,12 @@ pub fn with_cookies(mut r: Response, cookies: &[HeaderValue]) -> Response {
     if cookies.is_empty() {
         return r;
     }
-    let h = r.headers_mut();
     for c in cookies {
-        h.append(header::SET_COOKIE, c.clone());
+        r.headers_mut().append(header::SET_COOKIE, c.clone());
     }
-    h.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-store"),
-    );
-    h.remove("cache-tag");
-    h.remove(header::ETAG);
+    // The policy's writer takes the tag off too.
+    let mut r = no_store(r);
+    r.headers_mut().remove(header::ETAG);
     r
 }
 
@@ -1168,11 +1172,7 @@ pub fn see_other(href: &str, cookies: &[HeaderValue]) -> Response {
     if let Ok(v) = HeaderValue::from_str(href) {
         r.headers_mut().insert(header::LOCATION, v);
     }
-    r.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-store"),
-    );
-    with_cookies(r, cookies)
+    with_cookies(no_store(r), cookies)
 }
 
 #[cfg(test)]
@@ -1218,11 +1218,13 @@ mod tests {
         assert_eq!(full_urls(html, "//librarybase.org"), html);
     }
 
+    use triplespace_cache_control::Tag;
+
     fn info(public: bool, etag: Option<&str>, tags: &[&str]) -> CacheInfo {
         CacheInfo {
             public,
             etag: etag.map(str::to_string),
-            tags: tags.iter().map(|t| (*t).to_string()).collect(),
+            tags: tags.iter().map(|t| Tag::parse(t).unwrap()).collect(),
         }
     }
 
@@ -1298,8 +1300,9 @@ mod tests {
     // not kept by a proxy, since a list cut short would hide the page from a purge.
     #[test]
     fn a_page_over_the_tag_cap_is_not_kept() {
-        let many = |n: usize| -> Vec<String> { (0..n).map(|i| format!("entity:Q{i}")).collect() };
-        let input = |tags: Vec<String>| CacheInfo {
+        let many =
+            |n: usize| -> Vec<Tag> { (0..n).map(|i| Tag::Entity(format!("Q{i}"))).collect() };
+        let input = |tags: Vec<Tag>| CacheInfo {
             public: true,
             etag: Some("\"a\"".into()),
             tags,
@@ -1326,14 +1329,30 @@ mod tests {
         assert_eq!(h[header::CACHE_CONTROL], "private, no-cache");
         assert!(h.get("cache-tag").is_none(), "never a list cut short");
         // Few tags, but long ones.
-        let long: Vec<String> = (0..40)
-            .map(|i| format!("entity:domain:{}.example.org", "x".repeat(100 + i)))
+        let long: Vec<Tag> = (0..40)
+            .map(|i| Tag::Entity(format!("domain:{}.example.org", "x".repeat(100 + i))))
             .collect();
         assert!(long.len() < MAX_CACHE_TAGS);
         let mut h = HeaderMap::new();
         caching(&mut h, Some("\"p\""), &[input(long)]);
         assert_eq!(h[header::CACHE_CONTROL], "private, no-cache");
         assert!(h.get("cache-tag").is_none());
+    }
+
+    // 0127 §2; 03 §10.5: a page relays the tags of what it drew on, each written by the
+    // one type that read it.
+    #[test]
+    fn a_page_relays_the_tags_of_its_inputs() {
+        let mut h = HeaderMap::new();
+        caching(
+            &mut h,
+            Some("\"p\""),
+            &[
+                info(true, Some("\"a\""), &["tenant:lb", "page:12", "record:7:9"]),
+                info(true, Some("\"b\""), &["file:lb:12", "page:12"]),
+            ],
+        );
+        assert_eq!(h["cache-tag"], "file:lb:12, page:12, record:7:9, tenant:lb");
     }
 
     #[test]

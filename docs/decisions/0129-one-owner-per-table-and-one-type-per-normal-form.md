@@ -2,6 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-18
+- **Updated:** 2026-12-26 (A4)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0006](0006-log-integrity-and-erasure.md), [0024](0024-subsidiary-accounts.md), [0100](0100-email-addresses-and-verification-codes.md), [0106](0106-create-entities-grid-and-drafts.md), [0121](0121-one-encoding-of-z-base-32-and-key-ids.md)
 
@@ -53,9 +54,45 @@ James's question, after the daily review of 2026-12-18: **"Are there architectur
 
 ## Open questions
 
-- **Q1. Where a table's owner is declared.** The draft puts `owner` in the table's entry in `view-tables.toml` or `private-tables.toml` ([0126](0126-every-store-says-how-erasure-and-hiding-reach-it.md) Q1), so one entry says who reads a table, who writes it and what erasure does to it. The alternative is a list in `crates.toml`, beside the `sql` mark.
-- **Q2. Which user-name normalizer is right.** `normalize_name` collapses runs of spaces, as MediaWiki's `User::getCanonicalName` does through its title rules; `normalize_user` does not. The draft keeps `normalize_name` as `UserName`'s constructor.
+- **Q1. Where a table's owner is declared.** *Settled by A3.*
+- **Q2. Which user-name normalizer is right.** *Settled by A3.*
 
 ## References
 
 - 0006 A62, 0024 A32, 0106 A15, and PRs 508 and 530.
+
+## Amendment log
+
+### A1. `EmailKey` is built
+
+- **Date:** 2026-12-22
+- **Source:** Direct: Claude, while building 0129 §2, 2026-12-22; unconfirmed
+- **Change:** corrects §2
+- **Summary:** `EmailKey` is built in `triplespace-accounts`' `email` module: a private field, `parse` as its one maker, and `private.email.address_key` read into it by that module alone, so the functions that take a key no longer take a `&str`. 22 §1.2 rule 14 listed it as not built. One call was made: the type passes its text to a statement through `as_str` rather than implementing the driver's `ToSql`, so that it cannot be bound where a column holds an address as written. `UserName`, `Title` and `KeyId` remain. Chapter text: 22 §1.2.
+
+Replaced text: 22 §1.2.
+
+### A2. `UserName` is built, and the talk parser's normalizer is left
+
+- **Date:** 2026-12-22
+- **Source:** Direct: Claude, while building 0129 §2, 2026-12-22; unconfirmed
+- **Change:** extends §2
+- **Summary:** `UserName` is built in `scatter-actors`: a private field and `UserName::normalize` as its one maker, which is `normalize_name` as it was, and that function is removed, so every caller in the accounts, ingest, API and CLI crates makes a `UserName`. Two calls were made. The type goes no further than the normalizer's callers: it is taken apart with `as_str` or `into_string` where a name enters a statement, a record or a response, and the functions around it still pass a `String`, so a normalized name and a raw one are told apart only where one is made. And `scatter_talk::normalize_user` is left as it is, because making it `UserName` needs a dependency of `scatter-talk` on `scatter-actors`, which brings `oxrdf` and `ed25519-dalek` to a parser, and because Q2 asks which of the two is right; the alternative is to move `UserName` to a crate both can take. `Title` and `KeyId` remain. Chapter text: 22 §1.2.
+
+Replaced text: 22 §1.2.
+
+### A3. The owner is in the table's entry, a user's name has one normalizer, and the accounts crate reads `view` through the projections
+
+- **Date:** 2026-12-26
+- **Source:** Direct: James, design discussion of 2026-12-26
+- **Change:** extends §1, §2
+- **Summary:** James settled Q1 and Q2 and one question the move of statements raised. Q1: a table's owning module is named by `owner` in the table's entry of `view-tables.toml` or `private-tables.toml`, as drafted, so that one entry says who writes a table, what it holds and what an erasure does to it; a list in `crates.toml` was not taken. Q2: `UserName`'s normalizer, which collapses runs of spaces as MediaWiki's `User::getCanonicalName` does, is the one normalizer of a user's name, and the talk parser's `normalize_user` is to agree with it, so that a signature written with two spaces matches its account; A2 had left the parser's alone because `scatter-talk` does not depend on `scatter-actors`, and how the two share the function is for the build. And `triplespace-accounts`, which may hold SQL on `private` alone and held ten reads of `view` (an actor's row, its memberships and blocks, the groups, the settings), reaches them as functions of `triplespace-projections`, on which it comes to depend: the projections do not use the accounts crate, so the edge makes no cycle. Marking the accounts crate as owning those reads was not taken, since two crates would then write SQL on the same tables, nor was having every caller pass the rows in. None of the three is built. Chapter text: 22 §1.2.
+
+### A4. The owners are named and checked, and the talk parser's normalizer agrees with `UserName`
+
+- **Date:** 2026-12-26
+- **Source:** Direct: Claude, while building 0129 §1 and §2, 2026-12-26; unconfirmed
+- **Change:** extends §1, §2
+- **Summary:** Every table of `view` and `private` that is written names its owner, and `cargo xtask sql` fails for an `INSERT`, `UPDATE`, `DELETE` or `TRUNCATE` on it anywhere else; the 37 writes outside an owner moved into functions of the owners, so there is no list of writes still to move. Five calls were made. An owner is written `crate::module`, the crate's name alone for its root, and a file belongs to the first module under `src/`, so a module's own submodules write its tables. The owners of the eight tables several modules wrote: `pages` for `view.page` and `view.page_link`, `entities` for `view.entity`, `revision_state` for `view.entity_revision` (which also holds a page's text revisions, so `pages` calls it), `activity` for `view.activity`, `identity` for `view.link`, `session` for `private.session`, `inbox` for `private.inbox`. `owner` is optional: `private.autoblock` and `private.ip_block` are written by nothing and name none, and a write to a table with no owner fails. The files that may write a table named at run time are a list in the check, not a registry file, and only the restore is on it: the nine other such statements, each a loop over a module's own tables, now name their tables. And the talk parser keeps a function of its own, made to collapse runs of spaces as `UserName::normalize` does, with a test in `triplespace-api-ingest` that the two agree, in place of a dependency of `scatter-talk` on `scatter-actors` or a new crate for the type. Two parts of §1 are not built: the signing key's one owner as a unique index, and a type for the `log.record` slice. `Title` and `KeyId` of §2 remain. Chapter text: 22 §1.2.
+
+Replaced text: 22 §1.2.

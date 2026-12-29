@@ -47,25 +47,18 @@ pub(crate) async fn actor_key<C: GenericClient>(
                 .await?
                 .with_context(|| format!("tenant `{tenant}` is not registered"))?;
             let key = ActorKey::numeric(&issuer, id).to_string();
-            let row = client
-                .query_opt(
-                    "SELECT name FROM view.actor WHERE tenant = $1 AND actor_key = $2",
-                    &[&tenant, &key],
-                )
+            let row = triplespace_projections::queries::actors::standing(client, tenant, &key)
                 .await?
                 .with_context(|| format!("no account `{key}` on `{tenant}`"))?;
-            Ok((key, row.get(0)))
+            Ok((key, row.name))
         }
         (Some(name), None) => {
-            let name = scatter_actors::actor::normalize_name(name);
-            let row = client
-                .query_opt(
-                    "SELECT actor_key FROM view.actor WHERE tenant = $1 AND name = $2",
-                    &[&tenant, &name],
-                )
-                .await?
-                .with_context(|| format!("no account named `{name}` on `{tenant}`"))?;
-            Ok((row.get(0), Some(name)))
+            let name = scatter_actors::actor::UserName::normalize(name).into_string();
+            let (key, _, _) =
+                triplespace_projections::queries::actors::by_name(client, tenant, &name)
+                    .await?
+                    .with_context(|| format!("no account named `{name}` on `{tenant}`"))?;
+            Ok((key, Some(name)))
         }
         (None, None) => bail!("name the account with --name or --id"),
     }
@@ -292,13 +285,12 @@ pub async fn create_subsidiary(
             i.name
         );
     }
-    let taken = cx
-        .conn()
-        .query_opt(
-            "SELECT 1 FROM view.actor WHERE tenant = $1 AND name = $2",
-            &[&tenant, &scatter_actors::actor::normalize_name(name)],
-        )
-        .await?;
+    let taken = triplespace_projections::queries::actors::by_name(
+        cx.conn(),
+        tenant,
+        scatter_actors::actor::UserName::normalize(name).as_str(),
+    )
+    .await?;
     if taken.is_some() {
         bail!("`{name}` is already an account on `{tenant}`");
     }

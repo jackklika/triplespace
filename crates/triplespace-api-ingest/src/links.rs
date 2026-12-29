@@ -91,7 +91,8 @@ async fn actors_partition(
         .ok_or_else(|| failed(format!("`{tenant}` has no actors partition")))
 }
 
-/// Erases a link's record with reason class `privacy` and drops its row.
+/// Erases a link's record with reason class `privacy`; the erasure drops its row
+/// (`triplespace_projections::erasure::rederive`; 03 §9.10).
 async fn erase(
     store: &PgIngest,
     pipeline: &Pipeline<PgIngest>,
@@ -103,38 +104,18 @@ async fn erase(
 ) -> Result<(), LinkFailure> {
     let partition = actors_partition(store, cx, tenant).await?;
     let offset = u64::try_from(row.offset).map_err(failed)?;
-    let erase = triplespace_projections::erasure::Erase {
-        targets: triplespace_projections::erasure::Targets::Offsets(vec![offset]),
-        parts: None,
-        reason: "privacy".into(),
-        authority: "account/links".into(),
-    };
-    crate::erasure::append_erase(
+    crate::erasure::erase_own_record(
         store,
         pipeline,
         cx,
-        crate::erasure::Append {
-            partition,
-            erase: &erase,
-            targets: &[(
-                offset,
-                vec![
-                    scatter_log::body::CONTENT,
-                    scatter_log::body::COMMENT,
-                    scatter_log::body::ATTESTATION,
-                ],
-            )],
-            page_id: None,
-            comment: None,
-            actor,
-            now,
-        },
+        (partition, offset),
+        "account/links",
+        actor,
+        now,
     )
     .await
     .map_err(failed)?;
-    rows::forget_link(cx.conn(), tenant, row.offset)
-        .await
-        .map_err(failed)
+    Ok(())
 }
 
 async fn write(

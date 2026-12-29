@@ -198,17 +198,14 @@ pub async fn fold(cx: &PgCx, tenant: &str) -> Result<u64, String> {
 ///
 /// The database's.
 pub async fn reset(cx: &PgCx, tenant: &str) -> Result<(), String> {
-    for table in [
-        "view.entity_ref",
-        "view.entity_ref_delta",
-        "view.entity_ref_count",
+    for statement in [
+        "DELETE FROM view.entity_ref WHERE tenant = $1",
+        "DELETE FROM view.entity_ref_delta WHERE tenant = $1",
+        "DELETE FROM view.entity_ref_count WHERE tenant = $1",
     ] {
-        cx.execute(
-            &format!("DELETE FROM {table} WHERE tenant = $1"),
-            &[&tenant],
-        )
-        .await
-        .map_err(|e| sql(&e))?;
+        cx.execute(statement, &[&tenant])
+            .await
+            .map_err(|e| sql(&e))?;
     }
     Ok(())
 }

@@ -520,12 +520,12 @@ impl EntityProjection {
 
     async fn delete_rows(&self, cx: &PgCx, tenant: &str, id: &EntityId) -> Result<u64, String> {
         let mut n = 0;
-        for table in ["view.term", "view.identifier"] {
+        for statement in [
+            "DELETE FROM view.term WHERE tenant = $1 AND entity_id = $2",
+            "DELETE FROM view.identifier WHERE tenant = $1 AND entity_id = $2",
+        ] {
             n += cx
-                .execute(
-                    &format!("DELETE FROM {table} WHERE tenant = $1 AND entity_id = $2"),
-                    &[&tenant, &id.as_str()],
-                )
+                .execute(statement, &[&tenant, &id.as_str()])
                 .await
                 .map_err(|e| sql(&e))?;
         }
@@ -543,6 +543,24 @@ impl EntityProjection {
             .await
             .map_err(|e| sql(&e))?;
         Ok(n)
+    }
+
+    /// Composes `id` on `tenant` as it stands: the tenant's row of the entity with its
+    /// terms, identifiers and references, and those of the other members of its cluster
+    /// there, each of which holds the fused body. What the worker's fan-out does for a
+    /// queued key, and what an erasure does in its own unit of work (03 §9.10).
+    ///
+    /// # Errors
+    ///
+    /// The database's, or a record that does not decode.
+    pub(crate) async fn compose(
+        &self,
+        cx: &PgCx,
+        tenant: &str,
+        id: &EntityId,
+    ) -> Result<u64, String> {
+        Ok(self.resolve_subject(cx, tenant, id, None).await?
+            + self.resolve_members(cx, tenant, id, None).await?)
     }
 
     /// Recomputes one `(tenant, id)` row and its terms and identifiers.
@@ -1584,14 +1602,11 @@ async fn write_shared_rows(cx: &PgCx, rows: &[SharedRows]) -> Result<u64, String
         )
         .await
         .map_err(|e| sql(&e))?;
-    for table in ["view.term", "view.identifier"] {
-        n += cx
-            .execute(
-                &format!("DELETE FROM {table} WHERE tenant = '' AND entity_id = ANY($1)"),
-                &[&ids],
-            )
-            .await
-            .map_err(|e| sql(&e))?;
+    for statement in [
+        "DELETE FROM view.term WHERE tenant = '' AND entity_id = ANY($1)",
+        "DELETE FROM view.identifier WHERE tenant = '' AND entity_id = ANY($1)",
+    ] {
+        n += cx.execute(statement, &[&ids]).await.map_err(|e| sql(&e))?;
     }
     let (mut te, mut tk, mut tl, mut to, mut tx) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -1802,16 +1817,11 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for EntityProjection {
                 let n = crate::inverse::reconcile(self, cx, tenant).await?;
                 return Ok(usize::try_from(n).unwrap_or(0));
             }
-            let erased = crate::erasure::recompose_of(key);
-            let id =
-                EntityId::parse(erased.map_or(key, |(.., id)| id)).map_err(|e| e.to_string())?;
-            // The tenant's row of the entity, and of the other members of its cluster
-            // there, each of which holds the fused body.
-            let n = self.resolve_subject(cx, tenant, &id, None).await?
-                + self.resolve_members(cx, tenant, &id, None).await?;
-            if let Some((partition, offset, _)) = erased {
-                crate::erasure::recomposed(cx, tenant, partition, offset).await?;
-            }
+            // A key an erasure queued before it composed in its own unit of work (0126
+            // A4) names its entity after a prefix.
+            let id = EntityId::parse(crate::erasure::queued_entity(key).unwrap_or(key))
+                .map_err(|e| e.to_string())?;
+            let n = self.compose(cx, tenant, &id).await?;
             Ok(usize::try_from(n).unwrap_or(0))
         })
     }
@@ -1822,18 +1832,91 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for EntityProjection {
             // A tenant partition resets the tenant's rows; a shared one the shared rows.
             crate::refs::reset(cx, &info.tenant).await?;
             crate::inverse::reset(cx, &info.tenant).await?;
-            for table in ["view.term", "view.identifier"] {
-                cx.execute(
-                    &format!("DELETE FROM {table} WHERE tenant = $1"),
-                    &[&info.tenant],
-                )
-                .await
-                .map_err(|e| sql(&e))?;
+            for statement in [
+                "DELETE FROM view.term WHERE tenant = $1",
+                "DELETE FROM view.identifier WHERE tenant = $1",
+                "DELETE FROM view.entity WHERE tenant = $1",
+            ] {
+                cx.execute(statement, &[&info.tenant])
+                    .await
+                    .map_err(|e| sql(&e))?;
             }
-            cx.execute("DELETE FROM view.entity WHERE tenant = $1", &[&info.tenant])
-                .await
-                .map(|_| ())
-                .map_err(|e| sql(&e))
+            Ok(())
         })
     }
+}
+
+/// Bumps the generation of a tenant's entities, named by ID or by page: the statement
+/// behind [`crate::generation::bump`], written here because this module owns `view.entity`
+/// (22 §1.2 rule 13).
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn bump_generation(
+    cx: &PgCx,
+    tenant: &str,
+    entities: &[String],
+    pages: &[i64],
+) -> Result<u64, String> {
+    cx.execute(
+        "UPDATE view.entity SET generation = generation + 1
+          WHERE tenant = $1 AND (id = ANY($2) OR page_id = ANY($3))",
+        &[&tenant, &entities, &pages],
+    )
+    .await
+    .map_err(|e| sql(&e))
+}
+
+/// Bumps the generation of every entity on `tenant` that uses `property`: the statement
+/// behind [`crate::generation::bump_users_of`].
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn bump_users_of(cx: &PgCx, tenant: &str, property: &str) -> Result<u64, String> {
+    cx.execute(
+        "UPDATE view.entity e SET generation = e.generation + 1
+          WHERE e.tenant = $1
+            AND e.id IN (SELECT r.source_id FROM view.entity_ref r
+                          WHERE r.tenant IN ($1, '') AND r.target_id = $2)",
+        &[&tenant, &property],
+    )
+    .await
+    .map_err(|e| sql(&e))
+}
+
+/// Marks an entity deleted or not, for the moderation projection (09 §4).
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn set_deleted(
+    cx: &PgCx,
+    tenant: &str,
+    id: &str,
+    deleted: bool,
+) -> Result<u64, String> {
+    cx.execute(
+        "UPDATE view.entity SET deleted = $3 WHERE tenant = $1 AND id = $2",
+        &[&tenant, &id, &deleted],
+    )
+    .await
+    .map_err(|e| sql(&e))
+}
+
+/// Forgets when an entity was first seen, before an erasure composes it again: the row's
+/// `first_seen` is the earliest of its sources' and only ever moves back, so an erased
+/// source's would stay.
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn forget_first_seen(cx: &PgCx, tenant: &str, id: &str) -> Result<u64, String> {
+    cx.execute(
+        "UPDATE view.entity SET first_seen = 'infinity' WHERE tenant = $1 AND id = $2",
+        &[&tenant, &id],
+    )
+    .await
+    .map_err(|e| sql(&e))
 }

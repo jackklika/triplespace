@@ -513,7 +513,7 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for IdentityProjection {
         header.payload_type == PAYLOAD_CHANGESET
             || header.payload_type == crate::actors::payload::ACL
             || (header.payload_type == scatter_log::registry::PAYLOAD_CONFIG
-                && header.key.as_deref() == Some("reconcile:default"))
+                && header.key.as_deref() == Some(POLICY_KEY))
     }
 
     /// Each record's rows depend only on the links before it, applied in order.
@@ -599,18 +599,14 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for IdentityProjection {
         Box::pin(async move {
             let partition = scatter_log_postgres::ids::partition_to_db(partition);
             let mut touched: Vec<(String, String)> = Vec::new();
-            for (table, ends) in [
-                ("view.link", "a, b"),
-                ("view.different_from", "a, b"),
-                ("view.retired", "entity_id, COALESCE(target, entity_id)"),
+            for statement in [
+                "DELETE FROM view.link WHERE \"partition\" = $1 RETURNING tenant, a, b",
+                "DELETE FROM view.different_from WHERE \"partition\" = $1 RETURNING tenant, a, b",
+                "DELETE FROM view.retired WHERE \"partition\" = $1
+                 RETURNING tenant, entity_id, COALESCE(target, entity_id)",
             ] {
                 let rows = cx
-                    .query(
-                        &format!(
-                            "DELETE FROM {table} WHERE \"partition\" = $1 RETURNING tenant, {ends}"
-                        ),
-                        &[&partition],
-                    )
+                    .query(statement, &[&partition])
                     .await
                     .map_err(|e| sql(&e))?;
                 for r in &rows {
@@ -637,6 +633,272 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for IdentityProjection {
     }
 }
 
+/// What a record of a tenant's own graph wrote goes with its content: its rows of
+/// `view.link`, `view.different_from` and `view.retired`, by the record's position, and
+/// then the clusters around their ends are recomputed and the entities reached resolved
+/// again. It is what applying the erased record does on a replay, and the erasure's
+/// handler for these tables and for `view.cluster` and `view.cluster_member` (03 §9.10;
+/// 0126 §2), called in the erasure's unit of work so that the views do not wait for a
+/// rebuild to lose the link.
+///
+/// # Errors
+///
+/// The database's, as text.
+pub(crate) async fn erased(cx: &PgCx, tenant: &str, record: &Record) -> Result<Applied, String> {
+    withdrawn(cx, tenant, record, true).await
+}
+
+/// [`erased`], for the erasure (`live`) or for a replay, which meets the key's later
+/// records in their turn and so puts nothing back here.
+async fn withdrawn(
+    cx: &PgCx,
+    tenant: &str,
+    record: &Record,
+    live: bool,
+) -> Result<Applied, String> {
+    let partition = scatter_log_postgres::ids::partition_to_db(record.header().partition);
+    let offset = offset_db(record)?;
+    let mut seeds = Vec::new();
+    // An inferred link is not the record's own: its row holds the position of whichever
+    // record last changed who holds the value, and may join two other entities. It is
+    // worked out again below, not deleted by the position (0126 A17).
+    for statement in [
+        "DELETE FROM view.link WHERE tenant = $1 AND \"partition\" = $2
+           AND \"offset\" = $3 AND tier <> 3 RETURNING a, b",
+        "DELETE FROM view.different_from WHERE tenant = $1 AND \"partition\" = $2
+           AND \"offset\" = $3 RETURNING a, b",
+        "DELETE FROM view.retired WHERE tenant = $1 AND \"partition\" = $2
+           AND \"offset\" = $3 RETURNING entity_id, COALESCE(target, entity_id)",
+    ] {
+        let rows = cx
+            .query(statement, &[&tenant, &partition, &offset])
+            .await
+            .map_err(|e| sql(&e))?;
+        seeds.extend(rows.iter().flat_map(|r| [r.get::<_, String>(0), r.get(1)]));
+    }
+    if live && !tenant.is_empty() {
+        seeds.extend(restore(cx, tenant, record).await?);
+    }
+    if live && tenant.is_empty() {
+        seeds.extend(reinfer(cx, record).await?);
+    }
+    changed(cx, tenant, seeds).await
+}
+
+/// The inferred links of every value an erased mirror record's entity held, worked out
+/// again from who holds the value now: the entity with what the newest record left under
+/// its key gives it, which is nothing once a takedown has erased them all. A value the
+/// entity shared with one other entity links nothing now; one it made ambiguous in its
+/// namespace may link the others at last (04 §4.3). It is what a replay derives, which
+/// reads the erased records as saying nothing (01 §5.3; 0126 A17). The IDs whose links
+/// changed.
+async fn reinfer(cx: &PgCx, record: &Record) -> Result<Vec<String>, String> {
+    let h = record.header();
+    let Some(key) = h.key.as_deref() else {
+        return Ok(Vec::new());
+    };
+    let policy = Policy::load(cx).await?;
+    let infer = policy.infer();
+    if infer.is_empty() {
+        return Ok(Vec::new());
+    }
+    // What it held: its shared rows of `view.identifier`, which the erasure composes
+    // again after this, and the values of the links it is an end of.
+    let mut values = crate::inference::held(cx, &[key.to_string()], infer).await?;
+    for r in cx
+        .query(
+            "SELECT DISTINCT source FROM view.link
+              WHERE tenant = '' AND tier = 3 AND (a = $1 OR b = $1)",
+            &[&key],
+        )
+        .await
+        .map_err(|e| sql(&e))?
+    {
+        let source: String = r.get(0);
+        if let Some((property, value)) = source.split_once('=') {
+            values
+                .entry(key.to_string())
+                .or_default()
+                .insert((property.to_string(), value.to_string()));
+        }
+    }
+    // What it holds now, and the record that says so, whose position the rows take.
+    let left = scatter_log_postgres::log::read_by_key(cx, h.partition, key)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut now = (BTreeSet::new(), record);
+    for (_, r) in left.iter().rev() {
+        if r.header().payload_type != PAYLOAD_CHANGESET {
+            continue;
+        }
+        let Some(op) = operation(r)? else { continue };
+        if let Operation::Put { entity, .. } = op.as_ref() {
+            now = (crate::inference::values_of(entity, infer), r);
+        }
+        break;
+    }
+    crate::inference::relink(cx, key, now.0, &mut values, now.1).await
+}
+
+/// What the records left under an erased record's key say of its links, written again:
+/// the erased record may have removed a link or a block that an earlier record wrote, and
+/// a replay, which reads the erased record as saying nothing, keeps the earlier one (01
+/// §5.3; 0126 A16). A link and its removal are records of one key, the higher-ranked of
+/// the two IDs (04 §4.1), so the key's records left are folded in their order: a link
+/// stands with each record that wrote it since the last removal left, and a block with
+/// the last that wrote it. A retired ID is the key of the redirect that retired it and
+/// of the whole state that brought it back, so it is retired again where the state that
+/// brought it back was the record erased. The IDs of the rows put back, for the clusters
+/// around them.
+async fn restore(cx: &PgCx, tenant: &str, record: &Record) -> Result<Vec<String>, String> {
+    let partition = scatter_log_postgres::ids::partition_to_db(record.header().partition);
+    let Left {
+        links,
+        blocks,
+        alias,
+    } = left_under(cx, record).await?;
+    let mut seeds = Vec::new();
+    for ((a, b), offsets) in links {
+        for offset in offsets {
+            let put = cx
+                .execute(
+                    "INSERT INTO view.link (tenant, a, b, tier, source, status, \"partition\", \"offset\")
+                     VALUES ($1, $2, $3, 1, $4, 'applied', $5, $6)
+                     ON CONFLICT (tenant, a, b, tier, source) DO NOTHING",
+                    &[&tenant, &a, &b, &offset.to_string(), &partition, &offset],
+                )
+                .await
+                .map_err(|e| sql(&e))?;
+            if put > 0 {
+                seeds.extend([a.clone(), b.clone()]);
+            }
+        }
+    }
+    for ((a, b), offset) in blocks {
+        let put = cx
+            .execute(
+                "INSERT INTO view.different_from (tenant, a, b, \"partition\", \"offset\")
+                 VALUES ($1, $2, $3, $4, $5)
+                 ON CONFLICT (tenant, a, b) DO NOTHING",
+                &[&tenant, &a, &b, &partition, &offset],
+            )
+            .await
+            .map_err(|e| sql(&e))?;
+        if put > 0 {
+            seeds.extend([a, b]);
+        }
+    }
+    if let Some((from, to, offset)) = alias {
+        let put = cx
+            .execute(
+                "INSERT INTO view.retired (tenant, entity_id, target, \"partition\", \"offset\")
+                 VALUES ($1, $2, $3, $4, $5)
+                 ON CONFLICT (tenant, entity_id) DO NOTHING",
+                &[&tenant, &from, &to, &partition, &offset],
+            )
+            .await
+            .map_err(|e| sql(&e))?;
+        if put > 0 {
+            seeds.extend([from, to]);
+        }
+    }
+    Ok(seeds)
+}
+
+/// What the records left under a key say of its links, its blocks and its retirement.
+#[derive(Default)]
+struct Left {
+    links: BTreeMap<(String, String), Vec<i64>>,
+    blocks: BTreeMap<(String, String), i64>,
+    alias: Option<(String, String, i64)>,
+}
+
+/// The records left under `record`'s key, folded in their order, for [`restore`].
+async fn left_under(cx: &PgCx, record: &Record) -> Result<Left, String> {
+    let h = record.header();
+    let Some(key) = h.key.as_deref() else {
+        return Ok(Left::default());
+    };
+    let mut links: BTreeMap<(String, String), Vec<i64>> = BTreeMap::new();
+    let mut blocks: BTreeMap<(String, String), i64> = BTreeMap::new();
+    // Whether the key is retired, and to what: a redirect and the whole state that
+    // brings the ID back are records of the retired ID's key too.
+    let mut alias: Option<(String, String, i64)> = None;
+    for (_, left) in scatter_log_postgres::log::read_by_key(cx, h.partition, key)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        if left.header().payload_type != PAYLOAD_CHANGESET {
+            continue;
+        }
+        let Some(op) = operation(&left)? else {
+            continue;
+        };
+        let (ids, block, written) = match op.as_ref() {
+            Operation::Redirect {
+                from,
+                to,
+                upstream: None,
+            }
+            | Operation::Adopt {
+                id: from,
+                redirect: Some(to),
+                ..
+            } => {
+                alias = Some((
+                    from.as_str().to_string(),
+                    to.as_str().to_string(),
+                    offset_db(&left)?,
+                ));
+                continue;
+            }
+            Operation::Adopt {
+                entity: Some(_), ..
+            } => {
+                alias = None;
+                continue;
+            }
+            Operation::SameAs { ids, .. } | Operation::EquivalentProperty { ids, .. } => {
+                (ids, false, true)
+            }
+            Operation::DifferentFrom { ids, .. } => (ids, true, true),
+            Operation::Remove {
+                link: Some(Link::SameAs { ids } | Link::EquivalentProperty { ids }),
+                ..
+            } => (ids, false, false),
+            Operation::Remove {
+                link: Some(Link::DifferentFrom { ids }),
+                ..
+            } => (ids, true, false),
+            _ => continue,
+        };
+        let [a, b] = ids.as_slice() else { continue };
+        if a == b {
+            continue;
+        }
+        let (a, b) = (a.as_str().to_string(), b.as_str().to_string());
+        let pair = if a <= b { (a, b) } else { (b, a) };
+        let offset = offset_db(&left)?;
+        match (block, written) {
+            (false, true) => links.entry(pair).or_default().push(offset),
+            (false, false) => {
+                links.remove(&pair);
+            }
+            (true, true) => {
+                blocks.insert(pair, offset);
+            }
+            (true, false) => {
+                blocks.remove(&pair);
+            }
+        }
+    }
+    Ok(Left {
+        links,
+        blocks,
+        alias,
+    })
+}
+
 /// A record of a tenant's own graph: a link, a block, their removal, a redirect, a
 /// correction of a mirrored statement a link comes from, an ACL that hides an entity from
 /// some readers or shows it again, or an erased record.
@@ -655,25 +917,7 @@ async fn local_record(
     let offset = offset_db(record)?;
     let Some(op) = operation(record)? else {
         // Erased: what the record wrote goes with it.
-        let mut seeds = Vec::new();
-        for (table, ends) in [
-            ("view.link", "a, b"),
-            ("view.different_from", "a, b"),
-            ("view.retired", "entity_id, COALESCE(target, entity_id)"),
-        ] {
-            let rows = cx
-                .query(
-                    &format!(
-                        "DELETE FROM {table} WHERE tenant = $1 AND \"partition\" = $2
-                           AND \"offset\" = $3 RETURNING {ends}"
-                    ),
-                    &[&tenant, &partition, &offset],
-                )
-                .await
-                .map_err(|e| sql(&e))?;
-            seeds.extend(rows.iter().flat_map(|r| [r.get::<_, String>(0), r.get(1)]));
-        }
-        return changed(cx, tenant, seeds).await;
+        return withdrawn(cx, tenant, record, false).await;
     };
     let (a, b) = match op.as_ref() {
         Operation::SameAs { ids, .. }
@@ -1153,11 +1397,14 @@ async fn shared_change(cx: &PgCx, seeds: Vec<String>, resolve: bool) -> Result<A
     Ok(Applied::rows(rows))
 }
 
-/// A `reconcile:default` record landed. A tenant's may have turned inferred links off or
+/// The key of the record that holds a reconcile policy.
+pub(crate) const POLICY_KEY: &str = "reconcile:default";
+
+/// A `reconcile:default` record landed, or the newest one was erased (0126 A29). A tenant's may have turned inferred links off or
 /// on for itself: its view of every shared cluster an inferred link joins is recomputed,
 /// and the members resolved again in it. The instance's record applies to each entity's
 /// next state, or to all at a rebuild (0004 A28).
-async fn policy_changed(cx: &PgCx, tenant: &str) -> Result<Applied, String> {
+pub(crate) async fn policy_changed(cx: &PgCx, tenant: &str) -> Result<Applied, String> {
     if tenant.is_empty() {
         return Ok(Applied::rows(0));
     }
@@ -1834,6 +2081,34 @@ pub struct Membership {
     pub members: Vec<String>,
 }
 
+/// The other members of the clusters `id` is in, in each tenant's own clusters: by tenant,
+/// for the tenants that have a cluster of their own with it. The shared view is not one.
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn tenant_partners<C: PgClient>(
+    client: &C,
+    id: &str,
+) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let rows = client
+        .query(
+            "SELECT m1.tenant, m2.entity_id FROM view.cluster_member m1
+               JOIN view.cluster_member m2
+                 ON m2.tenant = m1.tenant AND m2.cluster_id = m1.cluster_id
+              WHERE m1.tenant <> '' AND m1.entity_id = $1 AND m2.entity_id <> $1
+              ORDER BY 1, 2",
+            &[&id],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for r in rows {
+        out.entry(r.get(0)).or_default().push(r.get(1));
+    }
+    Ok(out)
+}
+
 /// The cluster `id` is a member of on `tenant`, where it is in one.
 ///
 /// # Errors
@@ -2024,6 +2299,39 @@ pub async fn members<C: PgClient>(
     let mut others: Vec<String> = m.members.into_iter().filter(|x| x != id).collect();
     others.sort_by(|a, b| (*b == m.canonical).cmp(&(*a == m.canonical)).then(a.cmp(b)));
     Ok(others)
+}
+
+/// Replaces the links inferred from one shared value (tier 3) with `links`, for
+/// [`crate::inference`], which works them out; each row holds the position of the record
+/// that last changed who holds the value.
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn replace_inferred(
+    cx: &PgCx,
+    source: &str,
+    links: &[(String, String)],
+    partition: i64,
+    offset: i64,
+) -> Result<(), String> {
+    cx.execute(
+        "DELETE FROM view.link WHERE tenant = '' AND tier = 3 AND source = $1",
+        &[&source],
+    )
+    .await
+    .map_err(|e| sql(&e))?;
+    for (a, b) in links {
+        cx.execute(
+            "INSERT INTO view.link (tenant, a, b, tier, source, status, \"partition\", \"offset\")
+             VALUES ('', $1, $2, 3, $3, 'applied', $4, $5)
+             ON CONFLICT (tenant, a, b, tier, source) DO NOTHING",
+            &[a, b, &source, &partition, &offset],
+        )
+        .await
+        .map_err(|e| sql(&e))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

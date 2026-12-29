@@ -25,7 +25,7 @@ async fn drain(database: &str) {
 /// The tenant's rows in every view an erasure of local revisions reaches, one string per
 /// row, so a rebuild can be compared with what the erasure wrote (01 §5.3).
 async fn views(database: &str) -> Vec<Vec<String>> {
-    const QUERIES: [&str; 17] = [
+    const QUERIES: [&str; 19] = [
         "SELECT concat_ws('|', p.name, \"offset\", kind, target_kind, target_id, actor_key, comment,
                 visibility, log_type, log_action)
          FROM view.activity a JOIN log.partition p USING (partition)
@@ -60,6 +60,10 @@ async fn views(database: &str) -> Vec<Vec<String>> {
          FROM view.talk_page WHERE tenant = $1 ORDER BY 1",
         "SELECT concat_ws('|', talk_page_id, thread_id, latest_offset, latest_revid)
          FROM view.talk_page_thread WHERE tenant = $1 ORDER BY 1",
+        "SELECT concat_ws('|', job_id, status, coalesce(counts::text, '-'), finished, finish_offset)
+         FROM view.job WHERE tenant = $1 ORDER BY 1",
+        "SELECT concat_ws('|', job_id, line, match_key, reason)
+         FROM view.job_reject WHERE tenant = $1 ORDER BY 1",
     ];
     let db = direct(database).await;
     let mut out = Vec::new();
@@ -211,9 +215,13 @@ async fn an_erasure_leaves_the_revision_and_takes_its_parts() {
     let r = erase(&mut alice, (first.0, 999_999), ask.clone()).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
     assert_eq!(r.body["code"], "ts-no-record", "{}", r.body);
-    let config: i64 = db
+    // 0126 §2 (A29, A31): the route reaches the tenant's `local`, `pages`, `actors`, `log` and
+    // `config`; any other partition, another tenant's included, is refused.
+    let other: i64 = db
         .query_one(
-            "SELECT partition FROM log.partition WHERE tenant = $1 AND name = 'config'",
+            "SELECT partition FROM log.partition
+             WHERE NOT (tenant = $1 AND name IN ('local', 'pages', 'actors', 'log', 'config'))
+             ORDER BY partition LIMIT 1",
             &[&TENANT],
         )
         .await
@@ -221,7 +229,7 @@ async fn an_erasure_leaves_the_revision_and_takes_its_parts() {
         .get(0);
     let r = erase(
         &mut alice,
-        (u64::from_ne_bytes(config.to_ne_bytes()), 0),
+        (u64::from_ne_bytes(other.to_ne_bytes()), 0),
         ask.clone(),
     )
     .await;
@@ -1663,20 +1671,16 @@ async fn an_erasure_deletes_the_kept_suggestions() {
     );
 }
 
-/// 0119 A11: a suggestion read after the erasure and before the entity is composed again
-/// still finds the erased label and keeps it; the composition queues the tenant's `sug:`
-/// keys for deletion once more, so it is not kept for the rest of its 60 seconds.
+/// 0126 §2, A4; 0119 A13; 03 §9.10: the erasure composes the entity in its own unit of
+/// work, so the erased label is in no term and is not suggested once the erasure answers,
+/// before the worker has run.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_suggestion_kept_before_the_recomposition_is_deleted_after_it() {
+async fn an_erased_label_is_gone_when_the_erasure_answers() {
     if admin_config().is_none() {
         eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
         return;
     }
-    let (database, app, mut alice) = instance("erasesug2").await;
-    let Some(l1) = super::l1::with_l1(&app, &database).await else {
-        eprintln!("TRIPLESPACE_TEST_VALKEY_URL is not set; skipping");
-        return;
-    };
+    let (database, app, mut alice) = instance("erasenow").await;
     grant(&app, "Alice", "suppress").await;
     let t = alice.csrf().await;
     let at = alice.csrf().await;
@@ -1688,9 +1692,9 @@ async fn a_suggestion_kept_before_the_recomposition_is_deleted_after_it() {
             .unwrap();
     let (partition, offset) = record_of(&mut alice, libel).await;
     drain(&database).await;
+    let terms = |views: Vec<Vec<String>>| views.concat().join("\n");
+    assert!(terms(views(&database).await).contains("Libellous"));
 
-    let suggested = |r: &Reply| r.body.to_string().contains(&format!("\"id\":\"{q}\""));
-    let pattern = format!("c{}:{TENANT}:sug:*", l1.epoch());
     let r = erase(
         &mut alice,
         (partition, offset),
@@ -1698,33 +1702,23 @@ async fn a_suggestion_kept_before_the_recomposition_is_deleted_after_it() {
     )
     .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    // The erasure's own purge, before the worker has composed the entity again.
-    super::l1::purge_l1(&app, &l1).await;
+    // No worker has run since the erasure.
+    let after = terms(views(&database).await);
+    assert!(!after.contains("Libellous"), "{after}");
+    assert!(
+        after.contains("Fine"),
+        "the label before it stands: {after}"
+    );
     let s = alice
         .rest("GET", "/suggest?q=Libellous&language=en", None)
         .await;
     assert_eq!(s.status, StatusCode::OK, "{}", s.body);
     assert!(
-        suggested(&s),
-        "before the composition the label is still found: {}",
-        s.body
-    );
-    assert!(!l1.keys_matching(&pattern).await.unwrap().is_empty());
-
-    drain(&database).await;
-    super::l1::purge_l1(&app, &l1).await;
-    assert!(
-        l1.keys_matching(&pattern).await.unwrap().is_empty(),
-        "the list kept before the composition is deleted after it"
-    );
-    let s = alice
-        .rest("GET", "/suggest?q=Libellous&language=en", None)
-        .await;
-    assert!(
-        !suggested(&s),
+        !s.body.to_string().contains(&format!("\"id\":\"{q}\"")),
         "the erased label is not suggested: {}",
         s.body
     );
+    rebuilds_alike(&database).await;
 }
 
 /// The tables queued for the erasure worker, in order.
@@ -1967,6 +1961,177 @@ async fn mirror_records(database: &str, key: &str) -> Vec<(i64, bool)> {
         .collect()
 }
 
+/// The tenant's partition of a name.
+async fn partition_named(db: &tokio_postgres::Client, name: &str) -> u64 {
+    let p: i64 = db
+        .query_one(
+            "SELECT partition FROM log.partition WHERE tenant = $1 AND name = $2",
+            &[&TENANT, &name],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    u64::from_ne_bytes(p.to_ne_bytes())
+}
+
+/// One entry of the tenant's `site` kind: the offset of the record it is drawn from, and
+/// its settings. With no code, the entry written last and its code.
+async fn site_entry(
+    db: &tokio_postgres::Client,
+    code: Option<&str>,
+) -> Option<(String, i64, Value)> {
+    db.query_opt(
+        "SELECT code, \"offset\", config FROM view.registry
+         WHERE tenant = $1 AND kind = 'site' AND ($2::text IS NULL OR code = $2)
+         ORDER BY \"offset\" DESC LIMIT 1",
+        &[&TENANT, &code],
+    )
+    .await
+    .unwrap()
+    .map(|r| (r.get(0), r.get(1), r.get(2)))
+}
+
+/// The tenant's one block event: its record, its comment and visibility, and how many
+/// blocks stand.
+async fn block_row(db: &tokio_postgres::Client) -> (i64, i64, Option<String>, i16, i64) {
+    let r = db
+        .query_one(
+            "SELECT a.partition, a.\"offset\", a.comment, a.visibility,
+                    (SELECT count(*) FROM view.block b WHERE b.tenant = a.tenant)
+             FROM view.activity a WHERE a.tenant = $1 AND a.log_type = 'block'",
+            &[&TENANT],
+        )
+        .await
+        .unwrap();
+    (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4))
+}
+
+/// 0126 §2 (A29, A31); 03 §9.10: what the erase route takes of the records that are not
+/// revisions. An account's record is refused whole (`ts-erase-actor`). A block stands: its
+/// content and its attestation are refused (`ts-erase-act`), its comment is erased, and
+/// the account is still blocked, live and after a rebuild. A setting's record loses its
+/// content, and the entry falls back to the record before it, live and after a rebuild;
+/// its attestation alone is refused.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn an_act_keeps_all_but_its_comment_and_a_setting_falls_back() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice) = instance("eraseacts").await;
+    grant(&app, "Alice", "suppress").await;
+    grant(&app, "Alice", "sysop").await;
+    let _bob = account(&alice.router, "Bob", "bob-password-1234").await;
+    let at = alice.csrf().await;
+    let db = direct(&database).await;
+    let body = |parts: Value| json!({"reason": "privacy", "authority": "ticket:9", "parts": parts, "token": at});
+
+    // An account's record.
+    let actors = partition_named(&db, "actors").await;
+    let actor: i64 = db
+        .query_one(
+            "SELECT \"offset\" FROM view.actor WHERE tenant = $1 AND name = 'Bob'",
+            &[&TENANT],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let actor = u64::try_from(actor).unwrap();
+    for parts in [json!(["comment"]), json!(["content"])] {
+        let r = erase(&mut alice, (actors, actor), body(parts)).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+        assert_eq!(r.body["code"], "ts-erase-actor", "{}", r.body);
+    }
+
+    // A block, with a reason.
+    let r = alice
+        .api_post(&format!(
+            "action=block&user=Bob&reason=A%20private%20reason&token={}",
+            enc(&at)
+        ))
+        .await;
+    assert!(r.get("error").is_none(), "{r}");
+    let (p, o, comment, _, blocks) = block_row(&db).await;
+    assert_eq!(comment.as_deref(), Some("A private reason"));
+    assert_eq!(blocks, 1);
+    let record = (
+        u64::from_ne_bytes(p.to_ne_bytes()),
+        u64::try_from(o).unwrap(),
+    );
+    assert_eq!(
+        record.0, actors,
+        "a block is a record of the actors partition"
+    );
+    for parts in [
+        json!(["content"]),
+        json!(["attestation"]),
+        json!(["comment", "content"]),
+    ] {
+        let r = erase(&mut alice, record, body(parts)).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+        assert_eq!(r.body["code"], "ts-erase-act", "{}", r.body);
+    }
+    // With no part named, the comment is what goes.
+    let r = erase(
+        &mut alice,
+        record,
+        json!({"reason": "privacy", "authority": "ticket:9", "token": at}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["erased"]["parts"], json!(["comment"]), "{}", r.body);
+    let (_, _, comment, visibility, blocks) = block_row(&db).await;
+    assert_eq!(comment, None, "the block's reason is gone from the log");
+    assert_eq!(
+        visibility & 32,
+        32,
+        "and its row says its comment was erased"
+    );
+    assert_eq!(blocks, 1, "the account is still blocked");
+
+    // A setting, set and then changed.
+    let config = partition_named(&db, "config").await;
+    let mut offsets = Vec::new();
+    for value in [true, false] {
+        let base = alice.rest("GET", "/settings", None).await.body["base"].clone();
+        let r = alice
+            .rest(
+                "PATCH",
+                "/settings",
+                Some(json!({"set": {"signing.require_for_bot": value}, "base": base, "token": at})),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        offsets.push(site_entry(&db, None).await.expect("the site entry"));
+    }
+    let (first, second) = (offsets[0].clone(), offsets[1].clone());
+    assert_eq!(first.0, second.0, "both records are of one entry");
+    assert_ne!(first.2, second.2, "the second record changed the settings");
+    let code = first.0.clone();
+    let newest = (config, u64::try_from(second.1).unwrap());
+    let r = erase(&mut alice, newest, body(json!(["attestation"]))).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+    assert_eq!(r.body["code"], "ts-erase-act", "{}", r.body);
+    let r = erase(&mut alice, newest, body(json!(["content"]))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        site_entry(&db, Some(&code)).await,
+        Some(first.clone()),
+        "the entry is the newest record that still has its content"
+    );
+
+    // A rebuild derives the same: the block without its comment, the entry as it fell back.
+    let farm = triplespace_cli::common::farm_at(&database).await.unwrap();
+    triplespace_cli::status::rebuild_database(&database, &farm)
+        .await
+        .expect("the rebuild");
+    let db = direct(&database).await;
+    let (_, _, comment, visibility, blocks) = block_row(&db).await;
+    assert_eq!((comment, visibility & 32, blocks), (None, 32, 1));
+    assert_eq!(site_entry(&db, Some(&code)).await, Some(first));
+}
+
 // 01 §5.4 (0006 A66): an operator's takedown of a mirrored entity erases every record
 // under its key in the mirror partition and holds the key. The shared rows go, a tenant's
 // overlay keeps only what the tenant itself said, no sync writes the key while it is
@@ -2005,6 +2170,30 @@ async fn a_mirrored_entity_is_taken_down_and_held() {
     );
     let before = mirror_records(&database, "XDQ21").await;
     assert!(!before.is_empty() && before.iter().all(|(_, erased)| !erased));
+    // 09 §9.7; 0118 A25: a dump taken now holds the mirrored entity.
+    let dumps = std::env::temp_dir().join(format!("ts-takedown-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dumps);
+    app.set_dumps_dir(dumps.clone());
+    triplespace_cli::dump::run(triplespace_cli::dump::Dump {
+        database: database.clone(),
+        replica: None,
+        tenant: TENANT.into(),
+        dir: dumps.clone(),
+        keep: Some(7),
+    })
+    .await
+    .unwrap();
+    let mut anon = Client {
+        router: alice.router.clone(),
+        cookie: None,
+    };
+    let listed = anon.send("GET", "/dumps/", None, None, &[]).await;
+    assert_eq!(
+        listed.body["dumps"].as_array().map(Vec::len),
+        Some(1),
+        "{}",
+        listed.body
+    );
 
     let body = |token: &str| json!({"reason": "legal", "authority": "notice:7", "comment": "taken down", "token": token});
     // Without `ts-erase`, refused.
@@ -2044,6 +2233,9 @@ async fn a_mirrored_entity_is_taken_down_and_held() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(r.body["erased"]["entity"], "XDQ21", "{}", r.body);
     assert!(r.body["erase"]["offset"].is_u64(), "{}", r.body);
+    // The takedown withdraws the dump, which every tenant's could hold.
+    let listed = anon.send("GET", "/dumps/", None, None, &[]).await;
+    assert_eq!(listed.body["dumps"], json!([]), "{}", listed.body);
     assert!(r.body["hold"]["offset"].is_u64(), "{}", r.body);
     drain(&database).await;
     let after = mirror_records(&database, "XDQ21").await;
@@ -2147,6 +2339,10 @@ async fn a_mirrored_entity_is_taken_down_and_held() {
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(r.body["released"]["entity"], "XDQ21", "{}", r.body);
+    // The release brings no dump back: what was erased is still in it.
+    let listed = anon.send("GET", "/dumps/", None, None, &[]).await;
+    assert_eq!(listed.body["dumps"], json!([]), "{}", listed.body);
+    let _ = std::fs::remove_dir_all(&dumps);
     assert_eq!(mirror_records(&database, "XDQ21").await, after);
     mirror_sync(
         &database,
@@ -2463,4 +2659,595 @@ async fn a_write_that_waited_for_an_erasure_is_refused() {
         );
     }
     rebuilds_alike(&database).await;
+}
+
+/// 09 §9.7; 0118 A13, A24, A26 (0126 A20): an erasure withdraws the dumps that could hold
+/// its record, as a suppression does; one of a record written after a dump leaves it,
+/// and so does one of a page's revision, which no dump holds; an ACL record that puts a
+/// page behind a confidential restriction withdraws the dumps taken before it, and
+/// writing the same restriction again withdraws none; a deletion withdraws none.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn an_erasure_and_a_confidential_restriction_withdraw_dumps() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice) = instance("erasedumps").await;
+    let dumps = std::env::temp_dir().join(format!("ts-erasedumps-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dumps);
+    app.set_dumps_dir(dumps.clone());
+    grant(&app, "Alice", "sysop").await;
+    grant(&app, "Alice", "suppress").await;
+    let mut anon = Client {
+        router: alice.router.clone(),
+        cookie: None,
+    };
+    let at = alice.csrf().await;
+    let t = enc(&at);
+    let dump = || async {
+        triplespace_cli::dump::run(triplespace_cli::dump::Dump {
+            database: database.clone(),
+            replica: None,
+            tenant: TENANT.into(),
+            dir: dumps.clone(),
+            keep: Some(7),
+        })
+        .await
+        .unwrap();
+    };
+    // A dump is named by the second it shows, so the steps are a second apart.
+    let tick = || tokio::time::sleep(std::time::Duration::from_millis(1100));
+    let edit = async |c: &mut Client, title: &str, text: &str| -> u64 {
+        let e = c
+            .api_post(&format!(
+                "action=edit&title={title}&text={}&token={t}",
+                enc(text)
+            ))
+            .await;
+        e["edit"]["newrevid"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{e}"))
+    };
+    let names = async |c: &mut Client| -> Vec<String> {
+        let listed = c.send("GET", "/dumps/", None, None, &[]).await;
+        listed.body["dumps"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{}", listed.body))
+            .iter()
+            .map(|d| d["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let last = async |c: &mut Client, id: &str| -> u64 {
+        c.api(&format!("action=wbgetentities&ids={id}")).await["entities"][id]["lastrevid"]
+            .as_u64()
+            .expect("a revision")
+    };
+    let page_libel = edit(&mut alice, "Project:Erased", "A libel.").await;
+    edit(&mut alice, "Project:Erased", "Fixed.").await;
+    edit(&mut alice, "Project:Gone", "Routine.").await;
+    edit(&mut alice, "Project:Secret", "Minutes.").await;
+    // An item's change sets are in the `local` partition, whose records a dump holds.
+    let fine = item(&mut alice, "Fine", &t).await;
+    set_label(&mut alice, &at, &fine, "A libel").await;
+    let libel = last(&mut alice, &fine).await;
+    set_label(&mut alice, &at, &fine, "Fixed").await;
+    tick().await;
+    dump().await;
+    let first = names(&mut anon).await;
+    assert_eq!(first.len(), 1);
+    tick().await;
+    set_label(&mut alice, &at, &fine, "Later").await;
+    let later = last(&mut alice, &fine).await;
+    set_label(&mut alice, &at, &fine, "Latest").await;
+    tick().await;
+
+    // A deletion withdraws none (0118 A6).
+    let d = alice
+        .api_post(&format!(
+            "action=delete&title=Project:Gone&reason=Routine&token={t}"
+        ))
+        .await;
+    assert!(d.get("error").is_none(), "{d}");
+    assert_eq!(names(&mut anon).await, first);
+
+    // 0118 A26: a page's revision is in no dump, so its erasure withdraws none, though
+    // the dump was taken while the revision was public.
+    let ask = json!({"reason": "privacy", "authority": "ticket:1", "token": at});
+    let record = record_of(&mut alice, page_libel).await;
+    let r = erase(&mut alice, record, ask.clone()).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(names(&mut anon).await, first);
+
+    // The dump was taken before this change set was written, and stays.
+    let record = record_of(&mut alice, later).await;
+    let r = erase(&mut alice, record, ask.clone()).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(names(&mut anon).await, first);
+
+    // It was taken while this one was public, and is withdrawn.
+    let record = record_of(&mut alice, libel).await;
+    let r = erase(&mut alice, record, ask.clone()).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(names(&mut anon).await, Vec::<String>::new());
+    let r = anon
+        .send(
+            "GET",
+            &format!("/dumps/{}/manifest.json", first[0]),
+            None,
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+
+    // Withdrawing started no dump; the next one is served, and writing it deleted the
+    // withdrawn one.
+    tick().await;
+    dump().await;
+    let second = names(&mut anon).await;
+    assert_eq!(second.len(), 1);
+    assert_ne!(second, first);
+    assert!(!dumps.join(TENANT).join(&first[0]).exists(), "deleted");
+
+    // A confidential restriction withdraws the dumps taken before it.
+    tick().await;
+    let protect = async |c: &mut Client| {
+        let p = c
+            .api_post(&format!(
+                "action=protect&title=Project:Secret&protections=read%3Downer&token={t}"
+            ))
+            .await;
+        assert!(p.get("error").is_none(), "{p}");
+    };
+    protect(&mut alice).await;
+    assert_eq!(names(&mut anon).await, Vec::<String>::new());
+
+    // The same restriction written again puts nothing new behind it: a dump taken under
+    // it holds none of the page, and stays.
+    tick().await;
+    dump().await;
+    let third = names(&mut anon).await;
+    assert_eq!(third.len(), 1);
+    tick().await;
+    protect(&mut alice).await;
+    assert_eq!(names(&mut anon).await, third);
+    let _ = std::fs::remove_dir_all(&dumps);
+}
+
+/// 09 §9.7; 0118 A26: a dump is held against an erasure by what its snapshot saw of the
+/// log, not by the clock. An erasure whose record is written, and timed, before a dump is
+/// taken, and committed after it, is one the dump did not see: the dump holds the erased
+/// label, and is withdrawn though it is named after the erasure's second.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn a_dump_that_did_not_see_an_erasure_is_withdrawn_by_it() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice) = instance("erasedumprace").await;
+    let dumps = std::env::temp_dir().join(format!("ts-erasedumprace-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dumps);
+    app.set_dumps_dir(dumps.clone());
+    let mut anon = Client {
+        router: alice.router.clone(),
+        cookie: None,
+    };
+    let at = alice.csrf().await;
+    let t = enc(&at);
+    let q = item(&mut alice, "Fine", &t).await;
+    set_label(&mut alice, &at, &q, "A libel").await;
+    let libel =
+        alice.api(&format!("action=wbgetentities&ids={q}")).await["entities"][&q]["lastrevid"]
+            .as_u64()
+            .expect("a revision");
+    set_label(&mut alice, &at, &q, "Fixed").await;
+    let (partition, offset) = record_of(&mut alice, libel).await;
+    let actor: String = direct(&database)
+        .await
+        .query_one(
+            "SELECT actor_key FROM view.actor WHERE tenant = $1 AND name = 'Alice'",
+            &[&TENANT],
+        )
+        .await
+        .unwrap()
+        .get(0);
+
+    // The erasure is begun, and its record written with its time, before the dump.
+    let farm = triplespace_cli::common::farm_at(&database).await.unwrap();
+    let (ingest, pipeline) = triplespace_cli::common::store(&database, &farm).unwrap();
+    let mut cx = scatter_projection::Backend::begin(&ingest).await.unwrap();
+    let now = u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_micros(),
+    )
+    .unwrap();
+    let erased = triplespace_api_ingest::erasure::erase(
+        &ingest,
+        &pipeline,
+        &mut cx,
+        TENANT,
+        partition,
+        &triplespace_projections::erasure::Erase {
+            targets: triplespace_projections::erasure::Targets::Offsets(vec![offset]),
+            parts: None,
+            reason: "privacy".into(),
+            authority: "ticket:2".into(),
+        },
+        None,
+        &actor,
+        now,
+    )
+    .await
+    .expect("the change set is erased");
+
+    // The dump is taken a second later, while the erasure has not committed: its
+    // snapshot holds the label, and it is served.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    triplespace_cli::dump::run(triplespace_cli::dump::Dump {
+        database: database.clone(),
+        replica: None,
+        tenant: TENANT.into(),
+        dir: dumps.clone(),
+        keep: Some(7),
+    })
+    .await
+    .unwrap();
+    let listed = anon.send("GET", "/dumps/", None, None, &[]).await;
+    let name = listed.body["dumps"][0]["name"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{}", listed.body))
+        .to_string();
+    let manifest: Value = serde_json::from_slice(
+        &std::fs::read(dumps.join(TENANT).join(&name).join("manifest.json")).unwrap(),
+    )
+    .unwrap();
+    let saw = manifest["seen"][partition.to_string()]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{manifest}"));
+    assert!(
+        offset < saw && saw <= erased.offset,
+        "the dump saw the change set at {offset} and not its erasure at {}: {saw}",
+        erased.offset
+    );
+
+    // 0118 §8 (A28); 0127 §1 (A10): a file of the dump carries the dump's tag, and with
+    // no purge address set a proxy keeps it no longer than any other answer; a client
+    // keeps it a day. Nothing is queued for a dump that is served.
+    let file = manifest["files"][0]["name"].as_str().unwrap().to_string();
+    let served = anon
+        .send("GET", &format!("/dumps/{name}/{file}"), None, None, &[])
+        .await;
+    assert_eq!(served.status, StatusCode::OK);
+    assert_eq!(
+        served.headers[header::CACHE_CONTROL],
+        "public, max-age=86400, s-maxage=60"
+    );
+    let tag = format!("dump:{TENANT}:{name}");
+    let tags = served.headers["cache-tag"].to_str().unwrap().to_string();
+    assert!(tags.split(", ").any(|t| t == tag), "{tags}");
+    assert_eq!(
+        triplespace_api_action::dump_worker::pass(&app)
+            .await
+            .unwrap(),
+        vec![]
+    );
+
+    // The erasure commits, and the dump is withdrawn: its tag is queued, once.
+    scatter_projection::Backend::commit(&ingest, cx)
+        .await
+        .unwrap();
+    assert_eq!(
+        triplespace_api_action::dump_worker::pass(&app)
+            .await
+            .unwrap(),
+        vec![(TENANT.to_string(), vec![name.clone()])]
+    );
+    assert_eq!(
+        triplespace_api_action::dump_worker::pass(&app)
+            .await
+            .unwrap(),
+        vec![]
+    );
+    let queued: i64 = direct(&database)
+        .await
+        .query_one(
+            "SELECT count(*) FROM ops.purge WHERE tenant = $1 AND reason = 'withdraw' AND tag = $2",
+            &[&TENANT, &tag],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(queued, 1);
+    let listed = anon.send("GET", "/dumps/", None, None, &[]).await;
+    assert_eq!(listed.body["dumps"], json!([]), "{}", listed.body);
+    let r = anon
+        .send(
+            "GET",
+            &format!("/dumps/{name}/manifest.json"),
+            None,
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+
+    // 0118 §8 (A31): the next dump deletes the withdrawn one, and queues its purge itself
+    // where the server's pass had not met it, since no pass finds a directory that is gone.
+    let db = direct(&database).await;
+    db.execute(
+        "DELETE FROM ops.dump_withdrawn WHERE tenant = $1",
+        &[&TENANT],
+    )
+    .await
+    .unwrap();
+    db.execute(
+        "DELETE FROM ops.purge WHERE tenant = $1 AND reason = 'withdraw'",
+        &[&TENANT],
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    triplespace_cli::dump::run(triplespace_cli::dump::Dump {
+        database: database.clone(),
+        replica: None,
+        tenant: TENANT.into(),
+        dir: dumps.clone(),
+        keep: Some(7),
+    })
+    .await
+    .unwrap();
+    assert!(!dumps.join(TENANT).join(&name).exists());
+    let queued: i64 = db
+        .query_one(
+            "SELECT count(*) FROM ops.purge WHERE tenant = $1 AND reason = 'withdraw' AND tag = $2",
+            &[&TENANT, &tag],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        queued, 1,
+        "the dump writer queued the withdrawn dump's purge"
+    );
+    let _ = std::fs::remove_dir_all(&dumps);
+}
+
+// 0126 §1 (A28); 03 §9.9; 09 §9.8 rule 1: every handler a registry entry names is one the
+// erasure and the moderation projection have, and every handler is named. The three of
+// the crates above the projections are modules of those crates.
+#[test]
+fn the_registries_name_handlers_that_exist() {
+    #[allow(unused_imports)]
+    use triplespace_accounts::{bindings as _, logins as _};
+    #[allow(unused_imports)]
+    use triplespace_rdf::updates as _;
+    triplespace_projections::erasure::check_handlers().unwrap();
+    let above: Vec<(&str, &str)> = triplespace_projections::erasure::handlers()
+        .filter(|h| h.krate != "triplespace-projections")
+        .map(|h| (h.krate, h.name))
+        .collect();
+    assert_eq!(
+        above,
+        [
+            ("triplespace-accounts", "bindings"),
+            ("triplespace-accounts", "logins"),
+            ("triplespace-rdf", "updates"),
+        ]
+    );
+}
+
+/// A job's row: its status, whether it has counts, and how many rejected lines it shows.
+async fn job_row(db: &tokio_postgres::Client, job: i64) -> (String, bool, i64) {
+    let r = db
+        .query_one(
+            "SELECT j.status, j.counts IS NOT NULL,
+                    (SELECT count(*) FROM view.job_reject r
+                     WHERE r.tenant = j.tenant AND r.job_id = j.job_id)
+             FROM view.job j WHERE j.tenant = $1 AND j.job_id = $2",
+            &[&TENANT, &job],
+        )
+        .await
+        .unwrap();
+    (r.get(0), r.get(1), r.get(2))
+}
+
+/// The record of a job's event of an action.
+async fn job_event(db: &tokio_postgres::Client, job: i64, action: &str) -> (u64, u64) {
+    let r = db
+        .query_one(
+            "SELECT partition, \"offset\" FROM view.activity
+             WHERE tenant = $1 AND log_type = 'job' AND log_action = $2 AND target_id = $3",
+            &[&TENANT, &action, &job.to_string()],
+        )
+        .await
+        .unwrap();
+    let (p, o): (i64, i64) = (r.get(0), r.get(1));
+    (
+        u64::from_ne_bytes(p.to_ne_bytes()),
+        u64::try_from(o).unwrap(),
+    )
+}
+
+/// Appends a job event to the tenant's `log` partition, as a job writes one.
+async fn job_event_as_it_was(app: &App, actor: &str, job: u64, action: &str, params: Value) {
+    use scatter_ingest::store::{IngestStore as _, Sequence};
+    use scatter_projection::Backend as _;
+    let store = app.store();
+    let mut cx = store.begin().await.unwrap();
+    let log = store
+        .partition(&mut cx, TENANT, "log")
+        .await
+        .unwrap()
+        .unwrap();
+    let now = triplespace_api_action::edit::now_micros();
+    let mut d = triplespace_cli::common::draft(
+        "scatter:v0/logevent",
+        &job.to_string(),
+        &json!({
+            "type": "job", "action": action, "time": now,
+            "target": {"kind": "job", "id": job},
+            "params": params,
+        }),
+        actor,
+        None,
+        now,
+    )
+    .unwrap();
+    d.logid = Some(
+        store
+            .next_id(&mut cx, TENANT, &Sequence::Log)
+            .await
+            .unwrap(),
+    );
+    scatter_ingest::write::append_projected(
+        store,
+        app.pipeline(),
+        &mut cx,
+        log,
+        d,
+        scatter_projection::Budget::NONE,
+    )
+    .await
+    .unwrap();
+    store.commit(cx).await.unwrap();
+}
+
+/// 0126 §2 (A29, A32, A33); 03 §9.10; 16 §2.2: a job writes its rejected lines in a
+/// `job/rejected-lines` record before its finish. An erasure takes that record's content,
+/// and the lines leave the job's page while its status and counts stand; the finish's
+/// content and the lines' attestation are refused (`ts-erase-act`). A finish written
+/// before that record existed holds the lines, and erasing its content leaves the job
+/// closed as `erased`, with no counts and no lines. A rebuild derives both.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn a_jobs_rejected_lines_are_erased_and_its_finish_stands() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice) = instance("erasejobs").await;
+    grant(&app, "Alice", "suppress").await;
+    let _bob = account(&alice.router, "Bob", "bob-password-1234").await;
+    let at = alice.csrf().await;
+    let db = direct(&database).await;
+    let body = |parts: Value| json!({"reason": "privacy", "authority": "ticket:9", "parts": parts, "token": at});
+
+    // A job as one is recorded now: its rejected lines in a record of their own, before
+    // its finish (the writer is `scatter-ingest`'s, whose tests hold it to this).
+    let actor: String = db
+        .query_one(
+            "SELECT actor_key FROM view.actor WHERE tenant = $1 AND name = 'Bob'",
+            &[&TENANT],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let reject = json!([{"line": 317, "match": {"orcid": "0000-0002-1825-0097"}, "reason": "no such property"}]);
+    let new = 9_000_000_u64;
+    let job = i64::try_from(new).unwrap();
+    let begun = json!({"source": "file", "graph": "local", "mode": "import"});
+    job_event_as_it_was(&app, &actor, new, "start", begun.clone()).await;
+    job_event_as_it_was(
+        &app,
+        &actor,
+        new,
+        "rejected-lines",
+        json!({"rejects": reject}),
+    )
+    .await;
+    job_event_as_it_was(
+        &app,
+        &actor,
+        new,
+        "finish",
+        json!({"counts": {"created": 1, "rejected": 1}}),
+    )
+    .await;
+    assert_eq!(job_row(&db, job).await, ("finished".into(), true, 1));
+
+    // The finish stands; the lines' record loses its content and nothing else.
+    let finish = job_event(&db, job, "finish").await;
+    let lines = job_event(&db, job, "rejected-lines").await;
+    assert!(
+        lines.1 < finish.1,
+        "the lines are written before the finish"
+    );
+    let r = erase(&mut alice, finish, body(json!(["content"]))).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+    assert_eq!(r.body["code"], "ts-erase-act", "{}", r.body);
+    let r = erase(&mut alice, lines, body(json!(["attestation"]))).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+    assert_eq!(r.body["code"], "ts-erase-act", "{}", r.body);
+    let r = erase(&mut alice, lines, body(json!(["content"]))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(job_row(&db, job).await, ("finished".into(), true, 0));
+
+    // A job as one was recorded before: its finish holds the lines with its counts.
+    let old = 9_000_001_u64;
+    let old_id = i64::try_from(old).unwrap();
+    job_event_as_it_was(&app, &actor, old, "start", begun).await;
+    job_event_as_it_was(
+        &app,
+        &actor,
+        old,
+        "finish",
+        json!({
+            "counts": {"created": 1, "rejected": 1},
+            "rejects": reject,
+        }),
+    )
+    .await;
+    assert_eq!(job_row(&db, old_id).await, ("finished".into(), true, 1));
+    // 0118 §6 (A32): the feed is public, so its row of a job's event holds the counts and
+    // none of the job's parameters or rejected lines, erased or not.
+    let fed: Vec<(String, Option<Value>)> = db
+        .query(
+            "SELECT log_action, params FROM view.activity
+             WHERE tenant = $1 AND log_type = 'job' AND target_id = $2 ORDER BY \"offset\"",
+            &[&TENANT, &old_id.to_string()],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    assert_eq!(
+        fed,
+        vec![
+            ("start".to_string(), Some(json!({}))),
+            (
+                "finish".to_string(),
+                Some(json!({"counts": {"created": 1, "rejected": 1}}))
+            ),
+        ]
+    );
+    let finish = job_event(&db, old_id, "finish").await;
+    let start = job_event(&db, old_id, "start").await;
+    let r = erase(&mut alice, start, body(json!(["content"]))).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+    assert_eq!(r.body["code"], "ts-erase-act", "{}", r.body);
+    let r = erase(&mut alice, finish, body(json!(["content"]))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(job_row(&db, old_id).await, ("erased".into(), false, 0));
+    let gone: i64 = db
+        .query_one(
+            "SELECT count(*) FROM view.activity WHERE tenant = $1 AND params::text LIKE '%0000-0002-1825-0097%'",
+            &[&TENANT],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(gone, 0, "the feed's copy of the lines goes with the record");
+
+    // The job's page answers for both, and a rebuild derives the same rows.
+    let r = alice.rest("GET", &format!("/jobs/{old}"), None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["status"], "erased", "{}", r.body);
+    rebuilds_alike(&database).await;
+    assert_eq!(job_row(&db, job).await, ("finished".into(), true, 0));
+    assert_eq!(job_row(&db, old_id).await, ("erased".into(), false, 0));
 }

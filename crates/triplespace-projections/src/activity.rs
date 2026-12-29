@@ -821,11 +821,41 @@ fn logevent_columns(record: &Record) -> Result<Columns, String> {
             "log"
         },
         target,
+        params: if log_type.as_deref() == Some("job") {
+            job_params(event.get("params"))
+        } else {
+            event.get("params").map(to_jsonb)
+        },
         log_type,
         log_action,
-        params: event.get("params").map(to_jsonb),
         ..Columns::default()
     })
+}
+
+/// The parameters of a job's event that everyone may read (0118 A5): its counts, who
+/// interrupted, rejected or reverted it and why. The feed is public, so the row holds no
+/// others. Migration `0087_activity_job_params` names the same list for the rows written
+/// before this (0118 A33).
+const JOB_PARAMS_SHOWN: [&str; 7] = [
+    "counts",
+    "by",
+    "reason",
+    "revert",
+    "reverted_by",
+    "skipped",
+    "idle",
+];
+
+/// A job event's parameters as the feed holds them.
+///
+/// 0118 §6 (A32): the job's own parameters, its errors and its rejected lines are
+/// not copied into `view.activity`; they are read from the job, by whom 09 §9.5 allows.
+fn job_params(params: Option<&Value>) -> Option<serde_json::Value> {
+    let mut shown = to_jsonb(params?);
+    if let Some(m) = shown.as_object_mut() {
+        m.retain(|k, _| JOB_PARAMS_SHOWN.contains(&k.as_str()));
+    }
+    Some(shown)
 }
 
 /// A `scatter:v0/reclaim` record as `reclaim/reclaim` on the reclaimed account, with its
@@ -902,6 +932,63 @@ fn acl_event(
     }
 }
 
+/// The parameters of an ACL record's log event (09 §4.3): the restrictions written and
+/// those they replaced, the parts and the talk flag of the ACL the event is about, and
+/// `confidential` where the record, written at `at`, put something behind a confidential
+/// restriction that was not behind one before, which is what the dump routes read (09
+/// §9.7; 0118 A24).
+fn acl_params(
+    acl: Option<&scatter_actors::acl::Acl>,
+    previous: Option<&scatter_actors::acl::Acl>,
+    at: scatter_actors::Timestamp,
+) -> serde_json::Value {
+    let about = acl.or(previous);
+    let mut params = serde_json::json!({
+        "restrictions": acl.map(|a| &a.restrictions),
+        "previous": previous.map(|a| &a.restrictions),
+        "parts": about.map(|a| &a.parts),
+        "talk": about.is_some_and(|a| a.talk),
+    });
+    if newly_confidential(acl, previous, at) {
+        params["confidential"] = serde_json::json!(true);
+    }
+    params
+}
+
+/// Whether an ACL record written at `at` puts something behind a confidential `read`
+/// restriction that was not behind one before (09 §9.7; 0118 A24, A25): the restriction
+/// is new, or it newly takes the talk page, or a set under one gained a member. A
+/// restriction that had lapsed by `at` was hiding nothing, so one written over it is new.
+/// A deleted confidential target keeps its restriction (`confidential`), so deleting and
+/// restoring it is neither.
+fn newly_confidential(
+    acl: Option<&scatter_actors::acl::Acl>,
+    previous: Option<&scatter_actors::acl::Acl>,
+    at: scatter_actors::Timestamp,
+) -> bool {
+    use scatter_actors::acl::{Acl, READ, ReadKind};
+    let confidential = |a: &&Acl| match &a.confidential {
+        Some(kept) => kept.active_at(at),
+        None => {
+            a.read_kind == Some(ReadKind::Confidential)
+                && a.restrictions.get(READ).is_some_and(|r| r.active_at(at))
+        }
+    };
+    let talk = |a: &Acl| {
+        if a.confidential.is_some() {
+            a.confidential_talk
+        } else {
+            a.talk
+        }
+    };
+    let Some(a) = acl.filter(confidential) else {
+        return false;
+    };
+    previous
+        .filter(confidential)
+        .is_none_or(|p| (talk(a) && !talk(p)) || a.members.iter().any(|m| !p.members.contains(m)))
+}
+
 /// An ACL record as the log event of 09 §4.3: `protect/protect`, `protect/modify` or
 /// `protect/unprotect`; `delete/delete` or `delete/restore`; `delete/revision` for a
 /// `record` target; `suppress/…` when the writer marked the record a suppression; and
@@ -933,7 +1020,6 @@ async fn acl_columns(cx: &PgCx, record: &Record) -> Result<Columns, String> {
         .map(|(_, r)| decode(&r))
         .transpose()?
         .flatten();
-    let about = acl.as_ref().or(previous.as_ref());
     let (log_type, log_action) = acl_event(
         &target,
         acl.as_ref(),
@@ -971,12 +1057,11 @@ async fn acl_columns(cx: &PgCx, record: &Record) -> Result<Columns, String> {
             member: None,
         },
     };
-    let mut params = serde_json::json!({
-        "restrictions": acl.as_ref().map(|a| &a.restrictions),
-        "previous": previous.as_ref().map(|a| &a.restrictions),
-        "parts": about.map(|a| &a.parts),
-        "talk": about.is_some_and(|a| a.talk),
-    });
+    let mut params = acl_params(
+        acl.as_ref(),
+        previous.as_ref(),
+        scatter_actors::Timestamp(h.appended_at),
+    );
     // A revision-deletion event names its record; what the record was about goes in `of`,
     // so that the event is restricted with that page or entity (09 §6.5, §5.3).
     if let AclTarget::Record { partition, offset } = &target
@@ -1587,10 +1672,107 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for ActivityProjection {
     }
 }
 
+/// Sets a record's visibility bits on its row, for the moderation projection, which works
+/// them out from the record's ACL (09 §6).
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn set_visibility(
+    cx: &PgCx,
+    tenant: &str,
+    partition: i64,
+    offset: i64,
+    visibility: i16,
+) -> Result<u64, String> {
+    cx.execute(
+        "UPDATE view.activity SET visibility = $4
+         WHERE tenant = $1 AND partition = $2 AND \"offset\" = $3",
+        &[&tenant, &partition, &offset, &visibility],
+    )
+    .await
+    .map_err(|e| sql(&e))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    // 09 §9.7; 0118 A24, A25: an ACL record withdraws dumps when it puts something behind
+    // a confidential restriction that was not behind one before.
+    #[test]
+    fn a_new_confidential_restriction_is_told_from_one_written_again() {
+        use scatter_actors::Timestamp;
+        let acl = |v: serde_json::Value| -> scatter_actors::acl::Acl {
+            serde_json::from_value(v).unwrap()
+        };
+        let page = |talk: bool, expires: Option<u64>| {
+            let mut read = json!({"group": "board"});
+            if let Some(e) = expires {
+                read["expires"] = json!(e);
+            }
+            acl(json!({
+                "target": "acl:page:7",
+                "restrictions": {"read": read},
+                "read_kind": "confidential",
+                "talk": talk,
+            }))
+        };
+        let at = Timestamp(2_000);
+        let new = |a: &scatter_actors::acl::Acl, p: Option<&scatter_actors::acl::Acl>| {
+            newly_confidential(Some(a), p, at)
+        };
+        // New, and over a restriction that is not confidential.
+        assert!(new(&page(false, None), None));
+        let edit =
+            acl(json!({"target": "acl:page:7", "restrictions": {"edit": {"group": "board"}}}));
+        assert!(new(&page(false, None), Some(&edit)));
+        // Written again, or its group changed: nothing new is behind it.
+        assert!(!new(&page(false, None), Some(&page(false, None))));
+        let other = acl(json!({
+            "target": "acl:page:7",
+            "restrictions": {"read": {"group": "vault"}},
+            "read_kind": "confidential",
+        }));
+        assert!(!new(&other, Some(&page(false, None))));
+        // It newly takes the talk page; giving the talk page back is not new.
+        assert!(new(&page(true, None), Some(&page(false, None))));
+        assert!(!new(&page(false, None), Some(&page(true, None))));
+        // The one before had lapsed, so the page was public in between.
+        assert!(new(&page(false, None), Some(&page(false, Some(1_000)))));
+        assert!(!new(&page(false, None), Some(&page(false, Some(3_000)))));
+        // A set gained a member; losing one is not new.
+        let set = |members: serde_json::Value| {
+            acl(json!({
+                "target": "acl:set:3",
+                "restrictions": {"read": {"group": "board"}},
+                "read_kind": "confidential",
+                "members": members,
+            }))
+        };
+        let one = json!([{"kind": "page", "id": 1}]);
+        let two = json!([{"kind": "page", "id": 1}, {"kind": "entity", "id": "Q2"}]);
+        assert!(new(&set(two.clone()), Some(&set(one.clone()))));
+        assert!(!new(&set(one), Some(&set(two))));
+        // A moderation restriction, and the retiring of a confidential one, are neither.
+        let deleted = acl(json!({
+            "target": "acl:page:7",
+            "restrictions": {"read": {"group": "sysop"}},
+            "read_kind": "moderation",
+        }));
+        assert!(!new(&deleted, None));
+        assert!(!newly_confidential(None, Some(&page(false, None)), at));
+        // A confidential page deleted keeps its restriction, and restored is as it was.
+        let kept = acl(json!({
+            "target": "acl:page:7",
+            "restrictions": {"read": {"group": "sysop"}},
+            "read_kind": "moderation",
+            "confidential": {"group": "board"},
+        }));
+        assert!(!new(&kept, Some(&page(false, None))));
+        assert!(!new(&page(false, None), Some(&kept)));
+    }
 
     // 0107 §3: a row with a log type and action reports `type/action`; an edit row does not.
     #[test]

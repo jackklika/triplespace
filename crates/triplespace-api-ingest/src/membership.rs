@@ -78,17 +78,13 @@ pub struct Changed {
 
 /// The groups `account` is in on `tenant` now, explicit memberships only.
 pub async fn current(cx: &PgCx, tenant: &str, account: &str) -> Result<BTreeSet<String>, String> {
-    let rows = cx
-        .conn()
-        .query(
-            "SELECT \"group\" FROM view.membership
-             WHERE tenant = $1 AND actor_key = $2 AND layer = 'tenant'
-               AND (expires IS NULL OR expires > $3)",
-            &[&tenant, &account, &now_db()],
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(rows.iter().map(|r| r.get(0)).collect())
+    Ok(
+        triplespace_projections::queries::actors::explicit_groups(cx, tenant, account, now_db())
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .collect(),
+    )
 }
 
 fn now_db() -> i64 {
@@ -102,16 +98,13 @@ fn now_db() -> i64 {
 
 /// The groups with a current explicit member on the tenant.
 pub async fn populated(cx: &PgCx, tenant: &str) -> Result<BTreeSet<String>, String> {
-    let rows = cx
-        .conn()
-        .query(
-            "SELECT DISTINCT \"group\" FROM view.membership
-             WHERE tenant = $1 AND layer = 'tenant' AND (expires IS NULL OR expires > $2)",
-            &[&tenant, &now_db()],
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(rows.iter().map(|r| r.get(0)).collect())
+    Ok(
+        triplespace_projections::queries::actors::populated_groups(cx, tenant, now_db())
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .collect(),
+    )
 }
 
 /// Who may write: an evaluated actor, or an instance act from the command line, which
@@ -174,17 +167,10 @@ pub async fn change(
     }
     // The last owner (09 §3.6).
     if out.removed.iter().any(|g| g == OWNER) && matches!(writer, Writer::Actor(_)) {
-        let owners = cx
-            .conn()
-            .query_one(
-                "SELECT count(*) FROM view.membership
-                 WHERE tenant = $1 AND \"group\" = $2 AND layer = 'tenant'
-                   AND (expires IS NULL OR expires > $3)",
-                &[&tenant, &OWNER, &now_db()],
-            )
-            .await
-            .map_err(store_err)?
-            .get::<_, i64>(0);
+        let owners =
+            triplespace_projections::queries::actors::member_count(cx, tenant, OWNER, now_db())
+                .await
+                .map_err(store_err)?;
         if owners <= 1 {
             for g in &out.added {
                 groups_with_members.insert(g.clone());

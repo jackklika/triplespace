@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-30
-- **Updated:** 2026-12-28 (A45)
+- **Updated:** 2026-12-28 (A46)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0019](0019-discussions.md), [0021](0021-notifications.md), [0028](0028-tenancy-policy.md), [0034](0034-frontend-stack.md), [0038](0038-page-metadata-and-categories.md), [0039](0039-files-and-media.md), [0040](0040-instance-prerogatives.md)
 
@@ -527,3 +527,12 @@ Replaced text: 03 §4.10, the table's columns and the sentence on `articles`.
 - **Summary:** The XML of `Special:Export`, `POST /export`, the export job and `action=query&export` writes what only Triplespace has as what MediaWiki or Wikibase has in its place, always: before, a page of a model MediaWiki does not have, or an item that named another wiki's property, stopped the importer. Other wikis' entities are written as stand-ins, where they were left out, and talk pages as wikitext, where they were left out or, with `threads`, written with models an importer refuses. `threads` is gone. `records` is unchanged. Chapter text: 21 §4.2, 08 §6.10.
 
 Replaced text: 21 §4.2, the paragraphs on foreign entities and on what is not in the XML.
+
+### A46. An erasure recomputes the reports' entries in its own unit of work
+
+- **Date:** 2026-12-23
+- **Source:** Direct: Claude, while building 0126 §3, 2026-12-23; unconfirmed
+- **Change:** amends §4.3
+- **Summary:** The `report` projection's entries are recomputed in one write's transaction after all: an erasure's, for the titles and categories that the rows it takes named (0126 A7). §4.3 had every recomputation in the projection's own queue and in no write's transaction, which left a title that only an erased text named in Special:WantedPages until the worker ran, and for a page erased whole, where nothing was queued, until something else touched the title. Every other write queues as before. Chapter text: 21 §2.3.
+
+Replaced text: 21 §2.3.

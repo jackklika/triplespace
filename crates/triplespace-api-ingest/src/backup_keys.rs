@@ -43,23 +43,16 @@ pub struct Registered {
 ///
 /// The store's, or a record whose content is not a set.
 pub async fn current<C: GenericClient>(client: &C) -> Result<Option<Registered>, String> {
-    let row = client
-        .query_opt(
-            "SELECT config, \"offset\", actor FROM view.registry
-             WHERE tenant = '' AND kind = $1 AND code = $2",
-            &[&KIND, &CODE],
-        )
+    let row = triplespace_projections::queries::registry::instance_entry(client, KIND, CODE)
         .await
         .map_err(|e| e.to_string())?;
-    let Some(row) = row else {
+    let Some((config, offset, actor)) = row else {
         return Ok(None);
     };
-    let config: serde_json::Value = row.get(0);
-    let offset: i64 = row.get(1);
     Ok(Some(Registered {
         set: KeySet::from_json(&config).map_err(|e| e.to_string())?,
         offset: u64::try_from(offset).map_err(|e| e.to_string())?,
-        actor: row.get::<_, Option<String>>(2).unwrap_or_default(),
+        actor: actor.unwrap_or_default(),
     }))
 }
 
@@ -76,16 +69,9 @@ pub async fn has_owner<C: GenericClient>(client: &C) -> Result<bool, String> {
     else {
         return Ok(false);
     };
-    let row = client
-        .query_one(
-            "SELECT EXISTS (SELECT 1 FROM view.membership
-                            WHERE tenant = $1 AND \"group\" = 'owner'
-                              AND (expires IS NULL OR expires > (extract(epoch FROM now()) * 1e6)::bigint))",
-            &[&primary],
-        )
+    triplespace_projections::queries::actors::has_owner(client, &primary)
         .await
-        .map_err(|e| e.to_string())?;
-    Ok(row.get(0))
+        .map_err(|e| e.to_string())
 }
 
 /// Appends the record that registers `set`, as `actor`, in the caller's unit of work, and

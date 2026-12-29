@@ -16,7 +16,7 @@
 //! bytes out of the views (12 §5.2; 0039 A23). [`erase_subject`] takes every revision of
 //! an entity or a page, a file page's versions with it, or every record of a thread,
 //! whose shell stays unless `content` is named
-//! with the rest, which takes the thread whole (0006 A64). [`append_erase`] is the mechanism
+//! with the rest, which takes the thread whole (0006 A64). `append_erase` is the mechanism
 //! alone, for a caller that erases its own kind of record and keeps its own views, as
 //! unlinking an account does with its binding (`crate::accounts`).
 //!
@@ -32,6 +32,8 @@ use scatter_log::store::{Draft, StoreError};
 use scatter_projection::{Budget, Pipeline};
 use scatter_threads::{PAYLOAD_THREAD, ThreadOp};
 use scatter_wikibase_model::id::EntityId;
+use triplespace_accounts::logins::PAYLOAD_LOGIN;
+use triplespace_accounts::password::PAYLOAD_BINDING;
 use triplespace_projections::PgCx;
 use triplespace_projections::common::{
     PAYLOAD_CHANGESET, header_key_for, partition_info, partition_of,
@@ -126,6 +128,26 @@ pub enum EraseError {
         "a thread's content goes only with its text, comment and attestation, so that the thread is gone; name all four, or name no parts and its shell stays"
     )]
     ThreadContent,
+    /// An actor record, whose name and raw value leave by vanishing alone (0010 A6).
+    #[error(
+        "the record at offset {0} is an account's; an account's name leaves by vanishing, not by erasure"
+    )]
+    Actor(u64),
+    /// More than the comment of a record that stands whole: a block, a membership, an ACL,
+    /// a group, a signing key or another act, which a rebuild must still read.
+    #[error(
+        "the record at offset {0} is an act, which stands whole so that a rebuild reads who it blocked, grouped or restricted; only its comment is erased"
+    )]
+    Act(u64),
+    /// The content of a config record the instance set on the tenant, a template or a lock.
+    #[error(
+        "the config record at offset {0} was set by the instance on this wiki; its content is not erased here"
+    )]
+    InstanceAct(u64),
+    /// A config record's attestation without its content: the entry would keep its value
+    /// and lose who set it and by what authority.
+    #[error("the attestation of the config record at offset {0} goes only with its content")]
+    Authority(u64),
     /// A part this payload does not have.
     #[error("this record has no part named {0}")]
     Part(String),
@@ -178,6 +200,9 @@ pub struct Erased {
     pub parts: Vec<String>,
     /// What the views were brought to.
     pub rederived: Rederived,
+    /// The records that lost parts with a target, in the same partition: the creation
+    /// of a description page whose first upload was erased (0126 A29).
+    pub also: Vec<Also>,
 }
 
 /// The parts' indices that `erase` names: the core parts where it names none.
@@ -243,7 +268,8 @@ pub async fn check(
     let info = partition_info(cx, partition)
         .await
         .map_err(|_| EraseError::Partition)?;
-    if info.tenant != tenant || !reached(&info.name) {
+    let acts = matches!(info.name.as_str(), "actors" | "log" | "config");
+    if info.tenant != tenant || !(reached(&info.name) || acts) {
         return Err(EraseError::Partition);
     }
     if !reasons(cx, tenant).await?.contains(&erase.reason) {
@@ -251,6 +277,9 @@ pub async fn check(
     }
     if matches!(erase.targets, Targets::Key(_)) {
         return Err(EraseError::KeyTarget);
+    }
+    if acts {
+        return check_acts(cx, partition, erase).await;
     }
     let pages = info.name == "pages";
     let offsets = erase.offsets();
@@ -321,6 +350,87 @@ pub async fn check(
     Ok(erase)
 }
 
+/// Whether a record is a config record an erasure may take the content of: any but a
+/// group's, which is an act.
+fn setting(record: &Record) -> bool {
+    let h = record.header();
+    h.payload_type == scatter_log::registry::PAYLOAD_CONFIG
+        && !h.key.as_deref().is_some_and(|k| k.starts_with("group:"))
+}
+
+/// [`check`] for the tenant's `actors`, `log` and `config` partitions, whose records are
+/// accounts, acts and settings (03 §9.10; 0126 A29). An actor record is refused: an account's name leaves by
+/// vanishing. A config record other than a group's may lose its content, and its entry
+/// then falls back to the newest record that survives; one the instance set on the tenant
+/// keeps its content, and its attestation goes only with its content. Every other record
+/// stands whole, a block, a membership, an ACL, a group, a signing key, a job's event,
+/// and may lose its comment alone; where no part is named and a target is such a record,
+/// the comment is what goes. A job's event that carries rejected lines may lose its content
+/// as well (0126 A32): the event of the lines alone, or an older finish that held them,
+/// whose job then stays closed with no counts.
+async fn check_acts(cx: &PgCx, partition: u64, erase: &Erase) -> Result<Erase, EraseError> {
+    let offsets = erase.offsets();
+    if offsets.is_empty() {
+        return Err(EraseError::Empty);
+    }
+    let mut records = Vec::with_capacity(offsets.len());
+    for &offset in &offsets {
+        let slot = match scatter_log_postgres::log::read(cx, partition, offset).await {
+            Ok(s) => s,
+            Err(StoreError::NoOffset { .. } | StoreError::Compacted { .. }) => {
+                return Err(EraseError::NoRecord(offset));
+            }
+            Err(e) => return Err(store_error(e)),
+        };
+        let Some(record) = slot.record() else {
+            return Err(EraseError::NoRecord(offset));
+        };
+        if record.header().payload_type == triplespace_projections::actors::payload::ACTOR {
+            return Err(EraseError::Actor(offset));
+        }
+        records.push((offset, record.clone()));
+    }
+    let mut erase = erase.clone();
+    if erase.parts.is_none() && !records.iter().all(|(_, r)| setting(r)) {
+        erase.parts = Some(vec!["comment".to_string()]);
+    }
+    let parts = indices(&erase)?;
+    if parts.is_empty() {
+        return Err(EraseError::Empty);
+    }
+    for (offset, record) in &records {
+        let offset = *offset;
+        let held = record.body().parts().len();
+        if let Some(&p) = parts.iter().find(|&&p| p >= held) {
+            let name = erase
+                .part_names()
+                .into_iter()
+                .find(|n| part_index(n) == Some(p))
+                .unwrap_or_default();
+            return Err(EraseError::Part(name));
+        }
+        if !setting(record) {
+            // A job's event that carries rejected lines may lose its content too, and
+            // nothing else stands on its attestation's absence (0126 A29, A32).
+            let lines = triplespace_projections::jobs::carries_rejects(record);
+            if parts
+                .iter()
+                .any(|p| *p != COMMENT && !(lines && *p == CONTENT))
+            {
+                return Err(EraseError::Act(offset));
+            }
+            continue;
+        }
+        if parts.contains(&CONTENT) && triplespace_projections::registry::instance_act(record) {
+            return Err(EraseError::InstanceAct(offset));
+        }
+        if parts.contains(&ATTESTATION) && !parts.contains(&CONTENT) {
+            return Err(EraseError::Authority(offset));
+        }
+    }
+    Ok(erase)
+}
+
 /// Whether a thread record's attestation holds what the server minted for the thread (14
 /// §1.5): every operation's but a `post`'s and an `edit`'s, which mint nothing. Erasing it
 /// would take the thread's title or its place on a talk page with it (0019 A43).
@@ -353,12 +463,14 @@ pub struct Append<'a> {
 /// Appends an `erase` record and erases its targets' parts, recording the `erase` record
 /// as what erased them (01 §5.2). The record carries no key, even when it names one: a
 /// key's newest record is what an edit's base offset is checked against (0006 §8), which
-/// an erasure must not move (0006 A39). The views are the caller's.
+/// an erasure must not move (0006 A39). The views are the caller's, and the caller is one
+/// of this module's entry points: nothing outside it appends an `erase` record (03 §9.10).
 ///
 /// # Errors
 ///
 /// The store's.
-pub async fn append_erase(
+// 0126 §2 (A6): private to this module.
+async fn append_erase(
     store: &PgIngest,
     pipeline: &Pipeline<PgIngest>,
     cx: &mut PgCx,
@@ -390,8 +502,102 @@ pub async fn append_erase(
     Ok(at)
 }
 
+/// Takes the entities an erasure composed again out of the tenant's update stream, in
+/// the erasure's unit of work (02 §6.3; 03 §9.10): what the stream stored of them held
+/// what was erased.
+async fn withdraw(cx: &PgCx, tenant: &str, rederived: &Rederived) -> Result<(), EraseError> {
+    triplespace_rdf::updates::erased(cx, tenant, &rederived.recomposed)
+        .await
+        .map_err(EraseError::Store)?;
+    // The stream's rows went after the re-derivation queued its tables (01 §5.2).
+    triplespace_projections::erasure::vacuum(cx)
+        .await
+        .map_err(EraseError::Store)?;
+    Ok(())
+}
+
+/// Erases one record whole, for the service that wrote it: an account's binding, a link
+/// or a login's record, which their holder removes (03 §9.10; 0126 §2). No route's checks apply, since the
+/// record is the caller's own to take; the `erase` record is appended, the record's three
+/// core parts are erased, and the views are brought to what a rebuild would derive
+/// ([`rederive`]), with the purges and the VACUUM an edit's erasure queues, in the
+/// caller's unit of work. The row the service keeps for the record goes with it, and the
+/// caller deletes nothing: a link's row of `view.account_link` in the re-derivation, and
+/// a binding's of `private.binding` and a login's of `private.login` here
+/// ([`triplespace_accounts::bindings::erased`], [`triplespace_accounts::logins::erased`]),
+/// which is why those are erased on a connection that may write `private`.
+///
+/// # Errors
+///
+/// The store's or a projection's; the caller rolls back.
+pub async fn erase_own_record(
+    store: &PgIngest,
+    pipeline: &Pipeline<PgIngest>,
+    cx: &mut PgCx,
+    record: (u64, u64),
+    authority: &str,
+    actor: &str,
+    now: u64,
+) -> Result<Erased, EraseError> {
+    let (partition, target) = record;
+    let erase = Erase {
+        targets: Targets::Offsets(vec![target]),
+        parts: None,
+        reason: "privacy".into(),
+        authority: authority.into(),
+    };
+    let offset = append_erase(
+        store,
+        pipeline,
+        cx,
+        Append {
+            partition,
+            erase: &erase,
+            targets: &[(target, vec![CONTENT, COMMENT, ATTESTATION])],
+            page_id: None,
+            comment: None,
+            actor,
+            now,
+        },
+    )
+    .await?;
+    let tenant = partition_info(&*cx, partition)
+        .await
+        .map_err(EraseError::Store)?
+        .tenant;
+    // Boxed: the re-derivation's future is large, and this one is held by every future
+    // that can remove a link or a binding, which is most of the write path's.
+    let rederived = Box::pin(rederive(cx, &tenant, partition, &[target], offset))
+        .await
+        .map_err(EraseError::Store)?;
+    // The handler of `private.binding` (0126 §2): the row that pointed at the record. It
+    // is asked for a binding record alone, since a link's erasure runs on a connection
+    // that may not touch `private`.
+    let slot = scatter_log_postgres::log::read(&*cx, partition, target)
+        .await
+        .map_err(store_error)?;
+    let kind = slot.record().map(|r| r.header().payload_type.clone());
+    if kind.as_deref() == Some(PAYLOAD_BINDING) {
+        triplespace_accounts::bindings::erased(cx.conn(), partition, target)
+            .await
+            .map_err(store_error)?;
+    }
+    // And of `private.login` (0089 A9): the row goes with the newest record of its login.
+    if kind.as_deref() == Some(PAYLOAD_LOGIN) {
+        triplespace_accounts::logins::erased(cx.conn(), partition, target)
+            .await
+            .map_err(store_error)?;
+    }
+    Ok(Erased {
+        offset,
+        parts: erase.part_names(),
+        rederived,
+        also: Vec::new(),
+    })
+}
+
 /// Erases what `erase` names in `partition` of `tenant`, as the erase route asks
-/// ([`check`], then [`append_erase`]), and brings the views to what a rebuild would derive
+/// ([`check`], then `append_erase`), and brings the views to what a rebuild would derive
 /// ([`rederive`]), all in the caller's unit of work.
 ///
 /// # Errors
@@ -431,14 +637,148 @@ pub async fn erase(
         },
     )
     .await?;
-    let rederived = rederive(cx, tenant, partition, &erase.offsets(), offset)
+    let mut rederived = rederive(cx, tenant, partition, &erase.offsets(), offset)
         .await
         .map_err(EraseError::Store)?;
+    withdraw(cx, tenant, &rederived).await?;
+    // A first upload wrote its comment into the page's creation record too (12 §3.1):
+    // that record's comment goes with the version's, and its text where the text is the
+    // comment (0126 A29, A36).
+    let also = if parts.contains(&COMMENT) {
+        creations(cx, tenant, partition, &erase.offsets()).await?
+    } else {
+        Vec::new()
+    };
+    for creation in &also {
+        let comments = Erase {
+            targets: Targets::Offsets(vec![creation.offset]),
+            parts: Some(creation.parts.iter().map(|p| (*p).to_string()).collect()),
+            reason: erase.reason.clone(),
+            authority: erase.authority.clone(),
+        };
+        let targets = [(creation.offset, indices(&comments)?)];
+        let at = append_erase(
+            store,
+            pipeline,
+            cx,
+            Append {
+                partition,
+                erase: &comments,
+                targets: &targets,
+                page_id: None,
+                comment,
+                actor,
+                now,
+            },
+        )
+        .await?;
+        let more = rederive(cx, tenant, partition, &[creation.offset], at)
+            .await
+            .map_err(EraseError::Store)?;
+        withdraw(cx, tenant, &more).await?;
+        rederived.tags.extend(more.tags);
+        rederived.recomposed.extend(more.recomposed);
+        rederived.partners.extend(more.partners);
+    }
     Ok(Erased {
         offset,
         parts: erase.part_names(),
         rederived,
+        also,
     })
+}
+
+/// A record that loses parts with an erasure's target (0126 A29): the creation of a
+/// description page whose first upload was erased.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Also {
+    /// Its offset in the target's partition.
+    pub offset: u64,
+    /// The parts it lost, by name.
+    pub parts: Vec<&'static str>,
+    /// Parts that hold the same words and stay, by name: the text of the page's latest
+    /// revision, which is erased once the page is edited (01 §5.1).
+    pub kept: Vec<&'static str>,
+}
+
+/// The creation records whose comment is the comment of a first upload among `offsets`
+/// (0126 A29; 12 §3.1): for each upload record that is the first under its page's key,
+/// the page record written just before it in the same request, where that record still
+/// has a comment. A page created before its first upload has a comment of its own, which
+/// stays. Where the upload gave no `text` the comment is the record's text as well: that
+/// goes too (0126 A36), unless it is the text of the page's latest revision, which no
+/// erasure takes (`ts-erase-current`) and which is then named as kept.
+///
+/// 0126 §2 (A35, A36).
+async fn creations(
+    cx: &PgCx,
+    tenant: &str,
+    partition: u64,
+    offsets: &[u64],
+) -> Result<Vec<Also>, EraseError> {
+    let mut out: Vec<Also> = Vec::new();
+    for &offset in offsets {
+        let slot = scatter_log_postgres::log::read(cx, partition, offset)
+            .await
+            .map_err(store_error)?;
+        let Some(record) = slot.record() else {
+            continue;
+        };
+        let h = record.header();
+        if h.payload_type != UPLOAD {
+            continue;
+        }
+        let Some(key) = h.key.as_deref() else {
+            continue;
+        };
+        let records = scatter_log_postgres::log::read_by_key(cx, partition, key)
+            .await
+            .map_err(store_error)?;
+        if records.len() < 2 || records[1].0 != offset {
+            continue;
+        }
+        let (before, creation) = &records[0];
+        let c = creation.header();
+        let comment = creation.body().comment();
+        if c.payload_type != scatter_pages::PAYLOAD_PAGE
+            || c.appended_at != h.appended_at
+            || comment.is_erased()
+            || offsets.contains(before)
+            || out.iter().any(|a| a.offset == *before)
+        {
+            continue;
+        }
+        let mut also = Also {
+            offset: *before,
+            parts: vec!["comment"],
+            kept: Vec::new(),
+        };
+        let same_text = creation
+            .body()
+            .parts()
+            .get(scatter_pages::TEXT_PART)
+            .is_some_and(|text| {
+                matches!(
+                    (text.value(), comment.value()),
+                    (Ok(Some(t)), Ok(Some(c))) if t.as_text().is_some() && t == c
+                )
+            });
+        if same_text {
+            let current = match c.page_id {
+                Some(page) => current_page_revision(cx, tenant, page, *before)
+                    .await
+                    .map_err(store_error)?,
+                None => false,
+            };
+            if current {
+                also.kept.push("text");
+            } else {
+                also.parts.insert(0, "text");
+            }
+        }
+        out.push(also);
+    }
+    Ok(out)
 }
 
 /// What an erasure by subject takes (0006 A39): every revision of one entity or page.
@@ -562,6 +902,7 @@ pub async fn erase_subject(
     let rederived = rederive(cx, tenant, partition, &offsets, offset)
         .await
         .map_err(EraseError::Store)?;
+    withdraw(cx, tenant, &rederived).await?;
     if let Some(page) = page_id
         && indices.contains(&CONTENT)
     {
@@ -573,6 +914,7 @@ pub async fn erase_subject(
         offset,
         parts: names,
         rederived,
+        also: Vec::new(),
     })
 }
 
@@ -719,10 +1061,34 @@ pub async fn erase_mirror(
         let rederived = rederive_mirror(cx, partition, id, &offsets, offset)
             .await
             .map_err(EraseError::Store)?;
+        // The shared stream and each tenant's that showed the entity (02 §6.3), and so
+        // for every shared entity the takedown composed again: a partner of its cluster
+        // and a target of its rules held its content (0126 A22).
+        let mut shared = vec![id.as_str().to_string()];
+        for other in &rederived.recomposed {
+            if !shared.contains(other) {
+                shared.push(other.clone());
+            }
+        }
+        for sid in &shared {
+            triplespace_rdf::updates::erased_shared(cx, sid)
+                .await
+                .map_err(EraseError::Store)?;
+        }
+        // And a tenant's own entities that were in a cluster of the tenant's with it.
+        for (tenant, ids) in &rederived.partners {
+            triplespace_rdf::updates::erased(cx, tenant, ids)
+                .await
+                .map_err(EraseError::Store)?;
+        }
+        triplespace_projections::erasure::vacuum(cx)
+            .await
+            .map_err(EraseError::Store)?;
         Some(Erased {
             offset,
             parts: erase.part_names(),
             rederived,
+            also: Vec::new(),
         })
     };
     let hold = append_hold(
@@ -921,6 +1287,7 @@ async fn erase_thread(
         offset,
         parts: names,
         rederived,
+        also: Vec::new(),
     })
 }
 

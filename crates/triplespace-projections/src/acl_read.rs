@@ -33,8 +33,8 @@
 //!   a restriction on it or on what encloses it refuses the principal (0056 §5; 09 §5.3),
 //!   with which of that is removed and not absent ([`Hidden::removed`]), for the reads
 //!   that list, count, link and look up pages by title, ID or revision.
-//! - [`hidden_actors`]: which of some actors' names a principal may not see, because a
-//!   username-hiding `actor` ACL it does not satisfy is in force (09 §6.3).
+//! - [`Viewer::hidden_names`]: which of some actors' names the viewer may not see, because
+//!   a username-hiding `actor` ACL it does not satisfy is in force (09 §6.3).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -1214,7 +1214,10 @@ impl Viewer {
         Ok(self.decide(&entity_chain(client, &self.tenant, id, held).await?))
     }
 
-    /// Which of these actors' names the viewer may not see ([`hidden_actors`]).
+    /// Which of these actors' names the viewer may not see (09 §6.3), of its tenant at its
+    /// instant: the one place a caller outside this crate learns it (09 §9.9). It is for
+    /// what is withheld by its author, a record's parts or a field that names them; a
+    /// response that writes an actor takes a [`crate::shown::ShownActor`] instead.
     ///
     /// # Errors
     ///
@@ -1224,14 +1227,7 @@ impl Viewer {
         client: &C,
         keys: &[String],
     ) -> Result<std::collections::HashSet<String>, String> {
-        hidden_actors(
-            client,
-            &self.tenant,
-            keys,
-            |g| self.who.reads_in(g),
-            self.at,
-        )
-        .await
+        hidden_actors(client, &self.tenant, keys, |g| self.reads_in(g), self.at).await
     }
 }
 
@@ -1387,8 +1383,10 @@ pub async fn tenant_readable<C: Partitions>(
 /// whose `read` restriction is in force at `at` and names a group `reads` does not pass
 /// (09 §6.3). The decision is made per request from the ACL, so the
 /// suppression group keeps seeing the name and an expired hide lapses by itself. Asked
-/// for the actors of the rows being served, never the tenant's whole list.
-pub async fn hidden_actors<C: PgClient>(
+/// for the actors of the rows being served, never the tenant's whole list. It is this
+/// crate's alone: a caller outside asks its viewer ([`Viewer::hidden_names`],
+/// [`Viewer::actors`]), so that the question has one answer (09 §9.9; 0128 §1).
+pub(crate) async fn hidden_actors<C: PgClient>(
     client: &C,
     tenant: &str,
     keys: &[String],
@@ -1414,6 +1412,41 @@ pub async fn hidden_actors<C: PgClient>(
             .read_restrictions_at(at)
             .any(|(_, r)| !r.group.as_deref().is_some_and(&reads));
         if refused && let Some(actor) = key.strip_prefix("acl:actor:") {
+            out.insert(actor.to_string());
+        }
+    }
+    Ok(out)
+}
+
+/// Which of these actors another tenant of the instance hides at `at`: those with an
+/// `actor` ACL there whose `read` restriction is in force, whatever group it names. It is
+/// asked for keys this tenant has no row for, which are another tenant's accounts where
+/// they are anyone's: a principal's groups here are not that tenant's, so none passes its
+/// restriction, and the account is shown to nobody outside it (09 §9.9; 0128 A9).
+pub(crate) async fn hidden_elsewhere<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    keys: &[String],
+    at: Timestamp,
+) -> Result<std::collections::HashSet<String>, String> {
+    if keys.is_empty() {
+        return Ok(std::collections::HashSet::new());
+    }
+    let targets: Vec<String> = keys.iter().map(|k| format!("acl:actor:{k}")).collect();
+    let rows = client
+        .query(
+            "SELECT target, restrictions, read_kind, extra FROM view.acl
+             WHERE tenant NOT IN ($1, '') AND target = ANY($2)",
+            &[&tenant, &targets],
+        )
+        .await
+        .map_err(|e| sql(&e))?;
+    let mut out = std::collections::HashSet::new();
+    for r in &rows {
+        let (key, acl) = acl_of(r)?;
+        if acl.read_restrictions_at(at).next().is_some()
+            && let Some(actor) = key.strip_prefix("acl:actor:")
+        {
             out.insert(actor.to_string());
         }
     }
@@ -1842,61 +1875,188 @@ pub async fn held_entity_chain<C: Partitions>(
     entity_chain(client, tenant, id, &held).await
 }
 
-/// A suppression as a dump is tested against it (09 §9.7; 0118 A6): the instants between
-/// which a dump could hold what it suppressed, as dump names (`YYYYMMDDTHHMMSSZ`), which
-/// sort as their instants do.
+/// A place in the log: a partition and an offset in it.
+pub type Place = (u64, u64);
+
+/// What withdraws a dump, as a dump is tested against it (09 §9.7; 0118 A6, A13, A24,
+/// A26): the record that suppressed, erased, took down or put behind a confidential
+/// restriction, and the earliest record it reaches, each as a place in the log and, for
+/// a dump that does not say what its snapshot saw, as an instant.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Suppression {
-    /// When the suppressed record was written, where the suppression is of one record
-    /// and the record has an activity row; `None` for any other target, which a dump of
-    /// any age could hold.
-    pub since: Option<String>,
-    /// When it was suppressed.
+pub struct Withdrawal {
+    /// The record that suppressed, erased, restricted or held.
+    pub by: Place,
+    /// The earliest record it reaches, where what it reaches is records of one partition
+    /// from one offset on: the record a suppression names, the earliest an erasure
+    /// names, and the partition's first for an erasure by a key and for a takedown.
+    /// `None` for any other target, which a dump of any age could hold.
+    pub reaches: Option<Place>,
+    /// When `by` was written, as a dump name (`YYYYMMDDTHHMMSSZ`), which sorts as its
+    /// instant does.
     pub at: String,
+    /// When the earliest record was written, likewise, where the activity table says:
+    /// one record suppressed, or every record an erasure names. `None` for any other
+    /// target.
+    pub since: Option<String>,
 }
 
-/// The tenant's suppressions written at or after the instant the dump `oldest` shows, the
-/// only ones a kept dump can predate. A hidden username counts; its unhiding does not, nor
-/// does the lifting of a record's suppression (0118 A18): a dump taken while the record
-/// was suppressed holds none of it, and the ones taken before are withdrawn already.
-pub async fn suppressions_since<C: PgClient>(
+impl Withdrawal {
+    /// Whether it withdraws the dump `name`, whose snapshot saw `seen`: for each
+    /// partition the dump names, how many records of it (0118 A26). A dump is withdrawn
+    /// by a record it did not see that reaches a record it saw; a partition it does not
+    /// name is one it saw nothing of. The clock is not asked: a record's time is set
+    /// before its transaction commits, so a dump may be named after a record it did not
+    /// see.
+    ///
+    /// A dump written before dumps said what they saw (`None`) is held to the clock, as
+    /// such dumps were: taken at or before the second of `at`, and at or after the
+    /// second of `since` where there is one.
+    #[must_use]
+    pub fn withdraws(
+        &self,
+        name: &str,
+        seen: Option<&std::collections::BTreeMap<u64, u64>>,
+    ) -> bool {
+        let Some(seen) = seen else {
+            return name <= self.at.as_str()
+                && self.since.as_deref().is_none_or(|since| since <= name);
+        };
+        let saw = |(partition, offset): Place| seen.get(&partition).is_some_and(|n| *n > offset);
+        !saw(self.by) && self.reaches.is_none_or(saw)
+    }
+}
+
+/// Where [`withdrawals`] looks, which is as far back as a kept dump could need.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Kept<'a> {
+    /// The oldest dump that does not say what its snapshot saw, by its name: the records
+    /// written at or after its instant are read for it. `None` where every dump says.
+    pub oldest: Option<&'a str>,
+    /// For each of the tenant's partitions, the fewest records of it that a dump which
+    /// says what it saw did see: the records from there on are read. Empty where no
+    /// dump says.
+    pub fewest: &'a [Place],
+    /// The graphs whose records a dump holds. An erasure of another partition's records
+    /// reaches nothing in a dump and withdraws none (0118 A26).
+    pub held: &'a [&'a str],
+}
+
+/// What withdraws a dump of the tenant, as far back as `kept` says (09 §9.7):
+///
+/// - a suppression. A hidden username counts; its unhiding does not, nor does the lifting
+///   of a record's suppression (0118 A18): a dump taken while the record was suppressed
+///   holds none of it, and the ones taken before are withdrawn already;
+/// - an erasure of records of a partition a dump holds (0118 A13, A26), from the earliest
+///   record it names, or from the partition's first where it names an entity's key;
+/// - an ACL record that put something behind a confidential `read` restriction that was
+///   not behind one before (0118 A24), which its activity row says;
+/// - a takedown of a mirrored entity (0118 A25), which the dump of any tenant that saw
+///   the mirror's partition could hold: its hold's row, which stays when the hold is
+///   released.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn withdrawals<C: PgClient>(
     client: &C,
     tenant: &str,
-    oldest: &str,
-) -> Result<Vec<Suppression>, String> {
+    kept: &Kept<'_>,
+) -> Result<Vec<Withdrawal>, String> {
     const NAME: &str = "YYYYMMDD\"T\"HH24MISS\"Z\"";
-    // A record's partition is in the target as an unsigned number and stored bit for bit
-    // as a signed one (`scatter_log_postgres::ids`). A name is read back as UTC whatever
-    // the session's time zone is.
+    // A record's partition is in a record target as an unsigned number and stored bit for
+    // bit as a signed one (`scatter_log_postgres::ids`).
+    const TARGET_PARTITION: &str = "(CASE
+        WHEN split_part(a.target_id, ':', 1)::numeric > 9223372036854775807
+        THEN split_part(a.target_id, ':', 1)::numeric - 18446744073709551616
+        ELSE split_part(a.target_id, ':', 1)::numeric END)::bigint";
+    let withdraws = format!(
+        "((a.log_type = 'suppress' AND a.log_action <> 'unhide-user'
+           AND a.params->'restrictions' IS DISTINCT FROM 'null'::jsonb)
+          OR (a.log_type = 'erase' AND {held})
+          OR (a.log_type = 'protect' AND a.params->'confidential' = 'true'::jsonb))",
+        held = scatter_log_postgres::registry::named("a.partition", "$5"),
+    );
+    let partitions: Vec<i64> = kept
+        .fewest
+        .iter()
+        .map(|(p, _)| scatter_log_postgres::ids::partition_to_db(*p))
+        .collect();
+    let nexts: Vec<i64> = kept
+        .fewest
+        .iter()
+        .map(|(_, n)| i64::try_from(*n).unwrap_or(i64::MAX))
+        .collect();
+    // The rows are found twice over, by the instant for the dumps that say nothing and
+    // by the place for those that do, each through an index; a row found by both is
+    // listed twice, which changes no answer. A name is read back as UTC whatever the
+    // session's time zone is.
     let rows = client
         .query(
             &format!(
-                "SELECT to_char(a.time AT TIME ZONE 'UTC', '{NAME}'),
-                        (SELECT to_char(r.time AT TIME ZONE 'UTC', '{NAME}')
-                         FROM view.activity r
-                         WHERE a.target_kind = {record} AND r.tenant = a.tenant
-                           AND r.partition = (CASE
-                                 WHEN split_part(a.target_id, ':', 1)::numeric > 9223372036854775807
-                                 THEN split_part(a.target_id, ':', 1)::numeric - 18446744073709551616
-                                 ELSE split_part(a.target_id, ':', 1)::numeric END)::bigint
-                           AND r.\"offset\" = split_part(a.target_id, ':', 2)::bigint
-                         LIMIT 1)
-                 FROM view.activity a
-                 WHERE a.tenant = $1 AND a.log_type = 'suppress'
-                   AND a.log_action <> 'unhide-user'
-                   AND a.params->'restrictions' IS DISTINCT FROM 'null'::jsonb
-                   AND a.time >= to_timestamp($2, '{NAME}')::timestamp AT TIME ZONE 'UTC'",
+                "WITH fewest(partition, next) AS (
+                   SELECT * FROM unnest($3::bigint[], $4::bigint[])),
+                 found AS (
+                   SELECT a.* FROM view.activity a
+                   WHERE a.tenant = $1 AND $2::text IS NOT NULL
+                     AND a.time >= to_timestamp($2, '{NAME}')::timestamp AT TIME ZONE 'UTC'
+                     AND {withdraws}
+                   UNION ALL
+                   SELECT a.* FROM fewest f
+                   JOIN view.activity a ON a.tenant = $1 AND a.partition = f.partition
+                                       AND a.\"offset\" >= f.next
+                   WHERE {withdraws})
+                 SELECT a.partition, a.\"offset\",
+                        to_char(a.time AT TIME ZONE 'UTC', '{NAME}'),
+                        CASE WHEN a.log_type = 'erase' THEN
+                          (SELECT CASE WHEN count(*) = jsonb_array_length(a.params->'offsets')
+                                       THEN to_char(min(r.time) AT TIME ZONE 'UTC', '{NAME}') END
+                           FROM view.activity r
+                           WHERE r.tenant = a.tenant AND r.partition = a.partition
+                             AND r.\"offset\" IN (
+                               SELECT o::bigint
+                               FROM jsonb_array_elements_text(a.params->'offsets') o))
+                        WHEN a.target_kind = {record} THEN
+                          (SELECT to_char(r.time AT TIME ZONE 'UTC', '{NAME}')
+                           FROM view.activity r
+                           WHERE r.tenant = a.tenant
+                             AND r.partition = {TARGET_PARTITION}
+                             AND r.\"offset\" = split_part(a.target_id, ':', 2)::bigint
+                           LIMIT 1)
+                        END,
+                        CASE WHEN a.log_type = 'erase' THEN a.partition
+                             WHEN a.target_kind = {record} THEN {TARGET_PARTITION} END,
+                        CASE WHEN a.log_type = 'erase' THEN coalesce(
+                               (SELECT min(o::bigint)
+                                FROM jsonb_array_elements_text(a.params->'offsets') o), 0)
+                             WHEN a.target_kind = {record}
+                             THEN split_part(a.target_id, ':', 2)::bigint END
+                 FROM found a
+                 UNION ALL
+                 SELECT h.partition, h.\"offset\",
+                        to_char(h.held_at AT TIME ZONE 'UTC', '{NAME}'), NULL::text,
+                        h.partition, 0::bigint
+                 FROM view.mirror_hold h",
                 record = crate::common::target_kind::RECORD,
             ),
-            &[&tenant, &oldest],
+            &[&tenant, &kept.oldest, &partitions, &nexts, &kept.held],
         )
         .await
         .map_err(|e| e.to_string())?;
+    let place = |partition: Option<i64>, offset: Option<i64>| -> Option<Place> {
+        Some((
+            scatter_log_postgres::ids::partition_from_db(partition?),
+            u64::try_from(offset?).ok()?,
+        ))
+    };
     Ok(rows
         .iter()
-        .map(|r| Suppression {
-            at: r.get(0),
-            since: r.get(1),
+        .filter_map(|r| {
+            Some(Withdrawal {
+                by: place(r.get(0), r.get(1))?,
+                at: r.get(2),
+                since: r.get(3),
+                reaches: place(r.get(4), r.get(5)),
+            })
         })
         .collect())
 }
@@ -2228,6 +2388,45 @@ pub async fn record_acls<C: Partitions>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 09 §9.7; 0118 A26: a dump is withdrawn by a record it did not see that reaches a
+    // record it saw, whatever the clocks say; one that does not say what it saw is held
+    // to the clock.
+    #[test]
+    fn a_dump_is_held_against_a_withdrawal_by_place() {
+        let seen: std::collections::BTreeMap<u64, u64> = [(7, 10), (8, 3)].into();
+        let w = |by: Place, reaches: Option<Place>| Withdrawal {
+            by,
+            reaches,
+            at: "20261225T100000Z".into(),
+            since: Some("20261225T090000Z".into()),
+        };
+        // The dump is named after the erasure's second, and did not see its record: the
+        // erasure had not committed when the snapshot was taken.
+        let after = "20261225T100005Z";
+        assert!(w((7, 10), Some((7, 4))).withdraws(after, Some(&seen)));
+        assert!(
+            !w((7, 10), Some((7, 4))).withdraws(after, None),
+            "by the clock"
+        );
+        // It saw the record that erased: what it holds is the erased form.
+        assert!(!w((7, 9), Some((7, 4))).withdraws("20261225T093000Z", Some(&seen)));
+        // The record erased was written after the snapshot.
+        assert!(!w((7, 12), Some((7, 11))).withdraws(after, Some(&seen)));
+        // A target of any age: every dump that did not see the record.
+        assert!(w((8, 3), None).withdraws(after, Some(&seen)));
+        assert!(!w((8, 2), None).withdraws(after, Some(&seen)));
+        // A partition the dump does not name is one it saw nothing of: a takedown in a
+        // mirror it never read reaches nothing in it, and a record of a partition made
+        // since is one it did not see.
+        assert!(!w((9, 5), Some((9, 0))).withdraws(after, Some(&seen)));
+        assert!(w((9, 0), None).withdraws(after, Some(&seen)));
+        // A dump that says nothing: between the two seconds, inclusive.
+        let old = w((7, 10), Some((7, 4)));
+        assert!(old.withdraws("20261225T090000Z", None));
+        assert!(old.withdraws("20261225T100000Z", None));
+        assert!(!old.withdraws("20261225T085959Z", None));
+    }
 
     // 09 §4.4: an entity is under its namespace's ACL, whatever its provider's code spells.
     #[test]

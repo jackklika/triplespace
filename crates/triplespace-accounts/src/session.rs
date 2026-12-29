@@ -126,7 +126,26 @@ pub async fn delete<C: GenericClient>(client: &C, id: &str) -> Result<(), Accoun
     Ok(())
 }
 
+/// Deletes the sessions a bot-password login opened with an API key, when the key is
+/// revoked.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn delete_of_key<C: GenericClient>(
+    client: &C,
+    key_id: &str,
+) -> Result<u64, AccountsError> {
+    Ok(client
+        .execute("DELETE FROM private.session WHERE key_id = $1", &[&key_id])
+        .await?)
+}
+
 /// Ends every session of a login, on every host: **Log out everywhere** (0089 §9).
+///
+/// # Errors
+///
+/// The database's.
 pub async fn delete_all_of<C: GenericClient>(client: &C, login: i64) -> Result<u64, AccountsError> {
     Ok(client
         .execute("DELETE FROM private.session WHERE login = $1", &[&login])

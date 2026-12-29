@@ -168,3 +168,293 @@ pub async fn memberless_reading_groups<C: PgClient>(
         .map(|r| (r.get(0), r.get(1)))
         .collect())
 }
+
+/// A tenant's base address, from the instance's record of it; `None` when the instance
+/// has no such tenant or the record names no base.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn tenant_base<C: PgClient>(client: &C, tenant: &str) -> Result<Option<String>, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT config->>'base' FROM view.registry WHERE tenant = '' AND kind = 'tenant' AND code = $1",
+            &[&tenant],
+        )
+        .await?
+        .and_then(|r| r.get(0)))
+}
+
+/// The earliest tenant whose base address is `base`: its slug and that base.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn tenant_at_base<C: tokio_postgres::GenericClient>(
+    client: &C,
+    base: &str,
+) -> Result<Option<(String, Option<String>)>, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT code, config->>'base' FROM view.registry
+             WHERE tenant = '' AND kind = 'tenant' AND (config->>'base') = $1
+             ORDER BY \"offset\" LIMIT 1",
+            &[&base],
+        )
+        .await?
+        .map(|r| (r.get(0), r.get(1))))
+}
+
+/// An instance record of a kind and code: its content, its offset and the actor whose
+/// record it is.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn instance_entry<C: tokio_postgres::GenericClient>(
+    client: &C,
+    kind: &str,
+    code: &str,
+) -> Result<Option<(serde_json::Value, i64, Option<String>)>, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT config, \"offset\", actor FROM view.registry
+             WHERE tenant = '' AND kind = $1 AND code = $2",
+            &[&kind, &code],
+        )
+        .await?
+        .map(|r| (r.get(0), r.get(1), r.get(2))))
+}
+
+/// A site setting's stored values: the tenant's own (`kind` `site`) and the instance's
+/// template for it, each with the tenant that holds it (`""` for the instance's).
+///
+/// # Errors
+///
+/// The database's.
+pub async fn site_values<C: tokio_postgres::GenericClient>(
+    client: &C,
+    tenant: &str,
+    code: &str,
+) -> Result<Vec<(String, Option<serde_json::Value>)>, Error> {
+    Ok(client
+        .query(
+            "SELECT tenant, coalesce(config->'record'->'value', config->'value')
+             FROM view.registry
+             WHERE (tenant = $1 AND $1 <> '' AND kind = 'site' AND code = $2)
+                OR (tenant = '' AND kind = 'template' AND code = 'site:' || $2)",
+            &[&tenant, &code],
+        )
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect())
+}
+
+/// The tenant's `group` records, as `(name, config)` in name order. The group registry's
+/// read of what the tenant overlays on the defaults.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn group_records<C: tokio_postgres::GenericClient>(
+    client: &C,
+    tenant: &str,
+) -> Result<Vec<(String, serde_json::Value)>, Error> {
+    Ok(client
+        .query(
+            "SELECT code, config FROM view.registry WHERE tenant = $1 AND kind = 'group' ORDER BY code",
+            &[&tenant],
+        )
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect())
+}
+
+/// A row that bears on a tenant's settings.
+#[derive(Debug, Clone)]
+pub struct SettingRow {
+    /// The tenant; empty for the instance's.
+    pub tenant: String,
+    /// The registry kind.
+    pub kind: String,
+    /// The entry's code.
+    pub code: String,
+    /// Its record.
+    pub config: serde_json::Value,
+    /// The offset of the record that set it.
+    pub offset: i64,
+    /// Who set it.
+    pub actor: Option<String>,
+    /// Whether an act of the instance set it.
+    pub instance_act: bool,
+}
+
+/// The rows that bear on one tenant's settings, or with an empty `tenant` the
+/// instance's alone: the instance's `site`, `template`, `tenancy` and `setting` entries
+/// and the tenant's `site` and `group` entries. The settings snapshot's read.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn setting_rows<C: tokio_postgres::GenericClient>(
+    client: &C,
+    tenant: &str,
+) -> Result<Vec<SettingRow>, Error> {
+    Ok(client
+        .query(
+            "SELECT tenant, kind, code, config, \"offset\", actor, instance_act FROM view.registry
+             WHERE (tenant = '' AND kind IN ('site', 'template', 'tenancy', 'setting'))
+                OR ($1 <> '' AND tenant = $1 AND kind IN ('site', 'group'))",
+            &[&tenant],
+        )
+        .await?
+        .iter()
+        .map(|r| SettingRow {
+            tenant: r.get(0),
+            kind: r.get(1),
+            code: r.get(2),
+            config: r.get(3),
+            offset: r.get(4),
+            actor: r.get(5),
+            instance_act: r.get(6),
+        })
+        .collect())
+}
+
+/// The instance's `setting` records, which overlay the embedded settings registry.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn setting_records<C: tokio_postgres::GenericClient>(
+    client: &C,
+) -> Result<Vec<serde_json::Value>, Error> {
+    Ok(client
+        .query(
+            "SELECT config FROM view.registry WHERE tenant = '' AND kind = 'setting'",
+            &[],
+        )
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect())
+}
+
+/// Whether an ACL stands on a target (`acl:actor:{key}`, …) on the tenant or the
+/// instance. The notification consumer's read of whether an account's name is hidden.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn has_acl<C: PgClient>(client: &C, tenant: &str, target: &str) -> Result<bool, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT 1 FROM view.acl WHERE tenant IN ($1, '') AND target = $2",
+            &[&tenant, &target],
+        )
+        .await?
+        .is_some())
+}
+
+/// A configuration record of a kind and code on a tenant: its content.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn entry<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    kind: &str,
+    code: &str,
+) -> Result<Option<serde_json::Value>, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT config FROM view.registry WHERE tenant = $1 AND kind = $2 AND code = $3",
+            &[&tenant, &kind, &code],
+        )
+        .await?
+        .map(|r| r.get(0)))
+}
+
+/// A tenant's configuration records of a kind, as `(code, content)` in code order; with
+/// `code`, that one alone.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn entries<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    kind: &str,
+    code: Option<&str>,
+) -> Result<Vec<(String, serde_json::Value)>, Error> {
+    Ok(client
+        .query(
+            "SELECT code, config FROM view.registry
+              WHERE tenant = $1 AND kind = $2 AND ($3::text IS NULL OR code = $3)
+              ORDER BY code",
+            &[&tenant, &kind, &code],
+        )
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect())
+}
+
+/// Every tenant the instance records, with its base address, in slug order.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn tenant_bases<C: PgClient>(client: &C) -> Result<Vec<(String, Option<String>)>, Error> {
+    Ok(client
+        .query(
+            "SELECT code, config->>'base' FROM view.registry WHERE tenant = '' AND kind = 'tenant' ORDER BY code",
+            &[],
+        )
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect())
+}
+
+/// The deleted tenants whose erasure is due at `now` (seconds), each with the offset of
+/// the request that deleted it.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn tenants_due_for_erasure<C: PgClient>(
+    client: &C,
+    now: i64,
+) -> Result<Vec<(String, i64)>, Error> {
+    Ok(client
+        .query(
+            "SELECT code, (config->>'request')::bigint FROM view.registry
+             WHERE tenant = '' AND kind = 'tenant' AND config->>'status' = 'deleted'
+               AND (config->>'erase_after')::bigint <= $1",
+            &[&now],
+        )
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect())
+}
+
+/// The code of the instance's newest record of a kind: the current signing key's ID for
+/// `key`.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn newest_code<C: PgClient>(client: &C, kind: &str) -> Result<Option<String>, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT code FROM view.registry WHERE tenant = '' AND kind = $1 ORDER BY \"offset\" DESC LIMIT 1",
+            &[&kind],
+        )
+        .await?
+        .map(|r| r.get(0)))
+}

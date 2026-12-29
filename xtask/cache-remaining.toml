@@ -1,0 +1,8 @@
+# The caching headers still written by hand (03 §10.4; 0127 §1): per file, how many string
+# literals outside its unit tests may still name `Cache-Control`, `Cache-Tag` or `s-maxage`,
+# or begin `public,`, `private, no-cache` or `private, no-store`. `cargo xtask cache` fails
+# on a file that holds more than its entry, on a file that is not here, and on an entry
+# higher than what its file holds. So the list only shrinks: move a response onto
+# `CachePolicy`, then run `cargo xtask cache --shrink`, which lowers the entries and never
+# raises or adds one.
+

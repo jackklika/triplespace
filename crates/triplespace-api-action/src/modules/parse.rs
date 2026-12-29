@@ -230,6 +230,16 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
     let site = Site::load(ctx).await?;
     let hidden = pages::hidden(ctx).await?;
     let mut src = source(ctx, &site, &hidden).await?;
+    // The answer is about the page it read, in whichever form it draws it: a talk page
+    // from its posts and a page of another text model as its text are purged with the
+    // page as a wikitext page is. A render of given text reads no page's text, so it
+    // names none and no proxy keeps it (03 §10.4; 0127 A12).
+    if ctx.params.get("text").is_none()
+        && let Some(p) = &src.page
+    {
+        ctx.subjects
+            .push(crate::http_cache::Subject::Page(p.page_id));
+    }
     let v2 = ctx.formatversion == 2;
     let flag = || if v2 { json!(true) } else { json!("") };
     if ctx.params.get("text").is_some() && (ctx.params.flag("pst") || ctx.params.flag("onlypst")) {
@@ -517,9 +527,6 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
         );
     }
     let _ = flag;
-    if let Some(p) = &src.page {
-        ctx.cache_tags.push(crate::http_cache::page_tag(p.page_id));
-    }
     Ok(ApiResponse::ok(json!({"parse": Value::Object(out)})))
 }
 

@@ -31,7 +31,7 @@ use scatter_wikibase_model::id::EntityId;
 use serde_json::{Map, Value, json};
 use triplespace_projections::feed::{self, Direction, Feed, TargetSet, target_kind};
 
-use crate::activity::{comment_text, user_id, viewer, visibility};
+use crate::activity::{comment_text, viewer, visibility};
 use crate::api::Ctx;
 use crate::entity_json::iso8601;
 use crate::modules::pageset::{self, PageAsk};
@@ -320,13 +320,19 @@ fn side_fields(out: &mut Map<String, Value>, prefix: &str, rev: &Rev, props: &[S
         out.insert(key("job"), json!(j));
     }
     if want("user") {
-        if row.visibility & visibility::USER != 0 || row.actor.hidden {
-            flag(out, key("userhidden"));
-        } else {
-            let name = crate::activity::user_name(row).unwrap_or_default();
-            out.insert(key("user"), json!(name));
-            out.insert(key("userid"), json!(user_id(row.actor.key.as_deref())));
-        }
+        crate::activity::write_user(
+            out,
+            row.actor.as_ref(),
+            row.actor_hidden(),
+            crate::activity::UserFields {
+                prefix,
+                user: true,
+                userid: true,
+                erased: Some(""),
+                v2,
+                ..Default::default()
+            },
+        );
     }
     if want("comment") || want("parsedcomment") {
         if row.visibility & visibility::COMMENT != 0 {
@@ -351,7 +357,7 @@ fn escape(text: &str) -> String {
 
 /// `action=compare`.
 #[allow(clippy::too_many_lines)]
-pub async fn run(ctx: &Ctx) -> Result<ApiResponse, ApiError> {
+pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
     ctx.caller.require("read")?;
     let inline = match ctx.params.get("difftype") {
         None | Some("table") => false,
@@ -428,6 +434,13 @@ pub async fn run(ctx: &Ctx) -> Result<ApiResponse, ApiError> {
         scatter_pages::diff::table_rows(&hunks, line)
     };
 
+    // The answer is about the page of each side: hiding or erasing either purges it
+    // (03 §9.6).
+    for rev in from.iter().chain(std::iter::once(&to)) {
+        ctx.subjects
+            .push(crate::http_cache::Subject::Page(rev.ask.page_id));
+    }
+    let ctx = &*ctx;
     let mut out = Map::new();
     if let Some(f) = &from {
         side_fields(&mut out, "from", f, &props, v2);

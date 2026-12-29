@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use scatter_providers::Registry;
 use scatter_wikibase_ids::IdForm;
 use scatter_wikibase_model::id::{EntityId, StatementId};
@@ -27,7 +27,7 @@ use crate::entity_route;
 use scatter_wikibase_ids::TriplespaceId as _;
 use triplespace_api_action::entity_json::iso8601;
 use triplespace_api_action::forwarded::Origin;
-use triplespace_api_action::http_cache::{self, Class};
+use triplespace_api_action::http_cache::{self, Keep};
 use triplespace_api_action::tenant::Tenant;
 use triplespace_projections::inverse::{Derived, GRAPH as PROJECTED};
 use triplespace_projections::read::{self, Current, Standing};
@@ -35,15 +35,11 @@ use triplespace_projections::read::{self, Current, Standing};
 /// A REST error: `{"code": …, "message": …}` with a status.
 fn error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
     let body = json!({"code": code, "message": message.into()}).to_string();
-    let mut r = (
+    let mut r = http_cache::private((
         status,
-        [
-            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
-            (header::CACHE_CONTROL, "private, no-cache"),
-        ],
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
         body,
-    )
-        .into_response();
+    ));
     if status == StatusCode::NOT_FOUND {
         // A missing entity and a confidential one answer alike (0056 §5).
         r.headers_mut().insert(
@@ -348,14 +344,14 @@ async fn kept(
     let vis = triplespace_api_action::entity_cache::visibility_epoch(client, slug).await?;
     let standing = read::standing(client, slug, id).await?;
     let (frontier, _) = app.registry_stamped(client, slug).await?;
-    // The same hash on every server and Rust release (`l1_vis::short`), not `DefaultHasher`,
+    // The same hash on every server and Rust release (`Hashed`), not `DefaultHasher`,
     // whose algorithm may change between releases and split the key across servers.
-    let standing = triplespace_api_action::l1_vis::short(&format!("{frontier:?}|{standing:?}"));
-    let key = triplespace_api_action::entity_cache::tenant_key(
+    let standing =
+        triplespace_api_action::l1_entry::Hashed::of(&format!("{frontier:?}|{standing:?}"));
+    let key = triplespace_api_action::entity_cache::provenance_key(
         l1.epoch(),
         slug,
-        "prov",
-        id.as_str(),
+        id,
         rows,
         vis,
         &standing,
@@ -394,14 +390,14 @@ pub async fn handle(
         Ok(body) => body.to_string(),
         Err(e) => return internal(&e),
     };
-    let class = Class::Public.permitted(&method, credentialed, false, false);
+    let class = Keep::About.permitted(&method, credentialed, false, false);
     http_cache::respond(
         &headers,
         StatusCode::OK,
         "application/json; charset=utf-8",
         body,
         class,
-        &[format!("entity:{}", id.as_str())],
+        &[http_cache::Subject::Entity(id.as_str().to_owned())],
     )
 }
 

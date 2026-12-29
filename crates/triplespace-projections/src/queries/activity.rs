@@ -439,3 +439,375 @@ pub async fn acts<C: PgClient>(
         })
         .collect())
 }
+
+/// Whether every change set in a partition is an adoption: its operation is `adopt` (a
+/// `--current-only` record) or an adoption job wrote it, since a revision adopted with
+/// its history shows the source's summary and names no operation (0035 A12). The write
+/// path projects inline, so the activity rows are current for what this instance wrote.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn only_adoptions<C: PgClient>(client: &C, partition: u64) -> Result<bool, Error> {
+    Ok(client
+        .query_one(
+            "SELECT NOT EXISTS (SELECT 1 FROM view.activity a WHERE a.partition = $1 AND a.kind IN ('edit', 'erased')
+                                AND a.summary_op IS DISTINCT FROM 'adopt'
+                                AND NOT EXISTS (SELECT 1 FROM view.job j
+                                                WHERE j.tenant = a.tenant AND j.job_id = a.job_id AND j.mode = 'adopt'))",
+            &[&partition_to_db(partition)],
+        )
+        .await?
+        .get(0))
+}
+
+/// The condition that makes an activity row `a` a Nuke target's (0047 §7), over `$2` (the
+/// actor keys), `$3` (the tag), `$4` and `$5` (the window, µs).
+const THEIRS: &str = "a.time >= to_timestamp($4::bigint / 1000000.0)
+       AND a.time < to_timestamp($5::bigint / 1000000.0)
+       AND (($3::text IS NULL AND a.actor_key = ANY($2))
+            OR ($3::text IS NOT NULL AND a.tags @> ARRAY[$3::text]))";
+
+/// What a Nuke's target is: the actor keys it stands for, or a change tag, within a
+/// window in µs since the epoch (0047 §7).
+#[derive(Debug, Clone, Copy)]
+pub struct Theirs<'a> {
+    /// The actor keys, used when there is no tag.
+    pub actors: &'a [String],
+    /// The change tag.
+    pub tag: Option<&'a str>,
+    /// The window's start.
+    pub from: i64,
+    /// The window's end.
+    pub until: i64,
+}
+
+/// The first (`newest` false) or the last record under each of the keys, by
+/// `(partition, key)`: its offset and its actor.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn ends<C: tokio_postgres::GenericClient>(
+    client: &C,
+    tenant: &str,
+    partitions: &[i64],
+    keys: &[String],
+    newest: bool,
+) -> Result<Vec<((i64, String), (i64, Option<String>))>, Error> {
+    let order = if newest { "DESC" } else { "ASC" };
+    Ok(client
+        .query(
+            &format!(
+                "SELECT DISTINCT ON (a.partition, a.target_id)
+                        a.partition, a.target_id, a.\"offset\", a.actor_key
+                 FROM view.activity a
+                 WHERE a.tenant = $1 AND a.kind IN ('edit', 'erased')
+                   AND a.partition = ANY($2) AND a.target_id = ANY($3)
+                 ORDER BY a.partition, a.target_id, a.\"offset\" {order}"
+            ),
+            &[&tenant, &partitions, &keys],
+        )
+        .await?
+        .iter()
+        .map(|r| ((r.get(0), r.get(1)), (r.get(2), r.get(3))))
+        .collect())
+}
+
+/// The subjects a Nuke's target edited: each key of the `local` or `pages` partition,
+/// with its partition, the partition's name, how many of the records are theirs and the
+/// first of them.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn touched<C: tokio_postgres::GenericClient>(
+    client: &C,
+    tenant: &str,
+    theirs: Theirs<'_>,
+) -> Result<Vec<(i64, String, String, i64, i64)>, Error> {
+    let p = scatter_log_postgres::registry::join("p", "a.partition");
+    Ok(client
+        .query(
+            &format!(
+                "SELECT a.partition, p.name, a.target_id, count(*)::bigint, min(a.\"offset\")
+                 FROM view.activity a {p}
+                 WHERE a.tenant = $1 AND a.kind = 'edit' AND a.target_id IS NOT NULL
+                   AND ((a.target_kind = 1 AND p.name = 'local')
+                        OR (a.target_kind = 2 AND p.name = 'pages'))
+                   AND {THEIRS}
+                 GROUP BY a.partition, p.name, a.target_id"
+            ),
+            &[
+                &tenant,
+                &theirs.actors,
+                &theirs.tag,
+                &theirs.from,
+                &theirs.until,
+            ],
+        )
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4)))
+        .collect())
+}
+
+/// The target's posts in the given threads that are not erased, oldest first: each
+/// record's partition and offset, its thread, and whether the post or its record is
+/// hidden.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn posts_in<C: tokio_postgres::GenericClient>(
+    client: &C,
+    tenant: &str,
+    theirs: Theirs<'_>,
+    threads: &[i64],
+) -> Result<Vec<(i64, i64, i64, bool)>, Error> {
+    Ok(client
+        .query(
+            &format!(
+                "SELECT a.partition, a.\"offset\", po.thread_id,
+                        (po.hidden <> 0 OR a.visibility <> 0)
+                 FROM view.post po
+                 JOIN view.activity a ON a.tenant = po.tenant AND a.revid = po.revid
+                 WHERE po.tenant = $1 AND po.thread_id = ANY($6) AND NOT po.erased
+                   AND {THEIRS}
+                 ORDER BY a.\"offset\""
+            ),
+            &[
+                &tenant,
+                &theirs.actors,
+                &theirs.tag,
+                &theirs.from,
+                &theirs.until,
+                &threads,
+            ],
+        )
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        .collect())
+}
+
+/// The target's edits to the given keys of `local` and `pages` that carry a comment, in
+/// order: each record's partition and offset.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn commented<C: tokio_postgres::GenericClient>(
+    client: &C,
+    tenant: &str,
+    theirs: Theirs<'_>,
+    keys: &[String],
+) -> Result<Vec<(i64, i64)>, Error> {
+    let p = scatter_log_postgres::registry::join("p", "a.partition");
+    Ok(client
+        .query(
+            &format!(
+                "SELECT a.partition, a.\"offset\"
+                 FROM view.activity a {p}
+                 WHERE a.tenant = $1 AND a.kind = 'edit' AND a.target_id = ANY($6)
+                   AND p.name IN ('local', 'pages') AND coalesce(a.comment, '') <> ''
+                   AND {THEIRS}
+                 ORDER BY a.partition, a.\"offset\""
+            ),
+            &[
+                &tenant,
+                &theirs.actors,
+                &theirs.tag,
+                &theirs.from,
+                &theirs.until,
+                &keys,
+            ],
+        )
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect())
+}
+
+/// One record a job wrote, as a revert reads it.
+#[derive(Debug, Clone)]
+pub struct JobRecord {
+    /// Its partition, in the database's form.
+    pub partition: i64,
+    /// Its offset.
+    pub offset: i64,
+    /// The activity row's kind.
+    pub kind: String,
+    /// The partition's name.
+    pub graph: String,
+    /// The kind of its target.
+    pub target_kind: Option<i16>,
+    /// Its target's ID.
+    pub target_id: Option<String>,
+    /// Its log type and action, `type/action`.
+    pub log: Option<String>,
+}
+
+/// The records a job wrote, the job's own records left out, newest first.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn job_records<C: tokio_postgres::GenericClient>(
+    client: &C,
+    tenant: &str,
+    job_id: i64,
+) -> Result<Vec<JobRecord>, Error> {
+    let p = scatter_log_postgres::registry::join("p", "a.partition");
+    Ok(client
+        .query(
+            &format!(
+                "SELECT a.partition, a.\"offset\", a.kind, p.name, a.target_kind, a.target_id,
+                        a.log_type || '/' || a.log_action
+                 FROM view.activity a {p}
+                 WHERE a.tenant = $1 AND a.job_id = $2 AND a.kind <> 'job'
+                 ORDER BY a.time DESC, a.\"offset\" DESC"
+            ),
+            &[&tenant, &job_id],
+        )
+        .await?
+        .iter()
+        .map(|r| JobRecord {
+            partition: r.get(0),
+            offset: r.get(1),
+            kind: r.get(2),
+            graph: r.get(3),
+            target_kind: r.get(4),
+            target_id: r.get(5),
+            log: r.get(6),
+        })
+        .collect())
+}
+
+/// A subject's revisions under its key: the conditions every read of them shares.
+const REVISIONS: &str = "SELECT \"offset\", revid, actor_key FROM view.activity
+     WHERE tenant = $1 AND target_kind = $2 AND target_id = $3 AND partition = $4
+       AND kind IN ('edit', 'erased')";
+
+/// A subject under its key in a partition: what a rollback's reads of its history share.
+#[derive(Debug, Clone, Copy)]
+pub struct Subject<'a> {
+    /// The tenant.
+    pub tenant: &'a str,
+    /// The kind of target.
+    pub kind: i16,
+    /// The key.
+    pub key: &'a str,
+    /// The partition, in the database's form.
+    pub partition: i64,
+}
+
+/// One revision of a subject: its offset, its revision ID and its actor.
+pub type SubjectRevision = (i64, Option<i64>, Option<String>);
+
+fn subject_revision(r: &tokio_postgres::Row) -> SubjectRevision {
+    (r.get(0), r.get(1), r.get(2))
+}
+
+/// A subject's newest revision; with `not_by`, its newest by none of those actors, where
+/// a revision whose actor is hidden or erased is nobody's.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn newest_revision<C: tokio_postgres::GenericClient>(
+    client: &C,
+    subject: Subject<'_>,
+    not_by: Option<&[String]>,
+) -> Result<Option<SubjectRevision>, Error> {
+    let Subject {
+        tenant,
+        kind,
+        key,
+        partition,
+    } = subject;
+    let row = match not_by {
+        None => {
+            client
+                .query_opt(
+                    &format!("{REVISIONS} ORDER BY \"offset\" DESC LIMIT 1"),
+                    &[&tenant, &kind, &key, &partition],
+                )
+                .await?
+        }
+        Some(actors) => {
+            client
+                .query_opt(
+                    &format!("{REVISIONS} AND (actor_key IS NULL OR actor_key <> ALL($5)) ORDER BY \"offset\" DESC LIMIT 1"),
+                    &[&tenant, &kind, &key, &partition, &actors],
+                )
+                .await?
+        }
+    };
+    Ok(row.map(|r| subject_revision(&r)))
+}
+
+/// A subject's revisions above an offset, oldest first.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn revisions_after<C: tokio_postgres::GenericClient>(
+    client: &C,
+    subject: Subject<'_>,
+    offset: i64,
+) -> Result<Vec<SubjectRevision>, Error> {
+    Ok(client
+        .query(
+            &format!("{REVISIONS} AND \"offset\" > $5 ORDER BY \"offset\""),
+            &[
+                &subject.tenant,
+                &subject.kind,
+                &subject.key,
+                &subject.partition,
+                &offset,
+            ],
+        )
+        .await?
+        .iter()
+        .map(subject_revision)
+        .collect())
+}
+
+/// Whether the activity row of a record is hidden in any part, or erased. The
+/// notification consumer's read of whether a record may be told of.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn withheld<C: PgClient>(client: &C, partition: i64, offset: i64) -> Result<bool, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT 1 FROM view.activity WHERE partition = $1 AND \"offset\" = $2
+               AND (visibility <> 0 OR kind = 'erased')",
+            &[&partition, &offset],
+        )
+        .await?
+        .is_some())
+}
+
+/// Whether the activity row of a record is a rename's. The notification consumer's read
+/// of what an account record did.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn is_rename<C: PgClient>(
+    client: &C,
+    partition: i64,
+    offset: i64,
+) -> Result<bool, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT 1 FROM view.activity WHERE partition = $1 AND \"offset\" = $2
+               AND log_type = 'renameuser' AND log_action = 'renameuser'",
+            &[&partition, &offset],
+        )
+        .await?
+        .is_some())
+}

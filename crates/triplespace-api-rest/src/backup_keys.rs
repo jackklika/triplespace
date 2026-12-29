@@ -17,18 +17,21 @@ use scatter_projection::Backend as _;
 use serde_json::{Map, Value, json};
 use triplespace_api_action::App;
 use triplespace_api_action::forwarded::Origin;
-use triplespace_api_action::http_cache::{self, Class};
+use triplespace_api_action::http_cache::{self, Keep, TenantWide};
 use triplespace_api_action::tenant::at_farm;
 use triplespace_api_ingest::backup_keys;
 
 use crate::acl::ok;
+use crate::actor::{caller_json, named_json, shown_to};
 use crate::entity_route::{error, internal};
 use crate::settings::{check_token, prelude};
 
 /// The right `PUT` needs.
 pub const RIGHT: &str = "ts-backup-keys";
 
-fn set_json(r: &backup_keys::Registered) -> Value {
+/// The set as the API shows it, with `actor`, who registered it, as the reader may see
+/// them (09 §9.9).
+fn set_json(r: &backup_keys::Registered, actor: Value) -> Value {
     let mut v = r.set.to_json();
     if let Some(o) = v.as_object_mut() {
         o.insert(
@@ -42,7 +45,7 @@ fn set_json(r: &backup_keys::Registered) -> Value {
             ),
         );
         o.insert("offset".into(), json!(r.offset));
-        o.insert("actor".into(), json!(r.actor));
+        o.insert("actor".into(), actor);
     }
     v
 }
@@ -80,7 +83,14 @@ pub async fn get(
         return r;
     }
     let set = match backup_keys::current(&**client).await {
-        Ok(Some(r)) => set_json(&r),
+        // Whoever registered it may be an account of a tenant that was the primary then.
+        Ok(Some(r)) => {
+            let shown = match shown_to(&**client, &tenant.slug, &caller, [r.actor.clone()]).await {
+                Ok(s) => s,
+                Err(e) => return internal(&e),
+            };
+            set_json(&r, named_json(&shown, Some(&r.actor)))
+        }
         Ok(None) => Value::Null,
         Err(e) => return internal(&e),
     };
@@ -91,7 +101,7 @@ pub async fn get(
         StatusCode::OK,
         "application/json; charset=utf-8",
         json!({ "set": set }).to_string(),
-        Class::for_caller(&headers, &caller),
+        Keep::Tenant(TenantWide::Registry).for_caller(&headers, &caller),
         &[],
     )
 }
@@ -180,5 +190,8 @@ pub async fn put(
         return internal(&e);
     }
     let registered = backup_keys::Registered { set, offset, actor };
-    ok(&headers, &json!({"set": set_json(&registered)}))
+    ok(
+        &headers,
+        &json!({"set": set_json(&registered, caller_json(&caller))}),
+    )
 }

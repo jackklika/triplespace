@@ -4312,6 +4312,7 @@ dependencies = [
  "tokio-postgres",
  "toml",
  "triplespace-db",
+ "triplespace-projections",
  "url",
 ]
 
@@ -4458,9 +4459,12 @@ name = "triplespace-cache"
 version = "0.1.0"
 dependencies = [
  "redis",
+ "scatter-wikibase-model",
+ "sha2",
  "thiserror",
  "tokio",
  "tokio-postgres",
+ "triplespace-cache-control",
  "triplespace-db",
  "zstd",
 ]
@@ -4468,6 +4472,9 @@ dependencies = [
 [[package]]
 name = "triplespace-cache-control"
 version = "0.1.0"
+dependencies = [
+ "http",
+]
 
 [[package]]
 name = "triplespace-cli"
@@ -4543,6 +4550,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tower",
+ "triplespace-cache-control",
  "url",
 ]
 
@@ -4569,11 +4577,13 @@ dependencies = [
  "rustls-platform-verifier",
  "scatter-log",
  "scatter-log-postgres",
+ "serde",
  "sha2",
  "thiserror",
  "tokio",
  "tokio-postgres",
  "tokio-postgres-rustls",
+ "toml",
 ]
 
 [[package]]
@@ -4641,6 +4651,7 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "toml",
+ "triplespace-cache-control",
  "triplespace-db",
 ]
 

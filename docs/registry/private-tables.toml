@@ -1,0 +1,149 @@
+# The tables of `private` (03 §9.9; 0126 §1).
+#
+# Every table of `private` says here what erasure and hiding do to it. `triplespace-db`
+# embeds this file and rejects a field it does not know; its check
+# (`triplespace_db::stores::check`) fails for a table of a migrated database that is
+# not declared, and for a name here with no table.
+#
+# An entry:
+#   name   the table, without its schema.
+#   owner  the one module that writes it, as `crate::module` (22 §1.2 rule 13; 0129 §1):
+#          `cargo xtask sql` fails for an INSERT, UPDATE, DELETE or TRUNCATE on the table
+#          anywhere else. Absent only for a table nothing writes yet, which holds
+#          nothing: an entry with no owner and a part in `holds` does not parse (0126 A39).
+#   holds  the parts of a record it can keep a copy of, or something derived from one:
+#          "content", "comment", "attestation" (what an erasure takes, 01 §5.3) and
+#          "name", an actor's name (what hiding takes, 09 §6.3). `[]` with `why` for a
+#          table that holds none: a queue position, a counter, a secret of the instance.
+#   erase  where `holds` is not empty: { rederive = "<handler>" }, the handler that
+#          rewrites its rows from the log in the erasure's unit of work (03 §9.10).
+#   hide   where `holds` is not empty: "read-time", filtered by the viewer at every read
+#          (09 §9.3), or { flag = "<handler>" }, the handler that sets a stored flag.
+#   why    required with `holds = []`, optional otherwise.
+#
+# There is no reading field: the reader role reads no table of `private` (0126 Q1).
+#
+# Every table has an entry: the list of tables with none yet (0126 A1) is gone (0126 A39),
+# and a file that names one does not parse.
+
+[[table]]
+name = "login"
+owner = "triplespace-accounts::logins"
+holds = ["content"]
+erase = { rederive = "logins" }
+hide = "read-time"
+why = "The index of logins: the private name a login's record holds, with the position of its newest record. Deleting a login erases every record under its key, and the erasure of the newest deletes the row, in the erasure's unit of work (`triplespace_accounts::logins::erased`; 07 §2.8). A login is in no public record and only its holder is shown it."
+
+[[table]]
+name = "binding"
+owner = "triplespace-accounts::bindings"
+holds = ["content"]
+erase = { rederive = "bindings" }
+hide = "read-time"
+why = "The index of binding records: the issuer and subject a record's content holds, with the provider's username and name for the person, which are in no record. The erasure of a binding record deletes the row that points at it, in the erasure's unit of work (`triplespace_accounts::bindings::erased`). Only the accounts service reads a row, and only for its holder, so hiding an account shows nobody its bindings."
+
+[[table]]
+name = "inbox"
+owner = "triplespace-notify::inbox"
+holds = []
+why = "A recipient's key with the position of the activity row a notification is about, its reason and its target's ID. What a notification says is read from `view.activity` when the inbox is read, and the notifier deletes the rows delivered for a record once it is erased or hidden (16 §5.2)."
+
+[[table]]
+name = "name_tombstone"
+owner = "triplespace-accounts::tombstones"
+holds = []
+why = "A keyed hash of a released name under the instance's secret, with no actor key and no plain text. It is kept when the account's records are erased, and that is its purpose: no name is ever used again (03 §4.16; 19 §2.3)."
+
+[[table]]
+name = "password"
+owner = "triplespace-accounts::password"
+holds = []
+why = "A password's hash under an actor key, written by the accounts service and in no record."
+
+[[table]]
+name = "challenge_spent"
+owner = "triplespace-accounts::challenge"
+holds = []
+why = "The MAC of a challenge already answered, until it expires; it names no record and no actor."
+
+[[table]]
+name = "oauth_client"
+owner = "triplespace-accounts::oauth"
+holds = []
+why = "The instance's client ID, secret and callback at an identity provider; configuration, in no record."
+
+[[table]]
+name = "inbox_state"
+owner = "triplespace-notify::inbox"
+holds = []
+why = "An actor key with the time its inbox was last seen: a position."
+
+[[table]]
+name = "account_request"
+owner = "triplespace-accounts::requests"
+holds = []
+why = "A request for an account, before there is one: the chosen name, the credential it will be bound to and the statement, in no record until a reviewer approves it and the account's records are written (07 §2.4)."
+
+[[table]]
+name = "api_key"
+owner = "triplespace-accounts::keys"
+holds = []
+why = "A subsidiary's keys: a label its operator chose, the secret's hash, the grants and the ranges, written by the accounts service and in no record."
+
+[[table]]
+name = "autoblock"
+holds = []
+why = "An address a blocked account wrote from, with the account's key and an expiry, noted from requests and in no record."
+
+[[table]]
+name = "email"
+owner = "triplespace-accounts::email"
+holds = []
+why = "A login's addresses and the state of their verification, written by the accounts service and in no record."
+
+[[table]]
+name = "ip_block"
+holds = []
+why = "A block on an address or a range: what it removes, who set it and why. Nothing is logged for it, so the row is the only account of who set it (09 §3.5)."
+
+[[table]]
+name = "oauth_flow"
+owner = "triplespace-accounts::oauth"
+holds = []
+why = "A sign-in at an identity provider while it is under way: the state's hash, the PKCE verifier and where to return, until it expires."
+
+[[table]]
+name = "preference"
+owner = "triplespace-accounts::preferences"
+holds = []
+why = "An account's preferences by key, written by the accounts service and in no record."
+
+[[table]]
+name = "rate_event"
+owner = "triplespace-accounts::challenge"
+holds = []
+why = "One counted attempt, by class and by an address key or a lower-cased name, until its window passes."
+
+[[table]]
+name = "session"
+owner = "triplespace-accounts::session"
+holds = []
+why = "A browser's or a bot's session: the cookie value, the account's key and times. It names no record."
+
+[[table]]
+name = "tenant_invitation"
+owner = "triplespace-accounts::invitations"
+holds = []
+why = "The hash of a code that binds a new tenant's owner account to the login its holder creates, with who issued it and when it lapses."
+
+[[table]]
+name = "upstream_login"
+owner = "triplespace-accounts::upstream_login"
+holds = []
+why = "The instance's own bot password at an upstream wiki, sealed: a secret of the instance, in no record."
+
+[[table]]
+name = "watch"
+owner = "triplespace-accounts::watch"
+holds = []
+why = "An account's watchlist: a target's kind and ID with the times it was added and last seen, written by the accounts service and in no record."

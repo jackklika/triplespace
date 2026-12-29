@@ -283,8 +283,8 @@ pub async fn deleted(
         formatversion: ctx.formatversion,
         set_cookie: None,
         warnings: Vec::new(),
-        cache_class: crate::http_cache::Class::Private,
-        cache_tags: Vec::new(),
+        cache_class: crate::http_cache::Keep::Private,
+        subjects: Vec::new(),
         accept_language: ctx.accept_language.clone(),
         batch: std::sync::atomic::AtomicU64::new(0),
         unchanged: std::sync::Mutex::new(None),
@@ -427,22 +427,18 @@ fn revision_row(
         flag(&mut m, "minor", row.minor);
     }
     if want("user") || want("userid") {
-        if row.visibility & visibility::USER != 0 || row.actor.hidden {
-            flag(&mut m, "userhidden", true);
-        } else {
-            if want("user") {
-                m.insert(
-                    "user".into(),
-                    json!(crate::activity::user_name(row).unwrap_or_else(|| "(erased)".into())),
-                );
-            }
-            if want("userid") {
-                m.insert(
-                    "userid".into(),
-                    json!(crate::activity::user_id(row.actor.key.as_deref())),
-                );
-            }
-        }
+        crate::activity::write_user(
+            &mut m,
+            row.actor.as_ref(),
+            row.actor_hidden(),
+            crate::activity::UserFields {
+                user: want("user"),
+                userid: want("userid"),
+                erased: Some("(erased)"),
+                v2,
+                ..Default::default()
+            },
+        );
     }
     if want("timestamp") {
         m.insert("timestamp".into(), json!(iso8601(row.time)));
@@ -503,7 +499,14 @@ fn revision_row(
         props,
         "revisions",
     );
-    for key in ["source", "job", "operator", "upstream"] {
+    for key in [
+        "source",
+        "job",
+        "operator",
+        "operatorid",
+        "operatorhidden",
+        "upstream",
+    ] {
         if let Some(v) = extra.get(key) {
             m.insert(key.into(), v.clone());
         }

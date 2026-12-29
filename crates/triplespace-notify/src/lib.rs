@@ -90,22 +90,13 @@ struct Delivery<'a> {
 /// own, a bot's operator's; `None` for a surrogate, a temporary account, a provider or an
 /// actor with no row.
 async fn local_inbox(cx: &PgCx, tenant: &str, key: &str) -> Result<Option<String>, String> {
-    let row = cx
-        .conn()
-        .query_opt(
-            "SELECT kind, operator FROM view.actor WHERE tenant = $1 AND actor_key = $2",
-            &[&tenant, &key],
-        )
+    let row = triplespace_projections::queries::actors::standing(cx.conn(), tenant, key)
         .await
         .map_err(|e| sql(&e))?;
-    Ok(row.and_then(|r| {
-        let kind: String = r.get(0);
-        let operator: Option<String> = r.get(1);
-        match kind.as_str() {
-            "registered" => Some(key.to_string()),
-            "bot" => operator,
-            _ => None,
-        }
+    Ok(row.and_then(|r| match r.kind.as_str() {
+        "registered" => Some(key.to_string()),
+        "bot" => r.operator,
+        _ => None,
     }))
 }
 
@@ -114,32 +105,16 @@ async fn by_name(cx: &PgCx, tenant: &str, names: &[String]) -> Result<Vec<String
     if names.is_empty() {
         return Ok(Vec::new());
     }
-    Ok(cx
-        .conn()
-        .query(
-            "SELECT actor_key FROM view.actor WHERE tenant = $1 AND name = ANY($2)
-               AND kind IN ('registered', 'bot')",
-            &[&tenant, &names],
-        )
+    triplespace_projections::queries::actors::accounts_named(cx.conn(), tenant, names)
         .await
-        .map_err(|e| sql(&e))?
-        .iter()
-        .map(|r| r.get(0))
-        .collect())
+        .map_err(|e| sql(&e))
 }
 
 /// Whether the activity row of a record is hidden in any part, or erased.
 async fn activity_hidden(cx: &PgCx, partition: i64, offset: i64) -> Result<bool, String> {
-    Ok(cx
-        .conn()
-        .query_opt(
-            "SELECT 1 FROM view.activity WHERE partition = $1 AND \"offset\" = $2
-               AND (visibility <> 0 OR kind = 'erased')",
-            &[&partition, &offset],
-        )
+    triplespace_projections::queries::activity::withheld(cx.conn(), partition, offset)
         .await
-        .map_err(|e| sql(&e))?
-        .is_some())
+        .map_err(|e| sql(&e))
 }
 
 /// Whether an account may read a page or thread now.
@@ -226,31 +201,21 @@ async fn thread_deliveries(
 /// The account whose inbox receives what is addressed to `key`: its operator for a
 /// subsidiary (16 §5.2), itself otherwise; `None` for an actor that has no row.
 async fn inbox_of(cx: &PgCx, tenant: &str, key: &str) -> Result<Option<String>, String> {
-    let row = cx
-        .conn()
-        .query_opt(
-            "SELECT operator FROM view.actor WHERE tenant = $1 AND actor_key = $2",
-            &[&tenant, &key],
-        )
+    let row = triplespace_projections::queries::actors::standing(cx.conn(), tenant, key)
         .await
         .map_err(|e| sql(&e))?;
-    Ok(row.map(|r| {
-        let operator: Option<String> = r.get(0);
-        operator.unwrap_or_else(|| key.to_string())
-    }))
+    Ok(row.map(|r| r.operator.unwrap_or_else(|| key.to_string())))
 }
 
 /// Whether an `actor` ACL hides the account's name now.
 async fn name_hidden(cx: &PgCx, tenant: &str, key: &str) -> Result<bool, String> {
-    Ok(cx
-        .conn()
-        .query_opt(
-            "SELECT 1 FROM view.acl WHERE tenant IN ($1, '') AND target = $2",
-            &[&tenant, &format!("acl:actor:{key}")],
-        )
-        .await
-        .map_err(|e| sql(&e))?
-        .is_some())
+    triplespace_projections::queries::registry::has_acl(
+        cx.conn(),
+        tenant,
+        &format!("acl:actor:{key}"),
+    )
+    .await
+    .map_err(|e| sql(&e))
 }
 
 /// The members of a group on the tenant as of a membership record in the `actors`
@@ -264,19 +229,9 @@ async fn members(
     before: i64,
     at: i64,
 ) -> Result<Vec<String>, String> {
-    Ok(cx
-        .conn()
-        .query(
-            "SELECT actor_key FROM view.membership
-             WHERE tenant = $1 AND \"group\" = $2 AND layer = 'tenant'
-               AND \"offset\" < $3 AND (expires IS NULL OR expires > $4)",
-            &[&tenant, &group, &before, &at],
-        )
+    triplespace_projections::queries::actors::members_before(cx.conn(), tenant, group, before, at)
         .await
-        .map_err(|e| sql(&e))?
-        .iter()
-        .map(|r| r.get(0))
-        .collect())
+        .map_err(|e| sql(&e))
 }
 
 impl AddressingProjection {
@@ -455,11 +410,7 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for AddressingProjection {
 
     fn reset<'a>(&'a self, cx: &'a mut PgCx, partition: u64) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            cx.conn()
-                .execute(
-                    "DELETE FROM private.inbox WHERE partition = $1",
-                    &[&triplespace_db::ids::partition_to_db(partition)],
-                )
+            inbox::forget_partition(cx.conn(), triplespace_db::ids::partition_to_db(partition))
                 .await
                 .map_err(|e| sql(&e))?;
             Ok(())
@@ -481,19 +432,13 @@ async fn renamed(
     let Some(account) = h.key.clone() else {
         return Ok(Vec::new());
     };
-    let is_rename = cx
-        .conn()
-        .query_opt(
-            "SELECT 1 FROM view.activity WHERE partition = $1 AND \"offset\" = $2
-               AND log_type = 'renameuser' AND log_action = 'renameuser'",
-            &[
-                &triplespace_db::ids::partition_to_db(h.partition),
-                &i64::try_from(h.offset).unwrap_or(i64::MAX),
-            ],
-        )
-        .await
-        .map_err(|e| sql(&e))?
-        .is_some();
+    let is_rename = triplespace_projections::queries::activity::is_rename(
+        cx.conn(),
+        triplespace_db::ids::partition_to_db(h.partition),
+        i64::try_from(h.offset).unwrap_or(i64::MAX),
+    )
+    .await
+    .map_err(|e| sql(&e))?;
     if !is_rename {
         return Ok(Vec::new());
     }
@@ -537,25 +482,16 @@ async fn deliver(
         {
             continue;
         }
-        rows += cx
-            .conn()
-            .execute(
-                "INSERT INTO private.inbox
-                   (actor_key, partition, \"offset\", reason, target_kind, target_id, published)
-                 VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7::bigint::double precision / 1e6))
-                 ON CONFLICT (actor_key, partition, \"offset\", reason) DO NOTHING",
-                &[
-                    &d.recipient,
-                    &part,
-                    &offset,
-                    &d.reason,
-                    &d.target_kind,
-                    &d.target_id,
-                    &published,
-                ],
-            )
-            .await
-            .map_err(|e| sql(&e))?;
+        rows += inbox::put(
+            cx.conn(),
+            &d.recipient,
+            (part, offset),
+            d.reason,
+            (d.target_kind, &d.target_id),
+            published,
+        )
+        .await
+        .map_err(|e| sql(&e))?;
     }
     Ok(rows)
 }
@@ -592,16 +528,14 @@ async fn job_done(cx: &PgCx, tenant: &str, record: &Record) -> Result<Applied, S
     let h = record.header();
     // The job's actor is its start record's: the row in `view.job` is the authority, since
     // an end record the next load writes about a dead job is attested by that load.
-    let actor: Option<String> = cx
-        .conn()
-        .query_opt(
-            "SELECT actor_key FROM view.job WHERE tenant = $1 AND job_id = $2",
-            &[&tenant, &i64::try_from(job_id).unwrap_or(i64::MAX)],
-        )
-        .await
-        .map_err(|e| sql(&e))?
-        .map(|r| r.get(0))
-        .or_else(|| attested(record).actor);
+    let actor: Option<String> = triplespace_projections::queries::jobs::actor_of(
+        cx.conn(),
+        tenant,
+        i64::try_from(job_id).unwrap_or(i64::MAX),
+    )
+    .await
+    .map_err(|e| sql(&e))?
+    .or_else(|| attested(record).actor);
     let Some(actor) = actor else {
         return Ok(Applied::rows(0));
     };
@@ -616,24 +550,19 @@ async fn job_done(cx: &PgCx, tenant: &str, record: &Record) -> Result<Applied, S
         return Ok(Applied::rows(0));
     }
     let published = i64::try_from(h.appended_at).unwrap_or(i64::MAX);
-    let rows = cx
-        .conn()
-        .execute(
-            "INSERT INTO private.inbox
-               (actor_key, partition, \"offset\", reason, target_kind, target_id, published)
-             VALUES ($1, $2, $3, 'job', $4, $5, to_timestamp($6::bigint::double precision / 1e6))
-             ON CONFLICT (actor_key, partition, \"offset\", reason) DO NOTHING",
-            &[
-                &to,
-                &triplespace_db::ids::partition_to_db(h.partition),
-                &i64::try_from(h.offset).unwrap_or(i64::MAX),
-                &target_kind::JOB,
-                &job_id.to_string(),
-                &published,
-            ],
-        )
-        .await
-        .map_err(|e| sql(&e))?;
+    let rows = inbox::put(
+        cx.conn(),
+        &to,
+        (
+            triplespace_db::ids::partition_to_db(h.partition),
+            i64::try_from(h.offset).unwrap_or(i64::MAX),
+        ),
+        "job",
+        (target_kind::JOB, &job_id.to_string()),
+        published,
+    )
+    .await
+    .map_err(|e| sql(&e))?;
     Ok(Applied::rows(usize::try_from(rows).unwrap_or(0)))
 }
 
@@ -659,17 +588,13 @@ async fn erased(cx: &PgCx, record: &Record) -> Result<Applied, String> {
     if offsets.is_empty() {
         return Ok(Applied::rows(0));
     }
-    let rows = cx
-        .conn()
-        .execute(
-            "DELETE FROM private.inbox WHERE partition = $1 AND \"offset\" = ANY($2)",
-            &[
-                &triplespace_db::ids::partition_to_db(record.header().partition),
-                &offsets,
-            ],
-        )
-        .await
-        .map_err(|e| sql(&e))?;
+    let rows = inbox::forget_records(
+        cx.conn(),
+        triplespace_db::ids::partition_to_db(record.header().partition),
+        &offsets,
+    )
+    .await
+    .map_err(|e| sql(&e))?;
     Ok(Applied::rows(usize::try_from(rows).unwrap_or(0)))
 }
 
@@ -690,12 +615,7 @@ async fn purge(cx: &PgCx, tenant: &str, record: &Record) -> Result<Applied, Stri
         };
         let p = triplespace_db::ids::partition_to_db(p);
         if activity_hidden(cx, p, o).await? {
-            rows += cx
-                .conn()
-                .execute(
-                    "DELETE FROM private.inbox WHERE partition = $1 AND \"offset\" = $2",
-                    &[&p, &o],
-                )
+            rows += inbox::forget_records(cx.conn(), p, &[o])
                 .await
                 .map_err(|e| sql(&e))?;
         }
@@ -717,12 +637,7 @@ async fn purge(cx: &PgCx, tenant: &str, record: &Record) -> Result<Applied, Stri
             .collect();
         for holder in holders {
             if !may_read(cx, tenant, &holder, page).await? {
-                rows += cx
-                    .conn()
-                    .execute(
-                        "DELETE FROM private.inbox WHERE actor_key = $1 AND target_kind = $2 AND target_id = $3",
-                        &[&holder, &target_kind::PAGE, &id],
-                    )
+                rows += inbox::forget_target(cx.conn(), &holder, target_kind::PAGE, &id)
                     .await
                     .map_err(|e| sql(&e))?;
             }

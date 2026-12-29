@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-08
-- **Updated:** 2026-12-20 (A23)
+- **Updated:** 2026-12-27 (A33)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0016](0016-permissions-and-access-control.md), [0023](0023-moderation.md), [0104](0104-batches-and-the-job-runner.md)
 
@@ -359,3 +359,87 @@ Replaced text: none.
 - **Summary:** Rule 13 names an owning module for each table of `view` and `private`, inside the crate that owns its schema, and `cargo xtask sql` checks writes against it; an owner's exported fragments carry their checks as types. Chapter text: 22 §1.2 rule 13.
 
 Replaced text: none.
+
+### A24. A confidential restriction withdraws the dumps taken before it; withdrawing starts no dump
+
+- **Date:** 2026-12-25
+- **Source:** Direct: James, design discussion of 2026-12-25
+- **Change:** amends §8
+- **Summary:** A confidential `read` restriction withdraws the dumps taken before it, as a suppression does, and a withdrawal starts no dump. A6 had every restriction that is not a suppression leave the dumps to age out, for the reason that one protected page would delete every kept dump of a large wiki. That reason holds for a deletion and for a hiding, which are routine and reversible, and they still leave the dumps. A confidential restriction is not routine: it exists to stop its target being read, and a dump that goes on serving the target defeats it. The second half answers what a tenant has after a withdrawal: nothing until the next dump, which may be written at once or on its schedule, allowed and never required. Decided with the outputs of 0126 A20. Chapter text: 09 §9.7.
+
+Replaced text: 09 §9.7.
+
+### A25. Which dumps an erasure, a takedown and a confidential restriction withdraw
+
+- **Date:** 2026-12-25
+- **Source:** Direct: Claude, while building the dump withdrawal of A13 and A24, 2026-12-25; unconfirmed
+- **Change:** amends §8
+- **Summary:** The withdrawals of A13 and A24 are built on the mechanism of A8, with four calls. (1) An erasure that names several records reaches back to the earliest; one by a subject's key, or one that names a record with no activity row to say when it was written, reaches every dump before it, which withdraws more than it must and never less. (2) A takedown of a mirrored entity withdraws the dumps of every tenant taken before it. A13 spoke of an `erase` of a record, and a takedown is one, in a partition no tenant owns; a dump holds the shared view, so any tenant's could hold the entity. A takedown has no activity row, and a mirror partition is too large to search for `erase` records at each request, so the routes read the hold it writes, and a released hold keeps its row, marked (0013 A128). Withdrawing only for the tenants that mirror the provider was the narrower choice, and needs the routes to know which those are. A takedown that erased nothing withdraws too, since the hold does not say. (3) An ACL record withdraws for a confidential restriction when it puts something behind one that was not behind one before: the restriction is new, it is written over one that had lapsed by then (the target was public in between), it newly takes the talk page, or a set under it gained a member. Reading every record of a confidential ACL as a withdrawal is the other choice, and is what A18 undid for a suppression's lifting: a wiki would lose its dumps each time a confidential page's group is changed. (4) The activity row of such a record says `confidential` among its parameters, which the routes read; a row projected before this has none, so a restriction older than the change withdraws nothing until the activity projection is rebuilt. Chapter text: 09 §9.7.
+
+Replaced text: 09 §9.7.
+
+### A26. A dump is compared by its place in the log; an erasure of records no dump holds withdraws none
+
+- **Date:** 2026-12-25
+- **Source:** Direct: James, design discussion of 2026-12-25
+- **Change:** amends §8
+- **Summary:** Two decisions on the dump withdrawal of A8, A13 and A25, each on a finding of the review of 2026-12-25. First, whether a dump predates what withdraws it is decided by position in the log and not by the clock. A8 compared a dump's name, the second its snapshot shows, with the second of the record that suppressed or erased. A record's time is set before its transaction commits, so a dump begun while an erasure was uncommitted was named after it, held the erased text, and stayed available. Second, the erasure of a page's revision or of a post withdraws no dump: A13 had every erasure withdraw, and a dump holds no page and no thread, so such an erasure cost a wiki its dumps for a text none of them had. How each is built is A27. Chapter text: 09 §9.7.
+
+Replaced text: 09 §9.7, the sentence on a dump's name in the paragraph on a suppression, and the last sentence of the paragraph on an erasure.
+
+### A27. What a dump says it saw, and which erasures reach a dump
+
+- **Date:** 2026-12-25
+- **Source:** Direct: Claude, while building A26, 2026-12-25; unconfirmed
+- **Change:** amends §8
+- **Summary:** A26 is built with six calls. (1) A dump's manifest gains `seen`: for each of the tenant's partitions and each mirror's, by its ID, how many records the snapshot held, read from the partition registry inside the dump's snapshot. The instance's other partitions are left out: nothing that withdraws a tenant's dump is written in them, and their lengths are not the tenant's to publish. The manifest's format number is unchanged, since the field is an addition. (2) A record withdraws a dump that did not see it and that saw what it reaches. What it reaches is the record a suppression names, the earliest record an erasure names, the first record of its partition for an erasure by a key and for a takedown's hold, and anything for a target of any age; a partition a dump does not name is one it saw nothing of. So a takedown no longer withdraws the dump of a tenant whose snapshot held no record of the mirror's partition, and an erasure that names a record with no activity row is placed by the record's offset, where A25 had it reach every older dump. (3) A dump written before this, whose manifest has no `seen`, is held to the clock as A8 has it. Withdrawing every such dump was the other choice: it is the safer one against the fault A26 closes and costs every instance its kept dumps on upgrade. (4) Which erasures withdraw is decided by partition: a dump holds the records of `local`, in its bundle and as the states its entities are composed from, and an erasure of a record of any other partition withdraws none. The list is the dump writer's (`triplespace_rdf`), passed to the read of the activity table, and grows when a dump comes to hold more, as with page statements (02 §5.4). An erasure of `local` withdraws whichever part it takes, the bundle carrying comments and attestations. (5) The same reasoning applies to a suppression of a page's revision and to a confidential restriction on a page, which reach nothing a dump holds either. They are left withdrawing: A26 speaks of erasures, and a restriction's target may be a set, a namespace or a graph, whose members would have to be read to know whether a dump holds any of them. Whether to narrow these too is for James to decide. (6) The dump routes read the records from the fewest any kept dump saw of each of the tenant's partitions, in place of the instant of the oldest dump; the holds are read whole, the table being one row for each entity taken down. Chapter text: 09 §9.7.
+
+Replaced text: 09 §9.7, the paragraph on a takedown, its sentences on which dumps go and on what the dump routes read.
+
+### A28. A dump's files carry a tag naming their dump, which the server queues when it finds the dump withdrawn
+
+- **Date:** 2026-12-26
+- **Source:** Direct: James, confirmed 2026-12-26; Claude's call while building the dump tag of 0126 A20, 2026-12-26
+- **Change:** amends §8
+- **Summary:** Every file of a dump is served with the tag `dump:{tenant}:{name}`, and withdrawing the dump queues it, as James decided on 2026-12-25 (0126 A20); how long the files are kept is 0127 A10. Four calls were made in building it. (1) Nothing happens at the moment a dump is withdrawn: which dumps a record withdraws is worked out from the dumps' manifests when a dump is asked for (A8, A26), the names are on disk and not in the database, and a proxy that holds a file does not ask. So the server looks without being asked: a dump worker reads, every 30 seconds, which dumps of each tenant under `dumps.dir` are withdrawn, and queues the tag of each it has not queued before. A proxy may therefore serve a withdrawn dump's file for up to 30 seconds more than the purge hook's own delay. Queuing one tag for all of a tenant's dumps in the unit of work of each record that could withdraw one was the other choice: it is immediate and needs no worker, and it departs from a tag that names the dump and purges dumps the record does not withdraw. (2) `ops.dump_withdrawn` records which dumps have had their tag queued; a backup leaves it out, and each is then queued once more. (3) The purge's reason is `withdraw`, a fourth beside `acl`, `erase` and `purge`, and it names no record, since several may withdraw one dump. (4) A file carries its dump's tag whether asked for by name or as `latest`, and keeps its tenant's tag. The sentence of 09 §9.7 that no restriction recalls a copy held by a cache no longer holds of a proxy that is purged. Chapter text: 09 §9.7; 03 §9.9, §10.4, §10.5.
+
+Replaced text: 09 §9.7, the last sentence of the paragraph on a suppression's dumps, and its words that a dump is served as immutable.
+
+### A29. The new epoch of A11 is built: the stream is unserved from the restriction's commit
+
+- **Date:** 2026-12-26
+- **Source:** Direct: James, confirmed 2026-12-26; Claude's call while building A11, 2026-12-26
+- **Change:** extends §8
+- **Summary:** A11 is built as decided, with three calls. (1) The transaction that applies the restriction marks the tenant's stream as not filled and queues the fill, so the stream is not served for the tenant from that commit until the fill has begun the new epoch: no delta stored before the restriction is read in between, where queueing the fill alone would have left them readable until a worker ran it. (2) A fill that was under way starts over, since what it had recorded may hold what the restriction hides. (3) A record on a namespace or a graph that leaves the `read` restriction as it was, a protection for one, begins no epoch. A stream that a load has switched off is left to the fill the load's end queues, and a tenant whose stream is off is not touched. A restriction on the tenant itself is as it was: the consumer stores nothing for a tenant an anonymous reader may not read. Chapter text: 09 §9.7.
+
+### A30. A suppression or a confidential restriction of what no dump holds withdraws none
+
+- **Date:** 2026-12-26
+- **Source:** Direct: James, design discussion of 2026-12-26
+- **Change:** extends §8
+- **Summary:** The rule A26 gave an erasure holds for a suppression and for a confidential restriction: one whose target no dump holds (a page's revision, a thread's post, a file's version, or a page, thread or file under a restriction) withdraws no dump, and one that reaches a record of `local`, or a target whose content a dump is composed from, withdraws as before. A27 had left the two withdrawing whatever they named, which costs a wiki its kept dumps for a text none of them has. James also confirmed A28 and A29 as built. The narrowing is not built: until it is, a suppression and a confidential restriction still withdraw for any target. Chapter text: 09 §9.7.
+
+### A31. The dump writer queues a withdrawn dump's purge before it deletes the dump
+
+- **Date:** 2026-12-26
+- **Source:** Direct: Claude, while fixing what a review of the branch found, 2026-12-26; unconfirmed
+- **Change:** extends §8
+- **Summary:** The dump writer, which deletes the withdrawn dumps of its tenant when it has written a new one, first queues the tag of each, as the server's pass of A28 does, and records it in `ops.dump_withdrawn` so that it is queued once. The pass reads the dumps on disk, so a dump deleted between two passes was never queued, and a proxy kept its files for their whole life. A review of the branch found it. Chapter text: 09 §9.7.
+
+### A32. The feed holds only the public parameters of a job's event
+
+- **Date:** 2026-12-27
+- **Source:** Direct: Claude, while closing what 0126 A33 found, 2026-12-27; unconfirmed
+- **Change:** extends §6
+- **Summary:** The row `view.activity` keeps for a job's event holds, of the event's parameters, only those everyone may read: `counts`, `by`, `reason`, `revert`, `reverted_by`, `skipped` and `idle`. The job's own parameters (a start's source, graph, adapter and options), a failure's `error`, a finish's `heads` and `hash_mismatches`, and the rejected lines are not copied, so `list=logevents`, recent changes and the feeds show them to nobody; the job's actor and holders of `ts-viewrejects` read them from the job, as A5 says. 0126 A33 found that the feed copied the parameters whole and so gave everyone what A5 withholds. The list names what is shown, not what is withheld, so a parameter added to a job's event later is withheld until it is listed. The other choice was to keep the row whole and filter on read by the reader's right, which leaves the restricted text in a table every feed query reads and makes each reader of it apply the rule. A row written before this keeps its parameters until the tenant's `view` is rebuilt. James agreed on 2026-12-27 to close the leak; filtering at the write and the list of seven are Claude's. Chapter text: 09 §9.5; 16 §2.2.
+
+Replaced text: none.
+
+### A33. A migration brings the feed's older rows of job events to the public form
+
+- **Date:** 2026-12-27
+- **Source:** Direct: James, design discussion of 2026-12-27
+- **Change:** amends §6
+- **Summary:** A migration, `0087_activity_job_params`, removes from each row `view.activity` holds of a job's event every parameter outside the public list of A32, so that the rows written before A32 show no more than the rows written since, with no rebuild. James decided it when a review found that those rows kept a start's parameters, a failure's error and the rejected lines until a rebuild, which A32 had left so. The migration names the list as the projection does, and a parameter added to the list later is restored to older rows by a rebuild only. Chapter text: 09 §9.5.
+
+Replaced text: 09 §9.5 said nothing of older rows; A32's Summary said that a row written before it keeps its parameters until the tenant's `view` is rebuilt.

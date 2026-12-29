@@ -500,6 +500,18 @@ meaning = "How long a deleted wiki stays, read-only, before the provisioner eras
 source = "[0028](../decisions/0028-tenancy-policy.md) A26"
 
 [[setting]]
+key = "purge.keep_days"
+scope = "instance"
+bound = "instance"
+group = "instance"
+type = "integer"
+values = "0 or more"
+default = 30
+default_text = "30 days"
+meaning = "How long a row of the purge queue is kept once every consumer the server runs has passed it; a client polling `GET /purges` has to poll within it ([03](03-storage-caches-and-search.md) §9.6)"
+source = "[0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A34"
+
+[[setting]]
 key = "jobs.max_attempts"
 scope = "instance"
 bound = "instance"

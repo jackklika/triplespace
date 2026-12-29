@@ -18,7 +18,7 @@ QuickStatements). James Hare (Scatter LLC) owns it; he decides, and agents draft
 | `docs/samples/` | Captures of other software's output, reusable outside Triplespace: Wikibase 1.43 and Wikidata entities, Librarybase dumps and `action=parse` goldens, English Wikipedia talk pages with DiscussionTools' reading. `docs/samples/README.md`. | Each set keeps its own licence (its README); `docs/LICENSE` does not cover them. Tests read them in place; expectations about Triplespace stay in the crates. |
 | `crates/` | One workspace: `scatter-*` (shared with Scatterbase, knows nothing of Triplespace) and `triplespace-*` (the product). | See the crate rules below. |
 | `tools/` | Scripts outside the build: dump slicing, client-compatibility checks, talk-page prototypes. `tools/README.md`. | |
-| `xtask/` | `cargo xtask deps` (dependency graph vs. `docs/registry/crates.toml`), `sql` (SQL on `view`, `log` or `private` only in the crates the map marks, with `xtask/sql-remaining.toml` for what is still to move), `wasm`, `manifest`, `skin-parity` (the skin migration's harness: `crates/triplespace-ui/tests/parity.rs` over `tests/corpus/`, with its report). | |
+| `xtask/` | `cargo xtask deps` (dependency graph vs. `docs/registry/crates.toml`), `sql` (SQL on `view`, `log` or `private` only in the crates the map marks, with `xtask/sql-remaining.toml` for what is still to move), `cache` (caching headers written only by `triplespace-cache-control`, with `xtask/cache-remaining.toml` likewise), `wasm`, `manifest`, `skin-parity` (the skin migration's harness: `crates/triplespace-ui/tests/parity.rs` over `tests/corpus/`, with its report). | |
 | `ui/`, `i18n/` | The site front end (Codex, Vite) and interface messages. | |
 
 **The site.** `docs/` is published at https://triplespace.readthedocs.io/ (MkDocs with Material,
@@ -109,6 +109,7 @@ Run what the change touches; CI (`.github/workflows/ci.yml`) runs all of it.
 cargo fmt --all --check
 cargo xtask deps
 cargo xtask sql
+cargo xtask cache
 cargo build --workspace --all-targets
 cargo nextest run --workspace          # DB tests need TRIPLESPACE_TEST_DATABASE_URL, else vacuous
 cargo test --workspace --doc
@@ -128,6 +129,15 @@ mkdocs build --strict                   # the documentation site (pip install -r
 In a fresh Linux sandbox, run `eval "$(tools/dev_env.sh)"` first. It starts Postgres, exports
 `TRIPLESPACE_TEST_DATABASE_URL` and the client-compatibility `PYTHON`, and warns if it had to
 fall back from the pinned Rust toolchain to stable.
+
+**Clear the build directory before it grows.** Cargo never deletes old build output, so a
+checkout's `target/debug` only grows, and on macOS a newly built test binary then takes minutes
+to start: the suite takes hours instead of minutes (`docs/testing/gotchas.md`). Run
+`cargo clean --profile dev` before the rebuild that follows a rebase onto `main`, a toolchain
+change or a change to the workspace's dependencies, when nearly everything recompiles anyway,
+and whenever `ls -f target/debug/deps | wc -l` is over 300,000 (a fresh build leaves about
+150,000). Not before every build, which would make each one a cold build. Never clean, and
+never start a second cargo command, while a build or a test run is going.
 
 Say which checks you ran and which you could not run (no Postgres, no browser, a stable
 toolchain instead of the pinned one), rather than calling the work verified. Without

@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use triplespace_api_action::App;
 use triplespace_api_action::auth::Caller;
 use triplespace_api_action::forwarded::Origin;
-use triplespace_api_action::http_cache::{self, Class};
+use triplespace_api_action::http_cache::{self, Keep, TenantWide};
 use triplespace_api_action::pages::Site;
 use triplespace_api_action::reports as served;
 use triplespace_api_action::response::ApiError;
@@ -39,7 +39,7 @@ fn ok(headers: &HeaderMap, caller: &Caller, body: &Value) -> Response {
         StatusCode::OK,
         "application/json; charset=utf-8",
         body.to_string(),
-        Class::for_caller(headers, caller),
+        Keep::Tenant(TenantWide::List).for_caller(headers, caller),
         &[],
     )
 }

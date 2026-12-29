@@ -28,7 +28,6 @@ use scatter_ingest::import::{
 };
 use scatter_ingest::write::Attestation;
 use scatter_ingest::{IngestError, IngestStore as _};
-use scatter_log_postgres::PgClient;
 use scatter_pages::{PageOp, validate, withheld};
 use scatter_projection::Pipeline;
 use scatter_titles::Namespaces;
@@ -348,25 +347,15 @@ pub async fn census<'a, C: Partitions>(
         })
         .collect();
     if !titles.is_empty() {
-        let rows = db
-            .query(
-                "SELECT t.ns, t.title FROM unnest($2::int[], $3::text[]) AS t(ns, title)
-                 JOIN view.page p ON p.tenant = $1 AND p.ns = t.ns AND p.title = t.title
-                 WHERE NOT p.deleted AND p.latest_offset IS NOT NULL
-                 ORDER BY t.ns, t.title",
-                &[&tenant, &namespaces, &titles],
-            )
-            .await?;
+        let rows =
+            triplespace_projections::queries::pages::held_among(db, tenant, &namespaces, &titles)
+                .await?;
         let names = Namespaces::embedded();
         c.existing = rows
-            .iter()
-            .map(|r| {
-                let ns: i32 = r.get(0);
-                let title: String = r.get(1);
-                match names.get(ns) {
-                    Some(n) if ns != 0 => format!("{}:{title}", n.canonical),
-                    _ => title,
-                }
+            .into_iter()
+            .map(|(ns, title)| match names.get(ns) {
+                Some(n) if ns != 0 => format!("{}:{title}", n.canonical),
+                _ => title,
             })
             .collect();
     }
@@ -399,15 +388,10 @@ async fn standing<C: Partitions>(
     title: &str,
     at: Timestamp,
 ) -> Result<Standing, String> {
-    let page = db
-        .query_opt(
-            "SELECT page_id FROM view.page
-             WHERE tenant = $1 AND ns = $2 AND title = $3 AND NOT reserved",
-            &[&tenant, &ns, &title],
-        )
+    let page = triplespace_projections::queries::pages::unreserved_id(db, tenant, ns, title)
         .await
         .map_err(|e| e.to_string())?
-        .and_then(|r| u64::try_from(r.get::<_, i64>(0)).ok());
+        .and_then(|id| u64::try_from(id).ok());
     let (chain, scope, needs): (_, _, &[&str]) = if let Some(id) = page {
         let chain = acl_read::page_chain(db, tenant, id).await?;
         if read_decision(who, &chain, at) == ReadDecision::Absent {
@@ -510,17 +494,16 @@ async fn writable<C: Partitions + tokio_postgres::GenericClient>(
     Ok((pages, refused))
 }
 
-/// The outcome with the pages left out for their importer among its rejects.
-fn with_refused(mut outcome: ImportOutcome, refused: Vec<(usize, String)>) -> ImportOutcome {
-    for (line, reason) in refused {
-        outcome.counts.rejected += 1;
-        outcome.rejects.push(scatter_ingest::Reject {
+/// The pages left out for their importer as the job's rejected lines (0008 A58).
+fn refused_lines(refused: Vec<(usize, String)>) -> Vec<scatter_ingest::Reject> {
+    refused
+        .into_iter()
+        .map(|(line, reason)| scatter_ingest::Reject {
             line,
             match_key: None,
             reason,
-        });
-    }
-    outcome
+        })
+        .collect()
 }
 
 /// [`census`] as `who` may see it (0008 §9.4, A56): a title that exists only for those a
@@ -573,19 +556,15 @@ impl ImportHost<PgIngest> for PgImportHost {
         title: &str,
     ) -> Result<Option<HeldPage>, IngestError> {
         let db = |e: tokio_postgres::Error| IngestError::Store(e.to_string());
-        let Some(row) = cx
-            .query_opt(
-                "SELECT page_id, content_model FROM view.page
-                 WHERE tenant = $1 AND ns = $2 AND title = $3 AND NOT deleted AND latest_offset IS NOT NULL",
-                &[&tenant, &ns, &title],
-            )
-            .await
-            .map_err(db)?
+        let Some((page_id, model)) =
+            triplespace_projections::queries::pages::live_with_model(cx, tenant, ns, title)
+                .await
+                .map_err(db)?
         else {
             return Ok(None);
         };
-        let page_id = u64::try_from(row.get::<_, i64>(0)).unwrap_or_default();
-        let mut model: String = row.get::<_, Option<String>>(1).unwrap_or_default();
+        let page_id = u64::try_from(page_id).unwrap_or_default();
+        let mut model: String = model.unwrap_or_default();
         let Some(partition) = store.partition(cx, tenant, "pages").await? else {
             return Ok(None);
         };
@@ -669,7 +648,7 @@ pub async fn import_pages_then(
     pipeline: &Pipeline<PgIngest>,
     tenant: &str,
     attestation: Attestation,
-    import: Import,
+    mut import: Import,
     authors: &Authors<'_>,
     pages: impl IntoIterator<Item = Page>,
     now: u64,
@@ -703,7 +682,18 @@ pub async fn import_pages_then(
             }
         })
         .collect();
-    let mut outcome = run_import_then(
+    // What could not be read is the job's to record, with what its importer may not write
+    // (0008 A58).
+    import.left_out.extend(
+        unreadable
+            .into_iter()
+            .map(|(line, reason)| scatter_ingest::Reject {
+                line,
+                match_key: None,
+                reason,
+            }),
+    );
+    let outcome = run_import_then(
         store,
         pipeline,
         &PgImportHost,
@@ -715,14 +705,6 @@ pub async fn import_pages_then(
         after,
     )
     .await?;
-    for (line, reason) in unreadable {
-        outcome.counts.rejected += 1;
-        outcome.rejects.push(scatter_ingest::Reject {
-            line,
-            match_key: None,
-            reason,
-        });
-    }
     Ok((outcome, read))
 }
 
@@ -1029,6 +1011,7 @@ pub async fn run_request<C: Partitions + tokio_postgres::GenericClient>(
             history: !c.current_only,
             summary: request.summary.clone(),
             job_id,
+            left_out: refused_lines(refused),
         },
         &authors,
         pages.iter().cloned(),
@@ -1060,7 +1043,6 @@ pub async fn run_request<C: Partitions + tokio_postgres::GenericClient>(
         },
     ))
     .await?;
-    let outcome = with_refused(outcome, refused);
     Ok(ImportReport {
         census: c,
         outcome,

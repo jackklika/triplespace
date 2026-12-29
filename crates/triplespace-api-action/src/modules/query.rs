@@ -39,7 +39,7 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
                 // the block on the caller's address, its reason and the rights that block
                 // takes away, and the options depend on `Accept-Language`, so no shared
                 // cache may keep one caller's answer for another (0056 §7).
-                ctx.cache_class = crate::http_cache::Class::Private;
+                ctx.cache_class = crate::http_cache::Keep::Private;
             }
             "wikibase" => wikibase(ctx, &mut query),
             "authmanagerinfo" => super::account::authmanagerinfo(ctx, &mut query).await?,
@@ -57,13 +57,22 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
     // Not what a private tenant answers an outsider: the tenant's `read` ACL made that
     // answer and its lifting unmakes it, so it is asked for again each time (0057 A25).
     let metas = ctx.params.list("meta");
-    if !metas.is_empty()
-        && metas.iter().all(|m| m == "siteinfo" || m == "allmessages")
+    let meta_alone = !metas.is_empty()
         && ctx.params.list("prop").is_empty()
-        && ctx.params.list("list").is_empty()
+        && ctx.params.list("list").is_empty();
+    // A query of `meta` alone lists nothing: what it answers with is the tenant's
+    // settings (03 §10.4).
+    if meta_alone
+        && ctx.params.get("generator").is_none()
+        && ctx.cache_class != crate::http_cache::Keep::Private
+    {
+        ctx.cache_class = crate::http_cache::Keep::Tenant(crate::http_cache::TenantWide::Settings);
+    }
+    if meta_alone
+        && metas.iter().all(|m| m == "siteinfo" || m == "allmessages")
         && !crate::pages::private_to(ctx).await?
     {
-        ctx.cache_class = crate::http_cache::Class::Stable;
+        ctx.cache_class = crate::http_cache::Keep::Stable(crate::http_cache::TenantWide::Settings);
     }
     // A generator's pages are the page set the props below read (`run_generator`).
     // A generator this API does not serve is warned about and ignored, as the module's other
@@ -105,11 +114,11 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
                 super::changes::logevents(ctx, &mut query, &mut body, &mut response).await?;
             }
             "watchlist" => {
-                ctx.cache_class = crate::http_cache::Class::Private;
+                ctx.cache_class = crate::http_cache::Keep::Private;
                 super::changes::watchlist(ctx, &mut query, &mut body, &mut response).await?;
             }
             "watchlistraw" => {
-                ctx.cache_class = crate::http_cache::Class::Private;
+                ctx.cache_class = crate::http_cache::Keep::Private;
                 super::watch::raw(ctx, &mut body).await?;
             }
             "allpages" => {

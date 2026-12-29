@@ -421,6 +421,113 @@ async fn instance_logins() {
             .unwrap();
     }
 
+    // 0089 A9; 07 §2.8: deleting a login. Asked for by its holder, it is refused where
+    // it would leave the tenant with no owner who can sign in.
+    let mut cx = scatter_projection::Backend::begin(&ingest).await.unwrap();
+    let refused = triplespace_api_ingest::accounts::delete_login(
+        &ingest,
+        &pipeline,
+        &mut cx,
+        alice.id,
+        &owner_key,
+        "account/login",
+        true,
+        2,
+    )
+    .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(triplespace_api_ingest::accounts::DeleteLoginError::LastOwner(t)) if t == TENANT
+        ),
+        "{refused:?}"
+    );
+    scatter_projection::Backend::rollback(&ingest, cx)
+        .await
+        .unwrap();
+    // The operator's command is not held to that. It erases the login's records and its
+    // binding records, whose rows go with them (0126 §2; 03 §9.10), deletes what is keyed
+    // by the login, and leaves the account as it was, bound to nothing.
+    let done = triplespace_cli::logins::run_delete(&database, &key_file, "Alice")
+        .await
+        .expect("logins delete");
+    assert_eq!(done.name, "Alice");
+    assert_eq!(done.accounts, vec![(TENANT.to_string(), owner_key.clone())]);
+    let count = |sql: &'static str| {
+        let store = &store;
+        async move {
+            store
+                .query_one(sql, &[&alice.id, &alice.id.to_string()])
+                .await
+                .unwrap()
+                .get::<_, i64>(0)
+        }
+    };
+    assert_eq!(
+        count("SELECT count(*) FROM private.login WHERE id = $1::bigint OR name = $2").await,
+        0,
+        "the login's row"
+    );
+    assert_eq!(
+        count(
+            "SELECT count(*) FROM private.binding
+             WHERE holder = 'login:' || $2 OR (issuer = 'login' AND subject = $2) OR $1::bigint < 0"
+        )
+        .await,
+        0,
+        "its bindings' rows"
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM private.password WHERE login = $1::bigint OR $2 = ''").await,
+        0,
+        "its password"
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM private.session WHERE login = $1::bigint OR $2 = ''").await,
+        0,
+        "its sessions"
+    );
+    let kept: i64 = store
+        .query_one(
+            "SELECT count(*) FROM log.record r JOIN log.partition p ON p.partition = r.partition
+             WHERE p.tenant IS NULL AND p.name = 'logins' AND r.key = $1 AND r.erased = 0",
+            &[&logins::key_of(alice.id)],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(kept, 0, "every record under the login's key is erased");
+    // 0126 §1 (A30): no export holds a login's record, so its erasure takes no tenant's
+    // kept export files: the epoch every tenant's is added to has not moved.
+    let moved: i64 = store
+        .query_one(
+            "SELECT coalesce(sum(epoch), 0)::bigint FROM ops.export_epoch WHERE tenant = ''",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        moved, 0,
+        "a login's erasure moved every tenant's export epoch"
+    );
+    let name: Option<String> = store
+        .query_one(
+            "SELECT name FROM view.actor WHERE tenant = $1 AND actor_key = $2",
+            &[&TENANT, &owner_key],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(name.as_deref(), Some("Alice"), "the account is as it was");
+    assert!(
+        logins::login_of(&store, TENANT, &owner_key)
+            .await
+            .unwrap()
+            .is_none(),
+        "and is bound to no login"
+    );
+
     let _ = json!(null);
     let _ = std::fs::remove_dir_all(&dir);
 }

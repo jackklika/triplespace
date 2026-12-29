@@ -28,6 +28,7 @@ pub mod app;
 pub mod auth;
 pub mod batch;
 pub mod blob_worker;
+pub mod dump_worker;
 pub mod edit;
 pub mod entity_cache;
 pub mod entity_json;
@@ -47,9 +48,11 @@ pub mod pages;
 pub mod params;
 pub mod prefs;
 pub mod purge_hook;
+pub mod purge_keep;
 pub mod rate;
 pub mod reports;
 pub mod response;
+pub mod rest_actor;
 pub mod served;
 pub mod shared;
 pub mod signing;
@@ -211,15 +214,7 @@ pub fn router_with(app: App, extra: Router<App>) -> Router {
         .route(
             "/healthz",
             // About this process alone, and never kept (03 §10.1).
-            get(|| async {
-                (
-                    [
-                        (API_VERSION_HEADER, API_VERSION),
-                        (axum::http::header::CACHE_CONTROL.as_str(), "no-store"),
-                    ],
-                    "ok",
-                )
-            }),
+            get(|| async { http_cache::no_store(([(API_VERSION_HEADER, API_VERSION)], "ok")) }),
         )
         .merge(listed)
         .merge(extra)

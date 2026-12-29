@@ -8,7 +8,7 @@
 //! its requester learns the outcome at login. An open request is deleted after
 //! `account.request_expiry`.
 
-use scatter_actors::actor::normalize_name;
+use scatter_actors::actor::UserName;
 use serde_json::{Value, json};
 use tokio_postgres::GenericClient;
 
@@ -63,7 +63,7 @@ pub enum RequestCredential {
 /// The lower-cased form a name is compared in.
 #[must_use]
 pub fn name_key(name: &str) -> String {
-    normalize_name(name).to_lowercase()
+    UserName::normalize(name).as_str().to_lowercase()
 }
 
 /// Deletes what is no longer kept: open requests past their expiry, and rejected ones a
@@ -97,12 +97,12 @@ pub async fn name_taken<C: GenericClient>(
 ) -> Result<bool, AccountsError> {
     sweep(client).await?;
     let key = name_key(name);
+    if triplespace_projections::queries::actors::name_taken(client, tenant, &key).await? {
+        return Ok(true);
+    }
     let row = client
         .query_opt(
-            "SELECT 1 FROM view.actor WHERE tenant = $1 AND lower(name) = $2
-             UNION ALL
-             SELECT 1 FROM private.account_request WHERE tenant = $1 AND name_key = $2
-             LIMIT 1",
+            "SELECT 1 FROM private.account_request WHERE tenant = $1 AND name_key = $2 LIMIT 1",
             &[&tenant, &key],
         )
         .await?;
@@ -191,7 +191,7 @@ async fn insert<C: GenericClient>(
         )));
     }
     let id = crate::random_token(12)?;
-    let name = normalize_name(name);
+    let name = UserName::normalize(name);
     client
         .execute(
             "INSERT INTO private.account_request
@@ -200,8 +200,8 @@ async fn insert<C: GenericClient>(
             &[
                 &id,
                 &tenant,
-                &name,
-                &name_key(&name),
+                &name.as_str(),
+                &name_key(name.as_str()),
                 &credential,
                 &statement,
                 &address_key,

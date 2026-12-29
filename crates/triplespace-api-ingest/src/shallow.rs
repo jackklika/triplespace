@@ -68,20 +68,11 @@ pub async fn site_value<C: GenericClient>(
     tenant: &str,
     code: &str,
 ) -> Result<Option<serde_json::Value>, tokio_postgres::Error> {
-    let rows = client
-        .query(
-            "SELECT tenant, coalesce(config->'record'->'value', config->'value')
-             FROM view.registry
-             WHERE (tenant = $1 AND $1 <> '' AND kind = 'site' AND code = $2)
-                OR (tenant = '' AND kind = 'template' AND code = 'site:' || $2)",
-            &[&tenant, &code],
-        )
-        .await?;
+    let rows =
+        triplespace_projections::queries::registry::site_values(client, tenant, code).await?;
     let mut instance = None;
     let mut own = None;
-    for r in &rows {
-        let t: String = r.get(0);
-        let v: Option<serde_json::Value> = r.get(1);
+    for (t, v) in rows {
         if t.is_empty() {
             instance = v;
         } else {

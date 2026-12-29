@@ -121,6 +121,9 @@ struct Inner {
     rate_limits: std::sync::OnceLock<scatter_actors::ratelimit::RateLimitPolicy>,
     /// `cache.s_maxage` (03 §9.6 step 3): the default, until the server sets another.
     s_maxage: std::sync::OnceLock<u32>,
+    /// Whether the proxy is sent the purge queue (`purge.url`): not, until the server
+    /// says so.
+    purges: std::sync::OnceLock<bool>,
     /// L1 (0119 §1): absent, until the server sets one.
     l1: std::sync::OnceLock<triplespace_cache::L1>,
     /// The entities being composed for L1 in this process (03 §9.4): single flight.
@@ -214,6 +217,7 @@ impl App {
                 registries: std::sync::Mutex::new(std::collections::HashMap::new()),
                 rate_limits: std::sync::OnceLock::new(),
                 s_maxage: std::sync::OnceLock::new(),
+                purges: std::sync::OnceLock::new(),
                 l1: std::sync::OnceLock::new(),
                 entity_flights: triplespace_cache::Flights::default(),
                 json_flights: triplespace_cache::Flights::default(),
@@ -250,6 +254,24 @@ impl App {
     /// the default was read, changes nothing and returns `false`.
     pub fn set_s_maxage(&self, seconds: u32) -> bool {
         self.inner.s_maxage.set(seconds).is_ok()
+    }
+
+    /// The cache in front of the instance, as an answer's caching is written for it (03
+    /// §9.6 step 3): `cache.s_maxage`, and whether a purge address is set (`purge.url`),
+    /// without which no answer takes a life that rests on a purge (0127 A10).
+    #[must_use]
+    pub fn proxy(&self) -> triplespace_cache_control::Proxy {
+        triplespace_cache_control::Proxy {
+            s_maxage: self.s_maxage(),
+            purges: *self.inner.purges.get_or_init(|| false),
+        }
+    }
+
+    /// Says that the proxy is sent the purge queue (`purge.url` is set), once, before the
+    /// first request; a second call, or one after it was read, changes nothing and
+    /// returns `false`.
+    pub fn set_purges(&self, purges: bool) -> bool {
+        self.inner.purges.set(purges).is_ok()
     }
 
     /// L1, the shared cache in Valkey (0119 §1; 03 §9.2): absent unless the server set one.
@@ -484,6 +506,8 @@ impl App {
     }
 
     /// What waits in every queue, by consumer and tenant: the lag `GET /version` reports.
+    /// The objects waiting to be destroyed are a queue among them, so that a deletion the
+    /// blob store keeps refusing is seen (03 §9.9; 0126 A39).
     ///
     /// # Errors
     ///
@@ -491,12 +515,13 @@ impl App {
     pub async fn queue_lag(&self) -> Result<Vec<QueueLag>, String> {
         use scatter_projection::Backend as _;
         let store = self.store();
+        let max = self.inner.worker.max_attempts;
         let mut cx = store.begin().await.map_err(|e| e.to_string())?;
-        let lag = store
-            .queue_lag(&mut cx, self.inner.worker.max_attempts)
-            .await
-            .map_err(|e| e.to_string())?;
+        let lag = store.queue_lag(&mut cx, max).await;
+        let deletions = triplespace_projections::files::delete_lag(&cx, max).await;
         store.rollback(cx).await.map_err(|e| e.to_string())?;
+        let mut lag = lag.map_err(|e| e.to_string())?;
+        lag.extend(deletions?);
         Ok(lag)
     }
 

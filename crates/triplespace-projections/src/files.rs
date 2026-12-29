@@ -266,21 +266,14 @@ async fn apply_record(cx: &PgCx, record: &Record) -> Result<Applied, String> {
     .map_err(|e| sql(&e))?;
 
     // An upload is the page's revision: no null text revision is written beside it.
-    cx.execute(
-        "UPDATE view.page SET latest_offset = $3, latest_revid = $4, latest_at = $5,
-                revisions = revisions + $6
-          WHERE tenant = $1 AND page_id = $2 AND (latest_offset IS NULL OR latest_offset < $3)",
-        &[
-            &tenant,
-            &page_id,
-            &offset,
-            &revid,
-            &at,
-            &i32::from(inserted),
-        ],
+    crate::pages::advance(
+        cx,
+        tenant,
+        page_id,
+        (offset, revid, at),
+        i32::from(inserted),
     )
-    .await
-    .map_err(|e| sql(&e))?;
+    .await?;
 
     let now = upload.map(|u| u.sha256);
     for sha256 in [&before, &now].into_iter().flatten() {
@@ -296,14 +289,14 @@ async fn apply_record(cx: &PgCx, record: &Record) -> Result<Applied, String> {
 /// names none either; with its attestation or comment gone the row loses its uploader or
 /// comment. Where the erasure took the last reference to a hash, the hash is queued in
 /// `ops.blob_delete`, keyed by the object so that a repeat is a no-op, for the job that
-/// re-checks the count and destroys the bytes, and returned with its scope, for the caller
-/// to purge its tag. A rebuild queues nothing, since destroying bytes is never a
-/// projection step (0083 §6).
+/// re-checks the count and destroys the bytes. The caller purges the version's tags, the
+/// hash's among them, from what the row named before this (`crate::purges`). A rebuild
+/// queues nothing, since destroying bytes is never a projection step (0083 §6).
 ///
 /// # Errors
 ///
 /// The database's, or a record that does not decode.
-pub async fn erased(cx: &PgCx, record: &Record) -> Result<Option<(String, String)>, String> {
+pub async fn erased(cx: &PgCx, record: &Record) -> Result<(), String> {
     let h = record.header();
     let partition = scatter_log_postgres::ids::partition_to_db(h.partition);
     let offset = i64::try_from(h.offset).map_err(|e| e.to_string())?;
@@ -317,16 +310,15 @@ pub async fn erased(cx: &PgCx, record: &Record) -> Result<Option<(String, String
         .and_then(|r| r.get(0));
     apply_record(cx, record).await?;
     let Some(sha256) = before else {
-        return Ok(None);
+        return Ok(());
     };
     if content(record)?.is_some() {
-        return Ok(None);
+        return Ok(());
     }
     let info = partition_info(cx, h.partition).await?;
     let scope = scope_of(info.tenant.as_str()).to_owned();
-    Ok(queue_destruction(cx, &scope, &sha256, "erase")
-        .await?
-        .then_some((scope, sha256)))
+    queue_destruction(cx, &scope, &sha256, "erase").await?;
+    Ok(())
 }
 
 /// The hash an upload record names, where its content part stands: the bytes it
@@ -362,6 +354,59 @@ pub async fn holds_bytes<C: PgClient>(cx: &C, tenant: &str, page_id: u64) -> Res
     .await
     .map(|r| r.is_some())
     .map_err(|e| sql(&e))
+}
+
+/// The name the queue report gives `ops.blob_delete` ([`delete_lag`]).
+pub const DELETE_QUEUE: &str = "blob-delete";
+
+/// What waits in `ops.blob_delete`, scope by scope, in the form the queue report gives a
+/// consumer's lag (03 §6.1, §9.9; 0126 A39): the objects waiting to be destroyed, those of
+/// them the store has refused `max_attempts` times or more, and how long the oldest of
+/// the others has waited. A refused object is tried again for as long as its row stands,
+/// so `failed` counts what an operator is owed a look at and not what has been given up.
+/// The instance's scope is the empty tenant.
+///
+/// A row has no ceiling and can have none: it is the erasure's own work not yet done,
+/// the object it names is in the store for as long as the row stands, and dropping the
+/// row would forget the deletion. What the queue owes is that a deletion the store keeps
+/// refusing is seen.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn delete_lag<C: PgClient>(
+    cx: &C,
+    max_attempts: u32,
+) -> Result<Vec<scatter_projection::QueueLag>, String> {
+    let max = i32::try_from(max_attempts).unwrap_or(i32::MAX);
+    let rows = cx
+        .query(
+            "SELECT scope,
+                    count(*) FILTER (WHERE attempts < $1),
+                    count(*) FILTER (WHERE attempts >= $1),
+                    coalesce(extract(epoch FROM now() - min(queued) FILTER (WHERE attempts < $1)), 0)::bigint
+               FROM ops.blob_delete GROUP BY scope ORDER BY scope",
+            &[&max],
+        )
+        .await
+        .map_err(|e| sql(&e))?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            let scope: String = r.get(0);
+            scatter_projection::QueueLag {
+                consumer: DELETE_QUEUE.to_string(),
+                tenant: if scope == INSTANCE_SCOPE {
+                    String::new()
+                } else {
+                    scope
+                },
+                waiting: u64::try_from(r.get::<_, i64>(1)).unwrap_or(0),
+                failed: u64::try_from(r.get::<_, i64>(2)).unwrap_or(0),
+                oldest_seconds: u64::try_from(r.get::<_, i64>(3)).unwrap_or(0),
+            }
+        })
+        .collect())
 }
 
 /// Takes the lock on a hash until the caller's transaction ends (12 §5.3): the job that

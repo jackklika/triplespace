@@ -29,6 +29,7 @@ pub mod private;
 pub mod projection_state;
 pub mod routing;
 pub mod scratch;
+pub mod stores;
 
 pub use migrate::{Applied, MigrateError, Migrator};
 pub use scatter_log_postgres::Migration;
@@ -365,6 +366,30 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         name: "0081_term_prefix_names",
         sql: include_str!("../migrations/0081_term_prefix_names.sql"),
+    },
+    Migration {
+        name: "0082_binding_record",
+        sql: include_str!("../migrations/0082_binding_record.sql"),
+    },
+    Migration {
+        name: "0083_mirror_hold_released",
+        sql: include_str!("../migrations/0083_mirror_hold_released.sql"),
+    },
+    Migration {
+        name: "0084_export_epoch",
+        sql: include_str!("../migrations/0084_export_epoch.sql"),
+    },
+    Migration {
+        name: "0085_dump_withdrawn",
+        sql: include_str!("../migrations/0085_dump_withdrawn.sql"),
+    },
+    Migration {
+        name: "0086_fill_shared",
+        sql: include_str!("../migrations/0086_fill_shared.sql"),
+    },
+    Migration {
+        name: "0087_activity_job_params",
+        sql: include_str!("../migrations/0087_activity_job_params.sql"),
     },
 ];
 

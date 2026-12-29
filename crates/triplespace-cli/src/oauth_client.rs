@@ -89,13 +89,8 @@ pub async fn run(cmd: OAuthClient) -> Result<()> {
 async fn base_of(client: &Client, tenant: Option<&str>) -> Result<String> {
     match tenant {
         None => Ok(farm_of(client).await?.base),
-        Some(slug) => client
-            .query_opt(
-                "SELECT config->>'base' FROM view.registry WHERE tenant = '' AND kind = 'tenant' AND code = $1",
-                &[&slug],
-            )
+        Some(slug) => triplespace_projections::queries::registry::tenant_base(client, slug)
             .await?
-            .and_then(|r| r.get::<_, Option<String>>(0))
             .with_context(|| format!("no tenant `{slug}`")),
     }
 }
@@ -167,14 +162,8 @@ async fn list(args: Target) -> Result<()> {
         };
         println!("{whose}\t{}\t{}\t{}", r.issuer, r.client_id, r.callback);
     }
-    let tenants = client
-        .query(
-            "SELECT code, config->>'base' FROM view.registry WHERE tenant = '' AND kind = 'tenant' ORDER BY code",
-            &[],
-        )
-        .await?;
-    for t in &tenants {
-        let (slug, base): (String, Option<String>) = (t.get(0), t.get(1));
+    let tenants = triplespace_projections::queries::registry::tenant_bases(&client).await?;
+    for (slug, base) in tenants {
         let Some(base) = base else { continue };
         for i in IssuerRegistry::default_registry().oauth_providers() {
             let used = oauth::resolve_row(&client, &slug, &base, &i.code).await?;

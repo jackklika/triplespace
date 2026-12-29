@@ -18,12 +18,12 @@ use std::sync::OnceLock;
 
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use serde_json::{Map, Value, json};
 use triplespace_api_action::App;
 use triplespace_api_action::auth::{Caller, bearer};
 use triplespace_api_action::forwarded::Origin;
-use triplespace_api_action::http_cache::{self, Class};
+use triplespace_api_action::http_cache::{self, Class, Keep, TenantWide};
 use triplespace_api_action::tenant::{self, Tenant};
 use triplespace_api_action::version::{self as v, Disclosure};
 
@@ -522,15 +522,11 @@ pub fn body(app: &App, req: &Request<'_>) -> Value {
 /// A REST error: `{"code": …, "message": …}` with a status.
 fn error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
     let body = json!({"code": code, "message": message.into()}).to_string();
-    (
+    http_cache::private((
         status,
-        [
-            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
-            (header::CACHE_CONTROL, "private, no-cache"),
-        ],
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
         body,
-    )
-        .into_response()
+    ))
 }
 
 /// Resolves the tenant and the caller, as every route does.
@@ -657,7 +653,7 @@ pub async fn handle(
         // What a holder of ts-config sees may be more than the public form.
         Class::Private
     } else {
-        Class::Public.permitted(&method, credentialed, false, false)
+        Keep::Tenant(TenantWide::Version).permitted(&method, credentialed, false, false)
     };
     http_cache::respond(
         &headers,
@@ -696,7 +692,7 @@ pub async fn license(
         );
     };
     let credentialed = caller.has_session() || bearer(&headers).is_some();
-    let class = Class::Stable.permitted(&method, credentialed, false, false);
+    let class = Keep::Stable(TenantWide::Version).permitted(&method, credentialed, false, false);
     http_cache::respond(
         &headers,
         StatusCode::OK,

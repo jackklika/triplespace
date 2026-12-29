@@ -47,17 +47,14 @@ fn store_err(e: impl std::fmt::Display) -> BlockError {
 
 /// Whether the account has a block in force in the tenant's layer.
 pub async fn blocked(cx: &PgCx, tenant: &str, account: &str, now: u64) -> Result<bool, String> {
-    Ok(cx
-        .conn()
-        .query_opt(
-            "SELECT 1 FROM view.block
-             WHERE tenant = $1 AND actor_key = $2 AND layer = 'tenant'
-               AND (expires IS NULL OR expires > $3)",
-            &[&tenant, &account, &i64::try_from(now).unwrap_or(i64::MAX)],
-        )
-        .await
-        .map_err(|e| e.to_string())?
-        .is_some())
+    triplespace_projections::queries::actors::blocked_in_tenant(
+        cx,
+        tenant,
+        account,
+        i64::try_from(now).unwrap_or(i64::MAX),
+    )
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// Writes a block (`Block::Block`) or an unblock, and returns the record.

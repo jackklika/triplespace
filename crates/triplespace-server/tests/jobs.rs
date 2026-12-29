@@ -592,6 +592,106 @@ async fn a_large_import_runs_through_the_queue() {
     assert_eq!(interrupted["status"], "interrupted");
     assert_eq!(interrupted["interrupted_by"], again.job_id);
 
+    // 0126 §1 (A38); 03 §9.9: an erasure takes the file of a job a runner holds, since
+    // the job run again would write from it what the erasure took; a job nobody has
+    // claimed keeps its file. The held job, its runner dead, is then failed and not run.
+    let import = |payload: &[u8]| jobs::Submission {
+        tenant: TENANT.into(),
+        kind: jobs::Kind::Import,
+        params: serde_json::json!({"source": "upload", "prefix": "librarybase", "issuer": "librarybase"}),
+        payload: Some(payload.to_vec()),
+        actor: "local:1".into(),
+    };
+    let held = jobs::submit(store, &import(&xml)).await.expect("submit");
+    let claimed = jobs::claim(
+        store,
+        app.pipeline(),
+        &jobs::Runner::new("runner gone"),
+        triplespace_cli::common::now(),
+    )
+    .await
+    .expect("claim")
+    .expect("the held job waited");
+    assert_eq!(claimed.job_id, held);
+    let unclaimed = jobs::submit(store, &import(&xml)).await.expect("submit");
+    let files = |database: String| async move {
+        query(
+            &database,
+            "SELECT job_id, payload IS NOT NULL FROM ops.job_queue ORDER BY job_id",
+        )
+        .await
+        .iter()
+        .map(|r| (r.get::<_, i64>(0), r.get::<_, bool>(1)))
+        .collect::<Vec<_>>()
+    };
+    let (held_id, unclaimed_id) = (
+        i64::try_from(held).unwrap(),
+        i64::try_from(unclaimed).unwrap(),
+    );
+    assert_eq!(
+        files(database.clone()).await,
+        [(held_id, true), (unclaimed_id, true)]
+    );
+    let record = query(
+        &database,
+        "SELECT r.partition, r.\"offset\" FROM view.entity_revision r
+           JOIN log.partition p ON p.partition = r.partition
+          WHERE r.tenant = 'wiki' AND p.name = 'pages' ORDER BY r.\"offset\" LIMIT 1",
+    )
+    .await;
+    let (partition, offset): (i64, i64) = (record[0].get(0), record[0].get(1));
+    // The ID of a partition is a `u64`, kept in a `bigint`.
+    let partition = partition.cast_unsigned();
+    let csrf = owner.token("csrf").await;
+    let erased = owner
+        .send(
+            "POST",
+            &format!("/w/rest.php/triplespace/v0/record/{partition}/{offset}/erase"),
+            Some((
+                "application/json".into(),
+                serde_json::to_vec(&serde_json::json!({
+                    "parts": ["comment"], "reason": "privacy", "authority": "ticket:1", "token": csrf
+                }))
+                .unwrap(),
+            )),
+        )
+        .await;
+    assert_eq!(erased.status, StatusCode::OK, "{}", erased.text());
+    assert_eq!(
+        files(database.clone()).await,
+        [(held_id, false), (unclaimed_id, true)],
+        "the erasure took the claimed job's file alone"
+    );
+    stale(&database, held, 1).await;
+    let step = jobs::claim(
+        store,
+        app.pipeline(),
+        &jobs::Runner::new("runner test"),
+        triplespace_cli::common::now(),
+    )
+    .await
+    .expect("claim")
+    .expect("the unclaimed job waited");
+    assert_eq!(
+        (step.job_id, step.resumes, step.payload.is_some()),
+        (unclaimed, None, true),
+        "a job with no file is not run, and the next is claimed with its file"
+    );
+    let failed = owner.rest(&format!("/jobs/{held}")).await.json();
+    assert_eq!(failed["status"], "failed", "{failed}");
+    assert!(
+        failed["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("erasure")),
+        "{failed}"
+    );
+    assert_eq!(files(database.clone()).await, [(unclaimed_id, true)]);
+    query(
+        &database,
+        &format!("DELETE FROM ops.job_queue WHERE job_id = {unclaimed}"),
+    )
+    .await;
+
     // Cancelling: a queued job is removed; a finished one is not in the queue.
     let waiting = jobs::submit(
         store,

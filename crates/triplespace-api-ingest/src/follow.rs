@@ -480,17 +480,16 @@ impl<'a> ProviderFollower<'a> {
             return Ok(out);
         }
         let stored: Vec<&str> = check.iter().map(|(_, s)| s.as_str()).collect();
-        let held: std::collections::BTreeSet<String> = self
-            .db
-            .query(
-                "SELECT entity_id FROM view.entity_source
-                 WHERE tenant = $1 AND graph = $2 AND entity_id = ANY($3)",
-                &[&self.tenant, &self.graph, &stored],
+        let held: std::collections::BTreeSet<String> =
+            triplespace_projections::queries::entities::held_in_graph(
+                self.db,
+                &self.tenant,
+                &self.graph,
+                &stored,
             )
             .await
             .map_err(|e| IngestError::Store(e.to_string()))?
-            .iter()
-            .map(|r| r.get(0))
+            .into_iter()
             .collect();
         out.extend(
             check
@@ -1111,22 +1110,13 @@ async fn restore_index<C: GenericClient>(
     slug: &str,
     rules: &KeyRules,
 ) -> Result<Index, IngestError> {
-    let rows = client
-        .query(
-            "SELECT upstream_id, keyed_type, key, alias FROM view.keyed_map
-             WHERE tenant = $1 AND provider = $2",
-            &[&tenant, &slug],
-        )
+    let rows = triplespace_projections::queries::entities::keyed_map(client, tenant, slug)
         .await
         .map_err(|e| IngestError::Store(e.to_string()))?;
     let mut mapped = Vec::new();
     let mut aliases = Vec::new();
     let mut key_holder: BTreeMap<String, String> = BTreeMap::new();
-    for r in &rows {
-        let upstream: String = r.get(0);
-        let keyed_type: String = r.get(1);
-        let key: String = r.get(2);
-        let alias: bool = r.get(3);
+    for (upstream, keyed_type, key, alias) in rows {
         let keyed = format!("{keyed_type}:{key}");
         if alias {
             aliases.push((upstream, keyed));
@@ -1185,16 +1175,11 @@ pub async fn newest_revision<C: GenericClient>(
     tenant: &str,
     graph: &str,
 ) -> Result<Option<u64>, tokio_postgres::Error> {
-    let row = client
-        .query_one(
-            "SELECT max(upstream_version::bigint) FROM view.entity_source
-             WHERE tenant = $1 AND graph = $2 AND upstream_version ~ '^[0-9]{1,18}$'",
-            &[&tenant, &graph],
-        )
-        .await?;
-    Ok(row
-        .get::<_, Option<i64>>(0)
-        .and_then(|r| u64::try_from(r).ok()))
+    Ok(
+        triplespace_projections::queries::entities::newest_upstream_version(client, tenant, graph)
+            .await?
+            .and_then(|r| u64::try_from(r).ok()),
+    )
 }
 
 /// When the wiki saved revision `revid` (epoch seconds); `None` when it has no such

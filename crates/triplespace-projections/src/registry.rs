@@ -37,66 +37,13 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for RegistryProjection {
         record: &'a Record,
     ) -> BoxFuture<'a, Result<Applied, String>> {
         Box::pin(async move {
-            let h = record.header();
-            let key = h.key.as_deref().ok_or("a config record has a key")?;
-            // A singleton kind (`primary`, `farm`) is keyed by its kind name alone and
-            // reads as `kind:kind` (0046 §2).
-            let (kind, code) = split_key(key).unwrap_or((key, key));
-            let tenant = tenant_of(cx, h.partition).await?;
-            // Who wrote it, and whether it is an instance act (08 §8.3): an attestation
-            // naming an authority record is one, and a tenant's `site` record that is
-            // one is not the tenant's own value (0085 §2.1): a template or a lock, whose
-            // authority is in the instance `config`. An operator's act on the tenant
-            // cites an `instance/act` record in the instance `log` instead, and sets the
-            // tenant's own value (0040 A11).
-            let actor = attested(record).actor;
-            let authority = attestation(record).and_then(|a| {
-                a.get("authority").map(|x| {
-                    x.get("partition")
-                        .and_then(scatter_log::cbor::Value::as_u64)
-                })
-            });
-            let instance_act = match authority {
-                None => false,
-                Some(p) if kind == "site" => p == Some(scatter_log::header::CONFIG_PARTITION),
-                Some(_) => true,
-            };
-            let rows = match content(record)? {
-                None => cx
-                    .execute(
-                        "DELETE FROM view.registry WHERE tenant = $1 AND kind = $2 AND code = $3",
-                        &[&tenant, &kind, &code],
-                    )
-                    .await
-                    .map_err(|e| e.to_string())?,
-                Some(v) => cx
-                    .execute(
-                        "INSERT INTO view.registry (tenant, kind, code, config, \"offset\", actor, instance_act)
-                         VALUES ($1, $2, $3, $4, $5, $6, $7)
-                         ON CONFLICT (tenant, kind, code) DO UPDATE
-                         SET config = EXCLUDED.config, \"offset\" = EXCLUDED.\"offset\",
-                             actor = EXCLUDED.actor, instance_act = EXCLUDED.instance_act",
-                        &[
-                            &tenant,
-                            &kind,
-                            &code,
-                            &to_jsonb(&v),
-                            &offset_db(record)?,
-                            &actor,
-                            &instance_act,
-                        ],
-                    )
-                    .await
-                    .map_err(|e| e.to_string())?,
-            };
-            // A role that decides what is projected: the statements already written
-            // follow its new binding (06 §7.5; 0116 §5).
-            if kind == crate::roles::KIND {
-                crate::inverse::role_changed(cx, &tenant, code).await?;
+            // An erased config record says nothing, so the entry stays as the records
+            // before it left it and a later one replaces it: the newest record that
+            // survives is the entry (03 §9.10; 0126 A29), as [`erased`] leaves it live.
+            if record.body().content().is_erased() {
+                return Ok(Applied::default());
             }
-            // A server's L0 drops what it holds of the tenant's registry, and of its
-            // clusters, which its reconcile policy decides, when this commits (0014 A38).
-            crate::common::l0_changed(cx, "registry", &tenant).await?;
+            let rows = put(cx, record).await?;
             Ok(Applied::rows(usize::try_from(rows).unwrap_or(0)))
         })
     }
@@ -111,6 +58,127 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for RegistryProjection {
             Ok(())
         })
     }
+}
+
+/// A config record's kind and code. A singleton kind (`primary`, `farm`) is keyed by its
+/// kind name alone and reads as `kind:kind` (0046 §2).
+fn kind_code(key: &str) -> (&str, &str) {
+    split_key(key).unwrap_or((key, key))
+}
+
+/// Whether a config record is an instance act (08 §8.3): an attestation naming an
+/// authority record is one, and a tenant's `site` record that is one is not the tenant's
+/// own value (0085 §2.1) but a template or a lock, whose authority is in the instance
+/// `config`. An operator's act on the tenant cites an `instance/act` record in the
+/// instance `log` instead, and sets the tenant's own value (0040 A11).
+#[must_use]
+pub fn instance_act(record: &Record) -> bool {
+    let kind = record
+        .header()
+        .key
+        .as_deref()
+        .map_or("", |k| kind_code(k).0);
+    let authority = attestation(record).and_then(|a| {
+        a.get("authority").map(|x| {
+            x.get("partition")
+                .and_then(scatter_log::cbor::Value::as_u64)
+        })
+    });
+    match authority {
+        None => false,
+        Some(p) if kind == "site" => p == Some(scatter_log::header::CONFIG_PARTITION),
+        Some(_) => true,
+    }
+}
+
+/// Makes a config record its key's entry: writes the row from its content, or deletes it
+/// where the content is `null`, which retires the entry (0015 §3).
+async fn put(cx: &PgCx, record: &Record) -> Result<u64, String> {
+    let h = record.header();
+    let key = h.key.as_deref().ok_or("a config record has a key")?;
+    let (kind, code) = kind_code(key);
+    let tenant = tenant_of(cx, h.partition).await?;
+    let rows = match content(record)? {
+        None => remove(cx, &tenant, kind, code).await?,
+        Some(v) => cx
+            .execute(
+                "INSERT INTO view.registry (tenant, kind, code, config, \"offset\", actor, instance_act)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)
+                 ON CONFLICT (tenant, kind, code) DO UPDATE
+                 SET config = EXCLUDED.config, \"offset\" = EXCLUDED.\"offset\",
+                     actor = EXCLUDED.actor, instance_act = EXCLUDED.instance_act",
+                &[
+                    &tenant,
+                    &kind,
+                    &code,
+                    &to_jsonb(&v),
+                    &offset_db(record)?,
+                    &attested(record).actor,
+                    &instance_act(record),
+                ],
+            )
+            .await
+            .map_err(|e| e.to_string())?,
+    };
+    changed(cx, &tenant, kind, code).await?;
+    Ok(rows)
+}
+
+async fn remove(cx: &PgCx, tenant: &str, kind: &str, code: &str) -> Result<u64, String> {
+    cx.execute(
+        "DELETE FROM view.registry WHERE tenant = $1 AND kind = $2 AND code = $3",
+        &[&tenant, &kind, &code],
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// What follows a change of an entry.
+async fn changed(cx: &PgCx, tenant: &str, kind: &str, code: &str) -> Result<(), String> {
+    // A role that decides what is projected: the statements already written follow its
+    // new binding (06 §7.5; 0116 §5).
+    if kind == crate::roles::KIND {
+        crate::inverse::role_changed(cx, tenant, code).await?;
+    }
+    // A server's L0 drops what it holds of the tenant's registry, and of its clusters,
+    // which its reconcile policy decides, when this commits (0014 A38).
+    crate::common::l0_changed(cx, "registry", tenant).await
+}
+
+/// Brings the entry of a config record whose content was just erased to what a rebuild
+/// leaves: the newest record of its key that still has its content is the entry, and with
+/// none left there is no entry (03 §9.10; 0126 A29). The erasure's handler for
+/// `view.registry`, called in its unit of work.
+///
+/// # Errors
+///
+/// The database's, or a record that does not decode.
+pub(crate) async fn erased(cx: &PgCx, record: &Record) -> Result<u64, String> {
+    let h = record.header();
+    let key = h.key.as_deref().ok_or("a config record has a key")?;
+    let records = scatter_log_postgres::log::read_by_key(cx, h.partition, key)
+        .await
+        .map_err(|e| e.to_string())?;
+    let newest = records
+        .iter()
+        .rev()
+        .map(|(_, r)| r)
+        .find(|r| !r.body().content().is_erased());
+    let tenant = tenant_of(cx, h.partition).await?;
+    let rows = if let Some(r) = newest {
+        put(cx, r).await?
+    } else {
+        let (kind, code) = kind_code(key);
+        let rows = remove(cx, &tenant, kind, code).await?;
+        changed(cx, &tenant, kind, code).await?;
+        rows
+    };
+    // The reconcile policy decides the tenant's clusters: they follow the entry that
+    // stands now, as they follow a record that sets it (04 §4.3; 0126 A29).
+    if key == crate::identity::POLICY_KEY {
+        crate::identity::policy_changed(cx, &tenant).await?;
+    }
+    Ok(rows)
 }
 
 /// Reads one current entry.

@@ -47,7 +47,7 @@ use scatter_wikibase_model::json::Form;
 use serde_json::{Map, Value, json};
 use triplespace_api_action::App;
 use triplespace_api_action::forwarded::Origin;
-use triplespace_api_action::http_cache::{self, Class};
+use triplespace_api_action::http_cache::{self, Keep};
 use triplespace_projections::activity::mirror_facts;
 use triplespace_projections::common::{PAYLOAD_CHANGESET, operation};
 use triplespace_projections::feed::iso8601;
@@ -61,7 +61,7 @@ const CONTENT_HIDDEN: i16 = 1;
 const COMMENT_HIDDEN: i16 = 2;
 const USER_HIDDEN: i16 = 4;
 
-/// A revision's own facts, as the response carries them before [`hide_parts`].
+/// A revision's own facts, with its author's key, as [`show_authors`] takes them.
 fn revision_json(r: &LocalRevision, partition: u64) -> Value {
     json!({
         "partition": partition,
@@ -88,12 +88,6 @@ fn hide_parts(v: &mut Value, visibility: i16) {
     }
 }
 
-/// [`hide_parts`], by value.
-fn hidden_from(mut v: Value, visibility: i16) -> Value {
-    hide_parts(&mut v, visibility);
-    v
-}
-
 /// The visibility bits of a local revision, by its ID; 0 for one with no row.
 async fn visibility_of(
     client: &tokio_postgres::Client,
@@ -109,33 +103,41 @@ async fn visibility_of(
         .map_or(0, |r| r.visibility))
 }
 
-/// `bits` with the actor hidden for each of `revisions` whose author's name an `actor` ACL
-/// hides from this reader (09 §6.3): every attribution to a hidden account reads as
-/// hidden, in a diff as in a change list, for all but the ACL's group.
-async fn hide_authors<const N: usize>(
+/// Writes each revision's author as the reader may see it (09 §9.9; 0128 §1, A8), then
+/// withholds the parts its bits hide ([`hide_parts`]). A revision arrives with its
+/// author's key and leaves with the actor of [`crate::actor::actor_json`]; an author whose
+/// name an `actor` ACL hides from this reader (09 §6.3) reads as one hidden on the
+/// revision does, in a diff as in a change list, for all but the ACL's group.
+async fn show_authors<const N: usize>(
+    app: &App,
     client: &tokio_postgres::Client,
     r: &entity_route::Resolved,
-    revisions: [(Option<&str>, i16); N],
-) -> Result<[i16; N], String> {
-    let authors: Vec<String> = revisions
+    revisions: [(&mut Value, i16); N],
+) -> Result<(), String> {
+    let mut authors: Vec<String> = revisions
         .iter()
-        .filter_map(|(actor, _)| actor.map(str::to_string))
+        .filter_map(|(v, _)| v["actor"].as_str().map(str::to_string))
         .collect();
-    let hidden = triplespace_projections::acl_read::hidden_actors(
-        client,
-        &r.tenant.slug,
-        &authors,
-        |g| r.effective.reads_in(g),
-        scatter_actors::Timestamp(triplespace_api_action::edit::now_micros()),
-    )
-    .await?;
-    Ok(revisions.map(|(actor, bits)| {
-        if actor.is_some_and(|a| hidden.contains(a)) {
-            bits | USER_HIDDEN
-        } else {
-            bits
+    authors.sort();
+    authors.dedup();
+    let shown = if authors.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        triplespace_api_action::pages::viewer_of(app, client, &r.tenant.slug, &r.effective)
+            .await?
+            .actors(client, &authors)
+            .await?
+    };
+    for (v, mut bits) in revisions {
+        if let Some(key) = v["actor"].as_str().map(str::to_string) {
+            match shown.get(&key).filter(|a| !a.is_hidden()) {
+                Some(a) => v["actor"] = crate::actor::actor_json(a),
+                None => bits |= USER_HIDDEN,
+            }
         }
-    }))
+        hide_parts(v, bits);
+    }
+    Ok(())
 }
 
 /// A diff one of whose sides is a revision with its content hidden is shown to nobody, as
@@ -241,14 +243,14 @@ fn respond(
     id: &str,
     body: &Value,
 ) -> Response {
-    let class = Class::Public.permitted(method, credentialed, false, false);
+    let class = Keep::About.permitted(method, credentialed, false, false);
     http_cache::respond(
         headers,
         StatusCode::OK,
         "application/json; charset=utf-8",
         body.to_string(),
         class,
-        &[format!("entity:{id}")],
+        &[http_cache::Subject::Entity(id.to_string())],
     )
 }
 
@@ -396,9 +398,8 @@ async fn kept_change(
     let key = triplespace_api_action::entity_cache::record_key(
         l1.epoch(),
         tenant,
-        partition,
-        offset,
-        id.as_str(),
+        (partition, offset),
+        id,
         rows,
         vis,
     );
@@ -462,12 +463,9 @@ pub async fn change(
         if (own | before) & CONTENT_HIDDEN != 0 {
             return content_hidden(r.id.as_str());
         }
-        let actor = body["revision"]["actor"].as_str().map(str::to_string);
-        let [own] = match hide_authors(&client, &r, [(actor.as_deref(), own)]).await {
-            Ok(b) => b,
-            Err(e) => return internal(&e),
-        };
-        hide_parts(&mut body["revision"], own);
+        if let Err(e) = show_authors(&app, &client, &r, [(&mut body["revision"], own)]).await {
+            return internal(&e);
+        }
     }
     respond(&headers, &method, r.credentialed, r.id.as_str(), &body)
 }
@@ -564,25 +562,24 @@ pub async fn compare(
         return content_hidden(r.id.as_str());
     }
     let diff = Diff::between(before.entity.as_ref(), after.entity.as_ref());
-    let [from_bits, to_bits] = match hide_authors(
+    let partition = from_rev.header.partition;
+    let mut from = revision_json(&from_rev, partition);
+    let mut to = revision_json(&to_rev, partition);
+    if let Err(e) = show_authors(
+        &app,
         &client,
         &r,
-        [
-            (from_rev.actor.as_deref(), from_bits),
-            (to_rev.actor.as_deref(), to_bits),
-        ],
+        [(&mut from, from_bits), (&mut to, to_bits)],
     )
     .await
     {
-        Ok(b) => b,
-        Err(e) => return internal(&e),
-    };
-    let partition = from_rev.header.partition;
+        return internal(&e);
+    }
     let body = json!({
         "entity": r.id.as_str(),
         "source": "local",
-        "from": hidden_from(revision_json(&from_rev, partition), from_bits),
-        "to": hidden_from(revision_json(&to_rev, partition), to_bits),
+        "from": from,
+        "to": to,
         "diff": diff,
         "state": state_json(&before, &after),
     });

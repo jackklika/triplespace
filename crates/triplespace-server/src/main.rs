@@ -611,6 +611,9 @@ async fn run() -> Result<()> {
     app.set_mail(mail);
     app.set_dumps_dir(args.dumps_dir.clone());
     app.set_s_maxage(args.cache_s_maxage);
+    // Bytes whose long life at the proxy rests on a purge take it only where the proxy is
+    // sent one (03 §9.6 step 3; 0127 A10).
+    app.set_purges(args.purge_url.is_some());
     if l1.configured() {
         // A Valkey that does not answer does not stop the start (03 §9.8): it is said, and
         // the handle finds it once it answers.
@@ -643,6 +646,8 @@ async fn run() -> Result<()> {
     }
     // The purge queue's consumer (03 §9.6; 0056 A30): the cache in front of the instance
     // is told what a restriction, an erasure or a purge made stale.
+    // The queue's consumers this server runs, by the names of their positions.
+    let mut purge_consumers: Vec<String> = Vec::new();
     if let Some(url) = &args.purge_url {
         let authorization = args
             .purge_authorization_file
@@ -661,6 +666,7 @@ async fn run() -> Result<()> {
         )
         .map_err(|e| anyhow::anyhow!(e))?;
         eprintln!("purge hook: {} requests to the configured URL", hook.method);
+        purge_consumers.push(hook.url.clone());
         tokio::spawn(triplespace_api_action::purge_hook::run_forever(
             app.pool().clone(),
             hook,
@@ -669,11 +675,18 @@ async fn run() -> Result<()> {
     // L1's consumer of the same queue (03 §9.6 step 2): the keys an erasure or a
     // restriction left behind are deleted from Valkey rather than left to their TTL.
     if app.l1().configured() {
+        purge_consumers.push(triplespace_api_action::l1_purge::POSITION.to_string());
         tokio::spawn(triplespace_api_action::l1_purge::run_forever(
             app.pool().clone(),
             app.l1().clone(),
         ));
     }
+    // The queue's keeping (03 §9.6; 0126 A29, A34): a row every consumer has passed is
+    // deleted once it is older than `purge.keep_days`.
+    tokio::spawn(triplespace_api_action::purge_keep::run_forever(
+        app.pool().clone(),
+        purge_consumers,
+    ));
     // The erasure worker (01 §5.2; 0013 A121): the tables an erasure left old row versions
     // in are vacuumed as soon as it commits, not when autovacuum next comes to them.
     tokio::spawn(triplespace_projections::vacuum::run_forever(
@@ -683,6 +696,11 @@ async fn run() -> Result<()> {
     // deleted as soon as the erasure commits, and the sweeps of lapsed stash entries and
     // unreferenced objects run hourly.
     tokio::spawn(triplespace_api_action::blob_worker::run_forever(
+        app.clone(),
+    ));
+    // A dump that is withdrawn has its tag queued, so a proxy that keeps its files drops
+    // them (09 §9.7; 0118 A28).
+    tokio::spawn(triplespace_api_action::dump_worker::run_forever(
         app.clone(),
     ));
     // L0 serves what can go stale only while it hears the projections' changes (03 §9.2;

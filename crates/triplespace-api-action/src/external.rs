@@ -711,7 +711,7 @@ async fn log_in(
 ) -> Result<Conclusion, ApiError> {
     match open_for(scope.db, &scope.tenant.slug, actor_key, previous).await {
         Ok(session) => {
-            let name = queries::actors::name(scope.db, &scope.tenant.slug, actor_key)
+            let name = queries::actors::own_name(scope.db, &scope.tenant.slug, actor_key)
                 .await
                 .map_err(ApiError::internal)?;
             Ok(Conclusion::LoggedIn {
@@ -1143,8 +1143,8 @@ pub async fn create_bound(
     };
     let name = match &derived {
         Some(d) => {
-            let chosen = scatter_actors::actor::normalize_name(name);
-            if !chosen.is_empty() && chosen != *d {
+            let chosen = scatter_actors::actor::UserName::normalize(name);
+            if !chosen.is_empty() && chosen.as_str() != d {
                 return Ok(Conclusion::Refused(Refusal {
                     code: "ts-strict-name",
                     message: format!(

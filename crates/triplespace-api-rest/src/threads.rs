@@ -56,7 +56,7 @@ use serde_json::{Map, Value, json};
 use triplespace_api_action::App;
 use triplespace_api_action::auth::{Caller, bearer};
 use triplespace_api_action::forwarded::Origin;
-use triplespace_api_action::http_cache::{self, Class};
+use triplespace_api_action::http_cache::{self, Class, Keep, TenantWide};
 use triplespace_api_action::tenant::Tenant;
 use triplespace_api_action::thread_view::target_json;
 use triplespace_api_action::watching::{Auto, after_write_with};
@@ -747,18 +747,14 @@ async fn actor_by_name(
         .await
         .map_err(|e| internal(&e))?;
     let key = match key {
-        Some(k) => {
-            let hidden = triplespace_projections::acl_read::hidden_actors(
-                &**client,
-                tenant,
-                std::slice::from_ref(&k),
-                |g| who.reads_in(g),
-                Timestamp(triplespace_api_action::edit::now_micros()),
-            )
+        Some(k) => triplespace_api_action::pages::viewer_of(app, &**client, tenant, who)
             .await
-            .map_err(|e| internal(&e))?;
-            (!hidden.contains(&k)).then_some(k)
-        }
+            .map_err(|e| internal(&e))?
+            .actor(&**client, &k)
+            .await
+            .map_err(|e| internal(&e))?
+            .key()
+            .map(str::to_string),
         None => None,
     };
     match key {
@@ -1046,15 +1042,18 @@ fn respond(
     pages: &[u64],
 ) -> Response {
     let credentialed = caller.has_session() || bearer(headers).is_some();
-    let class = Class::Public.permitted(method, credentialed, false, false);
-    let tags: Vec<String> = pages.iter().map(|p| http_cache::page_tag(*p)).collect();
+    let class = Keep::Tenant(TenantWide::List).permitted(method, credentialed, false, false);
+    let subjects: Vec<http_cache::Subject> = pages
+        .iter()
+        .map(|p| http_cache::Subject::Page(*p))
+        .collect();
     http_cache::respond(
         headers,
         StatusCode::OK,
         "application/json; charset=utf-8",
         body.to_string(),
         class,
-        &tags,
+        &subjects,
     )
 }
 

@@ -38,7 +38,7 @@ use serde_json::{Value, json};
 use triplespace_api_action::App;
 use triplespace_api_action::auth::bearer;
 use triplespace_api_action::forwarded::Origin;
-use triplespace_api_action::http_cache::{self, Class};
+use triplespace_api_action::http_cache::{self, Keep, TenantWide};
 use triplespace_api_action::lease::Conn;
 use triplespace_projections::feed::iso8601;
 use triplespace_rdf::bundle::{
@@ -115,10 +115,11 @@ async fn open(
     })
 }
 
-/// The `Cache-Tag` of a record (03 §9.6): the tag a `read` ACL on the record queues, so
-/// that hiding it purges the answers that show it.
-fn record_tag(partition: u64, offset: u64) -> String {
-    format!("record:{partition}:{offset}")
+/// What a record's answer is about (03 §9.6, §10.5): the record, whose tag a `read` ACL
+/// on it and an erasure of it queue, so that hiding or erasing it purges the answers
+/// that show it.
+fn record_subject(partition: u64, offset: u64) -> http_cache::Subject {
+    http_cache::Subject::Record { partition, offset }
 }
 
 fn respond(
@@ -126,14 +127,14 @@ fn respond(
     headers: &HeaderMap,
     credentialed: bool,
     body: &Value,
-    tags: &[String],
+    tags: &[http_cache::Subject],
 ) -> Response {
     http_cache::respond(
         headers,
         StatusCode::OK,
         "application/json; charset=utf-8",
         body.to_string(),
-        Class::Public.permitted(method, credentialed, false, false),
+        Keep::About.permitted(method, credentialed, false, false),
         tags,
     )
 }
@@ -274,21 +275,21 @@ pub async fn get(
                 &headers,
                 o.credentialed,
                 &body,
-                &[record_tag(partition, offset)],
+                &[record_subject(partition, offset)],
             )
         }
         Shown::Record { record, withheld } => {
             if wants_cbor(&headers) {
                 // An `ETag` and `304` as every public answer has, and the `Vary` that
                 // keeps its JSON form apart from it (03 §10.1).
-                let class = Class::Public.permitted(&method, o.credentialed, false, false);
+                let class = Keep::About.permitted(&method, o.credentialed, false, false);
                 return http_cache::respond(
                     &headers,
                     StatusCode::OK,
                     "application/cbor",
                     record.encode(),
                     class,
-                    &[record_tag(partition, offset)],
+                    &[record_subject(partition, offset)],
                 );
             }
             respond(
@@ -296,7 +297,7 @@ pub async fn get(
                 &headers,
                 o.credentialed,
                 &record_json(partition, &record, &withheld),
-                &[record_tag(partition, offset)],
+                &[record_subject(partition, offset)],
             )
         }
     }
@@ -333,7 +334,7 @@ pub async fn checkpoint(
             StatusCode::OK,
             "text/plain; charset=utf-8",
             c.to_text(),
-            Class::Public.permitted(&method, o.credentialed, false, false),
+            Keep::Tenant(TenantWide::Log).permitted(&method, o.credentialed, false, false),
             &[],
         ),
         Ok(None) => error(
@@ -417,7 +418,7 @@ pub async fn proof(
         "audit_path": path.iter().map(|h| B64.encode(h)).collect::<Vec<_>>(),
         "checkpoint": note,
     });
-    let class = Class::Public.permitted(&method, o.credentialed, false, false);
+    let class = Keep::Tenant(TenantWide::Log).permitted(&method, o.credentialed, false, false);
     http_cache::respond(
         &headers,
         StatusCode::OK,
@@ -482,7 +483,7 @@ pub async fn proofs(
             "leaf_index": i, "path": path,
         })).collect::<Vec<_>>(),
     });
-    let class = Class::Public.permitted(&method, o.credentialed, false, false);
+    let class = Keep::Tenant(TenantWide::Log).permitted(&method, o.credentialed, false, false);
     http_cache::respond(
         &headers,
         StatusCode::OK,

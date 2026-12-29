@@ -26,6 +26,13 @@
 //! `GET /export/{id}` treats a file of that age as gone, removing it, so that a wiki
 //! where no further export runs still forgets its files.
 //!
+//! **Erasure** (03 §9.9; 0126 A20, A25). An erasure on the tenant takes its kept files
+//! with it. The job reads the tenant's export epoch before it reads anything else and its
+//! finish record keeps it (`export.epoch`); an erasure moves the epoch in its unit of
+//! work; and `GET /export/{id}` treats a file whose job read another epoch as gone,
+//! removing it. The blob worker removes such files without being asked
+//! (`triplespace_api_action::blob_worker::void_exports`), and so does each export job.
+//!
 //! **Fetching** ([`get`]). Only the account that asked may fetch the file, or learn that
 //! the job exists: any other caller, an anonymous one included, is answered `404
 //! export-not-found`, as for an ID that is no export job. The submitter is answered `202`
@@ -39,7 +46,7 @@ use std::time::{Duration, SystemTime};
 use axum::body::{Body, Bytes};
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use futures_util::StreamExt as _;
 use scatter_actors::Effective;
 use scatter_blob::{BlobError, BlobStore, Key, Prefix, Scope};
@@ -95,15 +102,11 @@ fn url_of(tenant: &Tenant, job: u64) -> String {
 }
 
 fn json_answer(status: StatusCode, body: &Value) -> Response {
-    (
+    triplespace_api_action::http_cache::no_store((
         status,
-        [
-            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
-            (header::CACHE_CONTROL, "private, no-store"),
-        ],
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
         body.to_string(),
-    )
-        .into_response()
+    ))
 }
 
 /// How many export jobs one account may have queued or running on a tenant at once.
@@ -378,6 +381,16 @@ async fn run(app: &App, job: &Claimed, now: fn() -> u64) -> Result<Outcome, Inge
     // Retention first: what this tenant's earlier jobs left past `export.keep_days`.
     let keep = keep(client, tenant).await.map_err(failed)?;
     sweep(blobs, &scope, keep).await.map_err(failed)?;
+    // And what an erasure since took: the files of jobs that read another epoch. The
+    // epoch is read before anything the file is written from, so that an erasure which
+    // commits while this job reads moves it away from the one the finish record keeps.
+    // 0126 §1 (A20, A25)
+    let epoch = triplespace_projections::export_epoch::current(client, tenant)
+        .await
+        .map_err(failed)?;
+    triplespace_api_action::blob_worker::void_exports(blobs, client, tenant)
+        .await
+        .map_err(failed)?;
 
     let who = For {
         tenant,
@@ -421,6 +434,7 @@ async fn run(app: &App, job: &Claimed, now: fn() -> u64) -> Result<Outcome, Inge
             "bytes": bytes,
             "missing": missing,
             "notices": notices,
+            "epoch": epoch,
         }),
     );
     let mut cx = store.begin().await?;
@@ -433,6 +447,14 @@ async fn run(app: &App, job: &Claimed, now: fn() -> u64) -> Result<Outcome, Inge
         return Err(e);
     }
     store.commit(cx).await?;
+    // An erasure that landed while the job ran has moved the epoch the job read: the file
+    // is refused already, and the sweep that follows an erasure passed before it was
+    // written, so it is deleted here (03 §9.9; 0126 A25, A30).
+    if let Ok(after) = triplespace_projections::export_epoch::current(client, tenant).await
+        && after != epoch
+    {
+        let _ = blobs.delete(&key).await;
+    }
     Ok(Outcome::Done)
 }
 
@@ -449,7 +471,7 @@ fn expired_answer(job: u64) -> Response {
         StatusCode::GONE,
         "export-expired",
         format!(
-            "the file of export job {job} is no longer kept (`export.keep_days`); ask for the export again"
+            "the file of export job {job} is no longer kept (`export.keep_days`, or an erasure since it was written); ask for the export again"
         ),
     )
 }
@@ -494,7 +516,9 @@ pub async fn get(
         Ok(None) => {}
         Err(e) => return internal(&e),
     }
-    let row = match triplespace_projections::queries::jobs::get(client, &tenant.slug, id_db).await {
+    // Whose the job is, before anything of it is told: only its own account reads it.
+    let row = match triplespace_projections::queries::jobs::held(client, &tenant.slug, id_db).await
+    {
         Ok(r) => r,
         Err(e) => return internal(&e),
     };
@@ -549,21 +573,38 @@ pub async fn get(
     } else {
         "xml"
     };
-    file_answer(blobs, client, &tenant.slug, job, format).await
+    // The epoch the job read; a job from before files said is at 0, where a tenant no
+    // erasure has reached since still is.
+    let epoch = detail("export")
+        .get("epoch")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    file_answer(blobs, client, &tenant.slug, job, format, epoch).await
 }
 
 /// The file of a finished export job, or `410 export-expired` where it is no longer
-/// kept: removed by a sweep, or past `export.keep_days` and removed here.
+/// kept: removed by a sweep, or past `export.keep_days` and removed here, or written at
+/// `epoch` where an erasure has since moved the tenant's (03 §9.9; 0126 A25).
 async fn file_answer(
     blobs: &BlobStore,
     client: &tokio_postgres::Client,
     tenant: &str,
     job: u64,
     format: &str,
+    epoch: u64,
 ) -> Response {
     let Ok(key) = Scope::tenant(tenant).and_then(|s| Key::job(s, job, file_name(format))) else {
         return not_found(&job.to_string());
     };
+    // A file written before an erasure is gone, whether or not the worker has met it yet.
+    match triplespace_projections::export_epoch::current(client, tenant).await {
+        Ok(now) if now == epoch => {}
+        Ok(_) => {
+            let _ = blobs.delete(&key).await;
+            return expired_answer(job);
+        }
+        Err(e) => return internal(&e),
+    }
     // A file past `export.keep_days` is gone, whether or not a sweep has met it yet.
     let keep = match keep(client, tenant).await {
         Ok(k) => k,
@@ -589,15 +630,13 @@ async fn file_answer(
         (XML_TYPE, "xml")
     };
     let disposition = format!("attachment; filename=\"{tenant}-{job}.{extension}\"");
-    let mut r = Response::new(Body::from_stream(reader.stream));
+    let mut r = triplespace_api_action::http_cache::no_store(Response::new(Body::from_stream(
+        reader.stream,
+    )));
     let h = r.headers_mut();
     if let Ok(v) = header::HeaderValue::from_str(content_type) {
         h.insert(header::CONTENT_TYPE, v);
     }
-    h.insert(
-        header::CACHE_CONTROL,
-        header::HeaderValue::from_static("private, no-store"),
-    );
     h.insert(
         header::CONTENT_LENGTH,
         header::HeaderValue::from(reader.size),

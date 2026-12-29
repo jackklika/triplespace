@@ -1517,6 +1517,7 @@ async fn an_import_writes_each_page_as_a_block() {
         history: true,
         summary: None,
         job_id: None,
+        left_out: Vec::new(),
     };
     let mut outcomes = Vec::new();
     for pages in [

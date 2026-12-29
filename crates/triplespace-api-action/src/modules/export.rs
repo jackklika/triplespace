@@ -134,7 +134,7 @@ pub async fn export(
         .await
         .map_err(ApiError::internal)?;
     let xml = String::from_utf8_lossy(&document).into_owned();
-    ctx.cache_class = crate::http_cache::Class::Private;
+    ctx.cache_class = crate::http_cache::Keep::Private;
     if ctx.params.flag("exportnowrap") {
         response.raw = Some(("text/xml; charset=utf-8", xml));
         return Ok(());

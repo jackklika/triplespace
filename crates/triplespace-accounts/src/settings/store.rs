@@ -53,28 +53,21 @@ pub async fn load<C: GenericClient>(
     tenant: Option<&str>,
 ) -> Result<(Snapshot, Partitions), tokio_postgres::Error> {
     let slug = tenant.unwrap_or("");
-    let rows = client
-        .query(
-            "SELECT tenant, kind, code, config, \"offset\", actor, instance_act FROM view.registry
-             WHERE (tenant = '' AND kind IN ('site', 'template', 'tenancy', 'setting'))
-                OR ($1 <> '' AND tenant = $1 AND kind IN ('site', 'group'))",
-            &[&slug],
-        )
-        .await?;
+    let rows = triplespace_projections::queries::registry::setting_rows(client, slug).await?;
     let mut snap = Snapshot::default();
     let mut setting_records = Vec::new();
     let mut tenant_rows = tenant.map(|t| TenantRows {
         slug: t.to_string(),
         ..TenantRows::default()
     });
-    for r in &rows {
-        let row_tenant: String = r.get(0);
-        let kind: String = r.get(1);
-        let code: String = r.get(2);
-        let config: Value = r.get(3);
-        let offset = u64_of(r.get(4));
-        let actor: Option<String> = r.get(5);
-        let instance_act: bool = r.get(6);
+    for r in rows {
+        let row_tenant = r.tenant;
+        let kind = r.kind;
+        let code = r.code;
+        let config: Value = r.config;
+        let offset = u64_of(r.offset);
+        let actor = r.actor;
+        let instance_act = r.instance_act;
         let row = |value: Value| Row {
             value,
             offset,
@@ -161,12 +154,7 @@ pub async fn partitions<C: GenericClient>(
 pub async fn registry<C: GenericClient>(
     client: &C,
 ) -> Result<SettingsRegistry, tokio_postgres::Error> {
-    let rows = client
-        .query(
-            "SELECT config FROM view.registry WHERE tenant = '' AND kind = 'setting'",
-            &[],
-        )
-        .await?;
-    let records: Vec<Value> = rows.iter().map(|r| r.get(0)).collect();
+    let records: Vec<Value> =
+        triplespace_projections::queries::registry::setting_records(client).await?;
     Ok(SettingsRegistry::embedded().overlay(&records))
 }

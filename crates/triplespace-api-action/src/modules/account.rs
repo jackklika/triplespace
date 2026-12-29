@@ -655,7 +655,7 @@ pub async fn createaccount(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
     .await?;
     let mut body = json!({
         "status": "PASS",
-        "username": scatter_actors::actor::normalize_name(&username),
+        "username": scatter_actors::actor::UserName::normalize(&username).as_str(),
     });
     // A registry asks someone who made their own account to link the accounts they hold
     // (0122 §4; 25 §2.1).
@@ -782,7 +782,7 @@ pub async fn authmanagerinfo(
     info.insert("requests".into(), Value::Array(reqs));
     query.insert("authmanagerinfo".into(), Value::Object(info));
     // A challenge is the caller's alone.
-    ctx.cache_class = crate::http_cache::Class::Private;
+    ctx.cache_class = crate::http_cache::Keep::Private;
     Ok(())
 }
 

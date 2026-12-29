@@ -111,15 +111,9 @@ pub async fn write(
         return Err(GroupWriteError::Denied("ts-config"));
     }
     let old = registry.by_name(name);
-    let own_record = cx
-        .conn()
-        .query_opt(
-            "SELECT 1 FROM view.registry WHERE tenant = $1 AND kind = 'group' AND code = $2",
-            &[&tenant, &name],
-        )
+    let own_record = triplespace_projections::queries::registry::has(cx, tenant, "group", name)
         .await
-        .map_err(store_err)?
-        .is_some();
+        .map_err(store_err)?;
     if group.is_none() && !own_record {
         return Err(GroupWriteError::NothingToRetire(name.to_string()));
     }

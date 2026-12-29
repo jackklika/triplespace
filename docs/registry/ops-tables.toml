@@ -1,0 +1,137 @@
+# The tables of `ops` (03 §9.9; 0126 §1, A29, A37).
+#
+# Every table of `ops` says here what erasure and hiding do to it, as the tables of
+# `view` and `private` do, so that a queue that copies a part of a record is refused when
+# it is added. `triplespace-db` embeds this file and rejects a field it does not know; its
+# check (`triplespace_db::stores::check`) fails for a table of a migrated database that
+# has no entry, and for a name here with no table.
+#
+# An entry:
+#   name   the table, without its schema.
+#   holds  the parts of a record it can keep a copy of, or something derived from one:
+#          "content", "comment", "attestation" (what an erasure takes, 01 §5.3) and
+#          "name", an actor's name (what hiding takes, 09 §6.3). `[]` with `why` for a
+#          table that holds none: a position, a counter, an ID, a secret of the instance.
+#   erase  where `holds` is not empty: { expires = "<until>" }, a row that is deleted by
+#          the work it waits for and by nothing an erasure does. `<until>` is a setting's
+#          key or a duration where the wait has a ceiling, and otherwise names what ends it.
+#          { rederive = "<handler>" } is open to a table of `ops` as to any other; none
+#          uses it.
+#   hide   where `holds` is not empty: the same, or "read-time" or { flag = "<handler>" }.
+#   why    required with `holds = []`, optional otherwise.
+#
+# There is no `owner`: one owning module per table is asked of `view` and `private`
+# (22 §1.2 rule 13), and several of these are queues that many modules add to. There is no
+# reading field: the reader role reads no table of `ops`.
+
+[[table]]
+name = "job_queue"
+holds = ["content", "comment"]
+erase = { expires = "the job's end" }
+hide = { expires = "the job's end" }
+why = "A queued or running job: its parameters, which carry the summary its records will have, and the file uploaded with it. Both are copies of what the job writes as records, kept until the job finishes, fails or is cancelled, when the row is deleted. An erasure in the tenant empties the file of every job a runner has claimed, in its unit of work, so that no later run writes from it (`triplespace_projections::jobs::take_files`; 0126 A38); the summary stays until the job ends, as the job's start record holds it too."
+
+[[table]]
+name = "repo_cursor"
+holds = ["content"]
+erase = { expires = "the day's job closing" }
+hide = { expires = "the day's job closing" }
+why = "A follower's position, with the day's open job: its counts and its first rejects, each an entity's ID and the reason it was refused, which can quote the state upstream sent. The rejects become the job's record of rejected lines when the day closes, and the next day's job replaces them here (0092 A8; 0126 A32). The rest is times, change IDs and entity IDs."
+
+[[table]]
+name = "composition_failure"
+holds = ["content"]
+erase = { expires = "PT5M" }
+hide = { expires = "PT5M" }
+why = "The record a partition's composition stopped at, with the error's text, which can quote what the record held. The partition is tried again within five minutes (`MAX_BACKOFF_SECONDS`), from the log as it then stands: the row is deleted when the record applies and rewritten with the new error when it does not. Only an operator reads it."
+
+[[table]]
+name = "purge"
+holds = ["content"]
+erase = { expires = "purge.keep_days" }
+hide = { expires = "purge.keep_days" }
+why = "The purge queue: a tag, the reason and the position of the record that caused it. A file's tag holds the hash of its bytes (`blob:{scope}:{sha256}`), which is derived from content an erasure takes; a row is deleted once every consumer has passed it and it is older than `purge.keep_days` (03 §9.6; 0126 A34). Other tags are IDs."
+
+[[table]]
+name = "blob_delete"
+holds = ["content"]
+erase = { expires = "the object's deletion" }
+hide = { expires = "the object's deletion" }
+why = "Objects of the blob store waiting to be destroyed, by scope and hash of their bytes. The row is how an erasure reaches the bytes: the blob worker deletes it once the object is gone, and tries again until it is (03 §4.9; 0039 A19). It has no ceiling and can have none, since dropping it would forget the deletion; one the store keeps refusing is counted as failed in the queue report of `GET /version` (`blob-delete`; 0126 A39)."
+
+[[table]]
+name = "upload_stash"
+holds = ["content"]
+erase = { expires = "files.stash_ttl" }
+hide = { expires = "files.stash_ttl" }
+why = "An upload held before any record names it: its uploader's key, the hashes of its bytes, its size and type. Publishing the upload deletes the row, and one never published goes at `files.stash_ttl` with its bytes (12 §3.1). The hash can be that of a file whose record is later erased, for as long as the row lasts."
+
+[[table]]
+name = "delivery"
+holds = []
+why = "Mail waiting to be sent: an address, a subject and a body. Mail carries verification codes and security notices to an account's own address and no notification of content, so no part of a record is here (`outputs.toml`, `mail`); a row expires at its `expires`."
+
+[[table]]
+name = "projection_work"
+holds = []
+why = "Fan-out waiting for a worker: a projection's name, the position of the record that caused it and the ID of the entity or page to project again. What is projected is read from the log when the work is done."
+
+[[table]]
+name = "projection_state"
+holds = []
+why = "Each projection's applied position in each partition."
+
+[[table]]
+name = "entity_fetch"
+holds = []
+why = "Entities of a mirror waiting to be fetched: a provider, an entity's ID, why it was queued and how often it was tried."
+
+[[table]]
+name = "entity_reservation"
+holds = []
+why = "An entity ID held for a client that has not written it yet, with the actor's key and an expiry. A key is no name: what an actor is called is read from `view.actor`."
+
+[[table]]
+name = "erase_vacuum"
+holds = []
+why = "Relations an erasure left dead rows in, with the erasing transaction's ID, waiting for the vacuum that removes the old row versions (0013 A121). It names tables and holds no row of one."
+
+[[table]]
+name = "dump_withdrawn"
+holds = []
+why = "The names of withdrawn dumps whose files are still to be deleted (09 §9.7). A dump's name is a kind and a time."
+
+[[table]]
+name = "export_epoch"
+holds = []
+why = "A counter per tenant, moved by an erasure, that a kept export file is served against (03 §9.9)."
+
+[[table]]
+name = "tenant_epoch"
+holds = []
+why = "The update stream's epoch, horizon and fill state per tenant (03 §4.11)."
+
+[[table]]
+name = "visibility_epoch"
+holds = []
+why = "A counter per tenant, part of every cache key, moved when what a reader may see changes (03 §9.6)."
+
+[[table]]
+name = "cache_epoch"
+holds = []
+why = "One counter, part of every L1 key (03 §9.4)."
+
+[[table]]
+name = "purge_hook"
+holds = []
+why = "A purge consumer's address and its position in the purge queue."
+
+[[table]]
+name = "forwarder_key"
+holds = []
+why = "Hashes of the keys trusted proxies present (0057 §10): secrets of the instance, and no account's."
+
+[[table]]
+name = "migration"
+holds = []
+why = "The migrations applied, by name and checksum."

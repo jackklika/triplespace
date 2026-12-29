@@ -626,14 +626,9 @@ async fn login_ids_past_the_log(client: &Client) -> Result<()> {
         return Ok(());
     };
     let held = i64::try_from(held)?;
-    client
-        .execute(
-            "SELECT setval('private.login_id', $1, true)
-             FROM private.login_id WHERE NOT is_called OR last_value < $1",
-            &[&held],
-        )
+    triplespace_accounts::logins::ids_past(client, held)
         .await
-        .context("move private.login_id past the logins the log holds")?;
+        .context("move the login sequence past the logins the log holds")?;
     Ok(())
 }
 
