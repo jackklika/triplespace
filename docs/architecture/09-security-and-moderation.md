@@ -1065,7 +1065,7 @@ For these the viewer is the only line.
 
 ### 9.7 Stored public forms follow a restriction
 
-*Sources: [0118](../decisions/0118-enforcement-below-the-handler.md) §8, A6, A7, A11, A13, A14, A18, A19, A24, A25, A26, A27, A28, A29, A30, A31; [0032](../decisions/0032-sparql-update-stream.md) A25.*
+*Sources: [0118](../decisions/0118-enforcement-below-the-handler.md) §8, A6, A7, A11, A13, A14, A18, A19, A24, A25, A26, A27, A28, A29, A30, A31, A34; [0032](../decisions/0032-sparql-update-stream.md) A25.*
 
 When a `read` restriction is written, changed or retired on a target of any kind, or a set's membership changes, the ACL projection already works out what the change encloses, for the purge of [03](03-storage-caches-and-search.md) §9.6. It queues those targets once, for every consumer that keeps a public form:
 
@@ -1099,6 +1099,10 @@ It is built as a deleted member is (§6.2; [04](04-entities-and-identifiers.md) 
 **A takedown of a mirrored entity withdraws every tenant's** ([0118](../decisions/0118-enforcement-below-the-handler.md) A25). A dump holds the shared view with the tenant's own, so the dump of any tenant could hold an entity a takedown erases ([01](01-log-and-records.md) §5.4), and every dump taken before the takedown that saw a record of the mirror's partition goes, on every tenant. The dump routes read where it was from the hold the takedown writes, which is a record of that partition, so a hold that is released keeps its row, marked released ([03](03-storage-caches-and-search.md) §4.2): the release brings no dump back, since what was erased is still in it. A takedown that found nothing to erase withdraws all the same.
 
 **A confidential restriction withdraws the dumps taken before it** ([0118](../decisions/0118-enforcement-below-the-handler.md) A24, A25). A confidential `read` restriction (§5.2) exists to stop its target being read, as a suppression does, so an ACL record that puts something behind one that was not behind one before reaches every dump taken before it: a restriction that is new, one written over a restriction that had lapsed, one that newly takes the talk page, and a set under one that gained a member. The record's row in the activity table says so (`confidential` among its parameters), which is what the dump routes read. Writing the same restriction again, changing who may read, or deleting and restoring a confidential target puts nothing new behind it and withdraws none; lifting it brings none back.
+
+**A tenant made private withdraws its dumps** ([0118](../decisions/0118-enforcement-below-the-handler.md) A34). The tenant's own `read` restriction is a confidential restriction like any other: writing it withdraws every dump taken before it, and a tenant made public again has none until the next is written. A wiki may be made private so that something that was public on it can be removed, and a dump from before must not bring it back.
+
+**A withdrawal takes nothing from the log** ([0118](../decisions/0118-enforcement-below-the-handler.md) A34). Withdrawing a dump stops its files being served, purges them from the proxy and deletes them; it removes nothing from the log. The restriction, the suppression or the erasure behind it is a record appended to the log, the records it hides stay where they were, and the log verifies after it as before ([01](01-log-and-records.md) §8.3). Text that has to leave the log itself leaves by an erasure, after which the root, the headers and every checkpoint still verify ([01](01-log-and-records.md) §5.1).
 
 **Withdrawing starts no dump** ([0118](../decisions/0118-enforcement-below-the-handler.md) A24). A tenant whose dumps were withdrawn has none to offer until `triplespace dump` next runs, which may be at once or on its schedule: a new dump is allowed and never required.
 
