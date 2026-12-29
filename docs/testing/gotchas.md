@@ -245,6 +245,21 @@ strike what stops being true. Implementation status is not kept here (24 §15: `
   run directly needs `PYTHONPATH=docs/tomli-2.4.1-py3-none-any.whl`.
 - The `ui/e2e` suite needs `npx playwright install chromium` once, and a Postgres admin URL
   (`postgres://jh@localhost/postgres`): it creates its own database (`tse2e_p` and the process ID).
+- `tools/acl_check.sh` and `tools/client_compat.sh` need a Python with `requests` and the
+  clients, which the Mac's has not: `python3 -m venv .venv && .venv/bin/pip install -r
+  tools/requirements-compat.txt`, then `PYTHON=.venv/bin/python`. Without it the battery alone
+  runs on the copy of `requests` that pip carries: a directory on `PYTHONPATH` holding
+  `requests/__init__.py`, which sets `sys.modules["requests"]` to `pip._vendor.requests`. Its
+  `WEB=1` pass starts `node` from bash, where macOS has dropped `DYLD_FALLBACK_LIBRARY_PATH`:
+  while Homebrew's Node needs that variable, put first on `PATH` a `node` that is a shell
+  script which sets it and hands over to the real one (2026-12-28).
+- **The Rust suite does not stand in for the permission battery.** The branch for 0126 to
+  0129 changed three things the battery probes (which dumps a confidential restriction
+  withdraws, who reads an import job's rejected lines, the update stream under a restricted
+  namespace), passed every Rust test, and met the battery's nine findings first in CI, since
+  the battery had not been run on the Mac. Each was the battery holding to what had been
+  decided otherwise. Run `tools/acl_check.sh` when a change touches what a reader is shown or
+  refused, and change its expectations in the same change (2026-12-28).
 
 ## Git history
 
