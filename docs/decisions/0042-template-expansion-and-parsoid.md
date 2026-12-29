@@ -360,7 +360,7 @@ Replaced text: 11 §1.4.
 ### A24. Arguments, and calls inside references
 
 - **Date:** 2026-12-17
-- **Source:** Direct: Claude, while building template arguments and Cite references for the FamilySearch demo (SCA-639), 2026-12-17; unconfirmed
+- **Source:** Direct: Claude, while building template arguments and Cite references for the FamilySearch demo (SCA-639), 2026-12-17; confirmed by James, 2026-12-29
 - **Change:** extends §4, §5
 - **Summary:** The expander expands the content of the extension tags whose extension parses it as wikitext in the page's frame, and the registry says which tags those are with a field `wikitext`; a call over the post-expand include size stays as written. Building frames with arguments (the second slice of 11 §1.4) and Cite in the renderer for the FamilySearch Research Wiki's guide pages, whose resource links are template calls inside `<ref>`, needed two calls:
   - Which tags' content is expanded is registry data, `wikitext = true` on the tag's entry (marked: `ref`, `references`, `poem`, `indicator`), not a list in the code (22 §1.2 rule 3). The parser already read those tags' content as wikitext; the brace-agreement test now holds the two to the same reading inside them.
