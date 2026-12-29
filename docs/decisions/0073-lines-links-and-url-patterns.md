@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-10-07
-- **Updated:** 2026-12-16 (A6)
+- **Updated:** 2026-12-29 (A7)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0002](0002-source-graphs-and-mass-ingest.md), [0003](0003-statement-ui.md), [0004](0004-identity-clusters-and-equivalence.md), [0013](0013-postgres-storage.md), [0026](0026-sitelinks.md), [0070](0070-shallow-entity-mirroring.md), [0071](0071-derived-statements-from-mirrored-pages.md), [0072](0072-template-mappings.md)
 
@@ -74,9 +74,9 @@ James's direction, from the design discussion of 2026-10-07:
 
 ## Open questions
 
-- **Q1. Internal links as relations.** A line linking another guide page (`[[Ireland Estate Records|…]]`) says the two guides are related; whether a `links` setting should write that.
-- **Q2. Resources on one line.** "Also at: MyHeritage" names a second access point for the same records; whether to relate them, and by which property, or leave it to the `based on` link of the plan.
-- **Q3. Definition lists and plain paragraphs** of links, which some wikis use for bibliographies.
+- **Q1. Internal links as relations.** *Withdrawn: a link does not say how two guides are related (0071 A5).*
+- **Q2. Resources on one line.** *Settled by A7.*
+- **Q3. Definition lists and plain paragraphs.** *Settled by A7.*
 
 ## References
 
@@ -128,3 +128,12 @@ Replaced text: §3 of this ADR.
 - **Source:** Direct: Claude, while building the FamilySearch demo's extractor prototype (SCA-639), 2026-12-16; confirmed by James, 2026-12-16
 - **Change:** extends §5
 - **Summary:** `lines.placeholders` lists patterns of text a wiki's boilerplate leaves for an editor to replace; a line holding one is still read, and is reported with its page, line and pattern. The slice holds 18 such lines, such as "British Armed Forces and Overseas Deaths and Burials, COUNTRY" and table rows reading "(Add data here)", which would otherwise become items with those labels and strings no map holds, with nothing saying why. The report joins those of 0072 §5. Text in 13 §8.5.
+
+### A7. Definition lists are lines, and resources on one line are candidates to relate
+
+- **Date:** 2026-12-29
+- **Source:** Direct: James, design discussion of 2026-12-29
+- **Change:** amends §4; extends §1
+- **Summary:** Two resources on one line are reported as a candidate pair for a person to relate or dismiss, and no statement relates them: "Also at" phrases vary by language and editor, and a shared line does not prove the same records. The candidates belong in the curation review queue once it is designed (SCA-295). Definition lists are read: the term is a pseudo-heading over its items. Links in plain paragraphs are not, being mostly prose. A link to another guide page writes no statement, as 0071 A5 decides for a `links` extractor. Settles Q2 and Q3, and withdraws Q1 (SCA-567). Chapter text: 13 §8.1, §8.4.
+
+Replaced text: 13 §8.4.

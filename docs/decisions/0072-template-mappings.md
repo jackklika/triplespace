@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-10-07
-- **Updated:** 2026-12-16 (A2)
+- **Updated:** 2026-12-29 (A3)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0004](0004-identity-clusters-and-equivalence.md), [0042](0042-template-expansion-and-parsoid.md), [0051](0051-page-redirects.md), [0053](0053-mirrored-pages.md), [0055](0055-templatestyles-templatedata-and-page-properties.md), [0071](0071-derived-statements-from-mirrored-pages.md), [0073](0073-lines-links-and-url-patterns.md)
 
@@ -84,9 +84,9 @@ James's direction, from the design discussion of 2026-10-07:
 
 ## Open questions
 
-- **Q1. Calls whose parameters are themselves calls**, such as a date built by `{{date|…}}`: whether parsers should read a nested call through a mapping of their own.
-- **Q2. Positional parameters by TemplateData alias**, so a mapping can say `param = "collection"` for parameter 1.
-- **Q3. Value maps from Wikidata**, by label search in the source's language, as suggestions for review.
+- **Q1. Calls whose parameters are themselves calls.** *Settled by A3.*
+- **Q2. Positional parameters by TemplateData alias.** *Withdrawn: an edit on the source wiki could change what a mapping means; a draft shows the name in a comment (A3).*
+- **Q3. Value maps from Wikidata.** *Settled by A3.*
 
 ## References
 
@@ -109,3 +109,12 @@ James's direction, from the design discussion of 2026-10-07:
 - **Source:** Direct: Claude, while building the FamilySearch demo's extractor prototype (SCA-639), 2026-12-16; confirmed by James, 2026-12-16
 - **Change:** extends §3
 - **Summary:** A parser's `split` may be a list of separators as well as one, and the value is split on each in turn. The FamilySearch tables name several record types or languages in one cell with both commas and "and" ("Baptisms, confirmations, marriages, and deaths", "Danish and Greenlandic"), which one separator could not split: with `","` alone, 111 rows of the Greenland page read "Danish and Greenlandic" as one string no value map could hold. A regular expression would have done the same, but a list keeps the setting as plain as the single separator it extends. Text in 13 §7.3.
+
+### A3. Mappings are recursive, and unmapped strings get suggestions
+
+- **Date:** 2026-12-29
+- **Source:** Direct: James, design discussion of 2026-12-29; the form of `max_call_depth` and of `subject = none`, Claude, while recording it, 2026-12-29; confirmed by James, 2026-12-29
+- **Change:** amends §1; extends §2, §3, §4, §6
+- **Summary:** A parser that meets a template call in a value reads it through that template's own mapping, to a configured limit of calls, 6 by default; James asked whether mappings could be recursive and set the limit. A call mapped as a subject gives its item, and a new `subject = none` with a `value` gives a plain value, such as a date. Reading stays on the parse tree and expands nothing, so what a template computes is out of reach, and a call no mapping reads is reported. The limit is the source's `max_call_depth`, the outermost call counted. Unmapped strings come with Wikidata items found by label in the source's language, for a person to accept; the rule that strings are collected and not guessed stands. Positional parameters are named by number only: a TemplateData name can be changed on the source wiki, so the drafting command writes it as a comment. Settles Q1 and Q3, and withdraws Q2 (SCA-565). Chapter text: 13 §6.2, §7.1, §7.2, §7.3, §7.4, §7.5.
+
+Replaced text: 13 §7.1.

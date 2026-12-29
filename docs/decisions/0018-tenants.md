@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-27
-- **Updated:** 2026-12-15 (A43)
+- **Updated:** 2026-12-29 (A44)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0003](0003-statement-ui.md), [0008](0008-namespaces-and-document-pages.md), [0009](0009-keyed-entity-types-and-domain.md), [0016](0016-permissions-and-access-control.md), [0017](0017-entity-id-grammar.md), [0022](0022-federation.md), [0023](0023-moderation.md), [0028](0028-tenancy-policy.md)
 
@@ -468,3 +468,10 @@ Replaced text: 08 §2.2.
 - **Summary:** `triplespace key rotate` appends the instance's new `key:` record to every tenant's `config` in the transaction that appends it to the instance `config`, as a binding instance act citing the instance record, so each tenant's copy of the key chain stays whole and its bundles verify alone. Before, nothing wrote a rotation, and each tenant's chain held only the key it was founded with. Chapter text: 08 §2.4; 01 §4.3.
 
 Replaced text: none.
+
+### A44. Creating an instance with a provider queues its follower
+
+- **Date:** 2026-12-29
+- **Source:** Direct: James, design discussion of 2026-12-29
+- **Change:** extends §2
+- **Summary:** `triplespace instance create --provider {slug}` queues the provider's follower for each mirror it opens, as `instance provider add` does (A40), and takes the same `--no-follow`. Before, the mirror was opened and nothing was fetched until a follower was started by hand, which the FamilySearch demo's setup did in a loop. Not built yet (SCA-728). Chapter text: 08 §2.1.

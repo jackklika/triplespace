@@ -574,25 +574,11 @@ Every unsettled question in every ADR (24 §8), with its first sentence. Settle 
 | [0070 Q6](0070-shallow-entity-mirroring.md) |  | (Rest of Q5.) Whether another Triplespace instance (0022 §2) uses the same job, or reads its log and checkpoints instead (0092 Q2). |
 | [0070 Q7](0070-shallow-entity-mirroring.md) | Terms of a full Wikidata mirror | Whether mirror entities populate `view.term` at all before any full Wikidata mirror (`docs/testing/performance.md` §6). |
 | [0070 Q8](0070-shallow-entity-mirroring.md) | A mirror's sizes and what their reader may read | `GET /provider/{code}/mirror` gives, per entity type, how many entities the mirror holds (A12), the same number to every reader, so it counts an entity under a `read` restriction its reader does not satisfy, and moves wh… |
-| [0071 Q1](0071-derived-statements-from-mirrored-pages.md) | Merging items | Two items created for one resource under different identifiers need `wbmergeitems` and a redirect; whether extraction should then learn the merge, so that the other identifier matches the survivor. |
-| [0071 Q2](0071-derived-statements-from-mirrored-pages.md) | Statements about the source wiki's own pages | , such as which guides link to which, beyond `page_subject`: whether a `links` extractor belongs here. |
-| [0071 Q3](0071-derived-statements-from-mirrored-pages.md) | A source over several repositories | , so that two wikis' guides contribute to one graph. |
-| [0071 Q4](0071-derived-statements-from-mirrored-pages.md) | Confidence | Whether derived statements carry an extractor confidence (a qualifier, or a field in the derivation), which an LLM analyzer would want and the deterministic extractors would not. |
-| [0072 Q1](0072-template-mappings.md) | Calls whose parameters are themselves calls | , such as a date built by `{{date\|…}}`: whether parsers should read a nested call through a mapping of their own. |
-| [0072 Q2](0072-template-mappings.md) | Positional parameters by TemplateData alias | , so a mapping can say `param = "collection"` for parameter 1. |
-| [0072 Q3](0072-template-mappings.md) | Value maps from Wikidata | , by label search in the source's language, as suggestions for review. |
-| [0073 Q1](0073-lines-links-and-url-patterns.md) | Internal links as relations | A line linking another guide page (`[[Ireland Estate Records\|…]]`) says the two guides are related; whether a `links` setting should write that. |
-| [0073 Q2](0073-lines-links-and-url-patterns.md) | Resources on one line | "Also at: MyHeritage" names a second access point for the same records; whether to relate them, and by which property, or leave it to the `based on` link of the plan. |
-| [0073 Q3](0073-lines-links-and-url-patterns.md) | Definition lists and plain paragraphs | of links, which some wikis use for bibliographies. |
-| [0074 Q1](0074-publishing-a-scope-to-an-external-wiki.md) | Deleting data pages | whose group is gone: blanking leaves stubs; deletion needs a right the destination may not grant. |
-| [0074 Q2](0074-publishing-a-scope-to-an-external-wiki.md) | A parse-time extension | for destinations willing to install one, which would make data pages unnecessary. |
-| [0074 Q3](0074-publishing-a-scope-to-an-external-wiki.md) | Other sinks | with the same row model: a Wikibase destination through `wbeditentity`, or a CSV for a destination without Cargo. |
+| [0074 Q4](0074-publishing-a-scope-to-an-external-wiki.md) | Where rows go on a Semantic MediaWiki destination | On machine-owned data pages, as designed for Cargo, or in one block at the end of each guide page, holding the facts that came from it, as the demo's `smw.py` proposes. |
 | [0075 Q1](0075-mcp-server.md) | Write tools | : corrections (0071 §8) and proposals (0067) from an agent, under the agent's own subsidiary and an edit filter. |
 | [0075 Q2](0075-mcp-server.md) | The protocol implementation | : an MCP SDK crate (the official Rust SDK, `rmcp`) against the dependency policy of 0033 §16, or JSON-RPC over the existing HTTP stack, which the protocol's size allows. |
 | [0075 Q3](0075-mcp-server.md) | Natural-language search over the evidence of derivations | , which would let an agent find a resource by the words of the line that mentions it. |
-| [0076 Q1](0076-dataset-publication.md) | Dumps of restricted tenants per principal | , or only per group. |
 | [0076 Q2](0076-dataset-publication.md) | The MediaWiki extension | that embeds `by-url` JSON-LD: Triplespace's to ship, or the destination's to write. |
-| [0076 Q3](0076-dataset-publication.md) | Incremental dumps | from `view.rdf_delta`, for consumers that keep a copy current without downloading the whole scope. |
 | [0077 Q1](0077-special-version.md) | Version probes for QLever and Parsoid | Deferred by direction: both are shown without a version until a probe is chosen for each. |
 | [0077 Q2](0077-special-version.md) | JavaScript licence labels | Whether to add LibreJS-style labels, a table of every script with its licence and source, beside the header comments of §3. |
 | [0077 Q4](0077-special-version.md) | Translators | If messages are translated on translatewiki.net, whether translators are credited on `Special:Version/Credits`, as MediaWiki credits them through each message file's `@metadata`. |

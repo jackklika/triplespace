@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-10-07
-- **Updated:** 2026-12-08 (A3)
+- **Updated:** 2026-12-29 (A5)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0001](0001-revision-metadata-rdf.md), [0006](0006-log-integrity-and-erasure.md), [0039](0039-files-and-media.md), [0053](0053-mirrored-pages.md), [0056](0056-security-model.md), [0060](0060-scopes.md), [0070](0070-shallow-entity-mirroring.md), [0071](0071-derived-statements-from-mirrored-pages.md), [0073](0073-lines-links-and-url-patterns.md), [0074](0074-publishing-a-scope-to-an-external-wiki.md), [0075](0075-mcp-server.md)
 
@@ -68,9 +68,9 @@ James's direction, from the design discussion of 2026-10-07:
 
 ## Open questions
 
-- **Q1. Dumps of restricted tenants per principal**, or only per group.
+- **Q1. Dumps of restricted tenants per principal.** *Settled by A4.*
 - **Q2. The MediaWiki extension** that embeds `by-url` JSON-LD: Triplespace's to ship, or the destination's to write.
-- **Q3. Incremental dumps** from `view.rdf_delta`, for consumers that keep a copy current without downloading the whole scope.
+- **Q3. Incremental dumps.** *Settled by A4.*
 
 ## References
 
@@ -101,3 +101,19 @@ Replaced text: §4 of this ADR; §6 of this ADR; §7 of this ADR.
 - **Source:** 0012 A100
 - **Change:** amends §3
 - **Summary:** Without `property`, `GET /entity/{id}/referrers` returns the entities that refer to the entity, with their roles, and not the counts per property; the forms by property wait on whether a row of `view.entity_ref` gains the property, since none holds it now. Chapter text: 17 §5.3. Replaced text: 17 §5.3.
+
+### A4. Restricted dumps are per group, and dumps come with changes
+
+- **Date:** 2026-12-29
+- **Source:** Direct: James, design discussion of 2026-12-29
+- **Change:** extends §1
+- **Summary:** On a tenant that restricts reading, a scope's dump is made per group and never per person: few files to make, keep and erase from, with access checked again at download. Incremental dumps are wanted, for consumers that keep a copy without downloading the whole scope: the changes between two dumps, with the removals of members that left the scope. Settles Q1 and Q3; Q2 stays open on purpose, until a destination wants to embed the data (SCA-573). Chapter text: 17 §5.1.
+
+Replaced text: 17 §5.1.
+
+### A5. A changes file is the difference between two dumps
+
+- **Date:** 2026-12-29
+- **Source:** Direct: James, design discussion of 2026-12-29
+- **Change:** extends §1
+- **Summary:** The changes that go with a dump are found by comparing its file with the previous dump's, and not from `view.rdf_delta` as Q3 supposed: the deltas exist only while `updates.enabled` is on, hold the public form only and are cleared by a rebuild, while both files are at hand, for a group's dumps as for the public ones. The JSON formats carry whole lines for members that changed or joined, with a list of the IDs to drop and no reason; N-Triples carries SPARQL Update requests, so that a consumer of the update stream can apply them. Each file follows one dump, and a consumer that is behind applies them in order, as far as `dumps.keep` reaches. A changes file is withdrawn with a dump it leads to or from, and the dump after a withdrawal has none, so that no changes file repeats what was erased and consumers reload. Chapter text: 17 §5.1.
