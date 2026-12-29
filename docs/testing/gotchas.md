@@ -264,7 +264,15 @@ strike what stops being true. Implementation status is not kept here (24 §15: `
   "has overflowed its stack" and SIGABRT, and no test named as failed: cargo prints only
   "test failed, to rerun pass `--test …`", so a filter for `FAILED` shows nothing. Box the
   large future at its call (`Box::pin(rederive(…)).await`), and after a full run look for
-  cargo's "targets failed" line as well as for failed tests (2026-12-23).
+  cargo's "targets failed" line as well as for failed tests (2026-12-23). A function's debug
+  frame also holds a place for every future it awaits, whichever one runs: `run_action`'s
+  `match` over the Action API's modules cost 401 kB and `modules::query::run` 284 kB, and with
+  the site calling the API in-process (`ServiceTransport`) on the test's own thread,
+  `pages`'s `librarybase_pages_are_adopted_with_their_history` overflowed after a rebase
+  onto `main` though each side passed alone. `run_action` now builds each module's future in
+  a function of its own, which leaves only a pointer in its frame (2026-12-28). To see which
+  frames fill a stack, run the test binary under `lldb -b -o run -k …` and print each frame's
+  stack pointer; `RUST_MIN_STACK=16777216` shows whether the stack is all that is wrong.
 - **A dump is named by the second its snapshot shows** (`YYYYMMDDTHHMMSSZ`), so a test that
   writes two dumps, or orders a dump against an edit, sleeps past the second between them
   (`a_suppression_withdraws_the_dumps_taken_before_it`). Postgres's `to_timestamp` reads such a

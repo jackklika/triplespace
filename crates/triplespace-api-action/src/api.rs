@@ -42,7 +42,7 @@ pub struct Ctx {
     /// Warnings gathered along the way.
     pub warnings: Vec<(String, String)>,
     /// How the module asks for its answer to be kept; the request may only lower it
-    /// ([`Keep::permitted`]). An action's is set from [`keep_of`] before it runs.
+    /// ([`Keep::permitted`]). An action's is set from `keep_of` before it runs.
     pub cache_class: Keep,
     /// What the response is about (0014 §5; 03 §10.5): a public answer carries their tags.
     pub subjects: Vec<http_cache::Subject>,
@@ -453,10 +453,21 @@ async fn dispatch(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
     run_action(ctx, &action).await
 }
 
+/// A module's run, boxed (see `action_modules`).
+type ActionFuture<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<ApiResponse, ApiError>> + Send + 'a>>;
+
 /// Declares every `action=` module once: its name, whether it must be POSTed, and what runs
 /// it. [`ACTION_MODULES`], which `action=paraminfo` and the help text read, and the dispatch
 /// in [`run_action`] are both generated from the one table, so a module cannot be dispatched
 /// without being advertised, or advertised without being dispatched.
+///
+/// Each module's future is built and boxed in a function of its own. A debug build gives
+/// every future a function awaits a place in that function's frame, so awaited inline the
+/// modules together cost [`run_action`] some 400 kB of stack for whichever one ran, and
+/// the site calling the API in-process on a test thread's 2 MiB overflowed
+/// (`docs/testing/gotchas.md`). Built in `module`, a future's place is in a frame that is
+/// gone before the future is polled.
 macro_rules! action_modules {
     ($ctx:ident, $action:ident; $( $($name:literal)|+ , $post:literal => $run:expr ;)+) => {
         /// The `action=` modules, as `action=paraminfo` lists them: `(name, must be POSTed)`.
@@ -464,7 +475,13 @@ macro_rules! action_modules {
 
         async fn run_action($ctx: &mut Ctx, $action: &str) -> Result<ApiResponse, ApiError> {
             match $action {
-                $($($name)|+ => $run,)+
+                $($($name)|+ => {
+                    #[allow(unused_variables)]
+                    fn module<'a>($ctx: &'a mut Ctx, $action: &'a str) -> ActionFuture<'a> {
+                        Box::pin(async move { $run })
+                    }
+                    module($ctx, $action).await
+                })+
                 other => Err(ApiError::new(
                     "badvalue",
                     format!("Unrecognized value for parameter \"action\": {other}."),
