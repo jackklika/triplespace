@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-08
-- **Updated:** 2026-12-27 (A33)
+- **Updated:** 2026-12-28 (A34)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0016](0016-permissions-and-access-control.md), [0023](0023-moderation.md), [0104](0104-batches-and-the-job-runner.md)
 
@@ -372,7 +372,7 @@ Replaced text: 09 §9.7.
 ### A25. Which dumps an erasure, a takedown and a confidential restriction withdraw
 
 - **Date:** 2026-12-25
-- **Source:** Direct: Claude, while building the dump withdrawal of A13 and A24, 2026-12-25; unconfirmed
+- **Source:** Direct: Claude, while building the dump withdrawal of A13 and A24, 2026-12-25; call (3) confirmed by James, 2026-12-28, as it applies to a tenant made private (A34), the rest unconfirmed
 - **Change:** amends §8
 - **Summary:** The withdrawals of A13 and A24 are built on the mechanism of A8, with four calls. (1) An erasure that names several records reaches back to the earliest; one by a subject's key, or one that names a record with no activity row to say when it was written, reaches every dump before it, which withdraws more than it must and never less. (2) A takedown of a mirrored entity withdraws the dumps of every tenant taken before it. A13 spoke of an `erase` of a record, and a takedown is one, in a partition no tenant owns; a dump holds the shared view, so any tenant's could hold the entity. A takedown has no activity row, and a mirror partition is too large to search for `erase` records at each request, so the routes read the hold it writes, and a released hold keeps its row, marked (0013 A128). Withdrawing only for the tenants that mirror the provider was the narrower choice, and needs the routes to know which those are. A takedown that erased nothing withdraws too, since the hold does not say. (3) An ACL record withdraws for a confidential restriction when it puts something behind one that was not behind one before: the restriction is new, it is written over one that had lapsed by then (the target was public in between), it newly takes the talk page, or a set under it gained a member. Reading every record of a confidential ACL as a withdrawal is the other choice, and is what A18 undid for a suppression's lifting: a wiki would lose its dumps each time a confidential page's group is changed. (4) The activity row of such a record says `confidential` among its parameters, which the routes read; a row projected before this has none, so a restriction older than the change withdraws nothing until the activity projection is rebuilt. Chapter text: 09 §9.7.
 
@@ -443,3 +443,12 @@ Replaced text: none.
 - **Summary:** A migration, `0087_activity_job_params`, removes from each row `view.activity` holds of a job's event every parameter outside the public list of A32, so that the rows written before A32 show no more than the rows written since, with no rebuild. James decided it when a review found that those rows kept a start's parameters, a failure's error and the rejected lines until a rebuild, which A32 had left so. The migration names the list as the projection does, and a parameter added to the list later is restored to older rows by a rebuild only. Chapter text: 09 §9.5.
 
 Replaced text: 09 §9.5 said nothing of older rows; A32's Summary said that a row written before it keeps its parameters until the tenant's `view` is rebuilt.
+
+### A34. A tenant made private withdraws its dumps, and a withdrawal takes nothing from the log
+
+- **Date:** 2026-12-28
+- **Source:** Direct: James, design discussion of 2026-12-28
+- **Change:** extends §8
+- **Summary:** A tenant's own `read` restriction is a confidential restriction for the dumps as any other is (A25, call 3): making a tenant private withdraws every dump taken before it, and making it public again brings none back, so the tenant has no dump until the next is written. James confirmed it when the permission battery, which had expected a private tenant's dumps to be served again on its return, was changed to expect this: someone may make a tenant private in order to scrub private information that was there, and a dump from before must not bring it back. He adds that the log's integrity is to be preserved through it, which is how it is built and is now said: a withdrawal stops a dump's files being served and deletes them and touches nothing of the log; the restriction is a record appended to the log, the records it hides stay, and what is scrubbed meanwhile goes by an erasure, after which the root, the headers and every checkpoint still verify (01 §5.1). Chapter text: 09 §9.7.
+
+Replaced text: none.
