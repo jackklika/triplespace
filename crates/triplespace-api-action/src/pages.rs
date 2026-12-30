@@ -312,16 +312,18 @@ pub(crate) async fn left_text_at(
         .map(|(_, text)| text))
 }
 
-/// A page's latest text.
+/// A page's latest text, as anyone may read it: its newest revision's that has one, which
+/// on a file's page may be older than the page's newest record, an upload
+/// ([`triplespace_projections::pages::latest_shown_text`]). `None` where it is hidden or
+/// erased.
 pub async fn latest_text(
     db: &Client,
     tenant: &str,
     page: &Page,
 ) -> Result<Option<String>, ApiError> {
-    match page.latest_revid {
-        Some(r) => text_at(db, tenant, page.page_id, r).await,
-        None => Ok(None),
-    }
+    triplespace_projections::pages::latest_shown_text(db, tenant, page.page_id)
+        .await
+        .map_err(ApiError::internal)
 }
 
 /// A title as the API names one, resolved for the page namespaces: `None` when it is not a

@@ -121,16 +121,15 @@ async fn source(ctx: &Ctx, site: &Site, hidden: &pages::Hidden) -> Result<Source
     if crate::modules::revisions::is_discussion(&page.model) {
         return discussion(ctx, site, page, revid, redirected_from).await;
     }
-    let revid = revid.or(page.latest_revid);
     let text = match revid {
         Some(r) => pages::text_at(ctx.db(), tenant, page.page_id, r).await?,
-        None => None,
+        None => pages::latest_text(ctx.db(), tenant, &page).await?,
     }
     .ok_or_else(|| ApiError::new("permissiondenied", "The text of this revision is hidden."))?;
     Ok(Source {
         title: Title::new(page.ns, &page.title),
+        revid: revid.or(page.latest_revid),
         page: Some(page),
-        revid,
         text,
         redirected_from,
         discussion: None,

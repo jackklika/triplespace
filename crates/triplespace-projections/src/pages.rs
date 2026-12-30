@@ -910,6 +910,32 @@ pub async fn latest_text<C: PgClient>(
     Ok(row.as_ref().and_then(stored_text))
 }
 
+/// [`latest_text`] as anyone may read it: nothing where the text the page shows is hidden
+/// (the content bit of `view.activity.visibility`; 0023 §5), and not the text before it.
+/// It is asked for by the page and not by the page's newest record's ID, since that record
+/// may be an upload's, which holds no text (0039 §2).
+pub async fn latest_shown_text<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    page_id: u64,
+) -> Result<Option<String>, String> {
+    let row = client
+        .query_opt(
+            concat!(
+                "SELECT CASE WHEN ",
+                crate::stored_text_hidden!("r"),
+                " THEN NULL ELSE ",
+                crate::stored_state!("r"),
+                " END FROM view.entity_revision r WHERE r.tenant = $1 AND r.entity_id = $2
+                 ORDER BY r.\"offset\" DESC LIMIT 1"
+            ),
+            &[&tenant, &page_id.to_string()],
+        )
+        .await
+        .map_err(|e| sql(&e))?;
+    Ok(row.as_ref().and_then(stored_text))
+}
+
 /// The text in a row's first column, a stored state read as a page's.
 fn stored_text(row: &tokio_postgres::Row) -> Option<String> {
     row.get::<_, Option<Vec<u8>>>(0)

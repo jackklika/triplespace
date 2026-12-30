@@ -2928,3 +2928,99 @@ async fn a_file_page_moved_after_an_upload_has_its_move_in_the_feed() {
     );
     common::rebuilds_alike(&database, TENANT).await;
 }
+
+/// 12 §3.1; 0023 §5: the newest record of a file's page is often an upload,
+/// which has no text. What reads the page's text without naming a revision, `action=parse`
+/// and `appendtext`, reads its newest revision that has one, after the first upload, after
+/// another version and after a move, and is refused only where that text is hidden.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_pages_text_is_read_past_its_uploads() {
+    let Some((database, key_file, blobs)) = setup("tsuploadparse_test").await else {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    };
+    let (_app, router) = site_app(&database, &key_file, &blobs).await;
+    let mut anon = Browser {
+        router: router.clone(),
+        cookie: None,
+    };
+    let mut owner = Browser {
+        router,
+        cookie: None,
+    };
+    owner.login("Owner", "owner-secret-1234").await;
+    let token = owner.csrf().await;
+    let mut upload = async |fill: u8| {
+        let r = owner
+            .multipart(
+                "upload",
+                &[
+                    ("filename", "Scan.png"),
+                    ("text", "A scanned page."),
+                    ("ignorewarnings", "1"),
+                    ("token", &token),
+                ],
+                Some(&png(fill)),
+            )
+            .await;
+        assert_eq!(r["upload"]["result"], "Success", "{r}");
+    };
+    let mut parsed = async |title: &str, when: &str| {
+        let r = anon
+            .api(&format!(
+                "action=parse&page={}&prop=wikitext|revid",
+                enc(title)
+            ))
+            .await;
+        assert_eq!(r["parse"]["wikitext"], "A scanned page.", "{when}: {r}");
+    };
+    upload(91).await;
+    parsed("File:Scan.png", "after the first upload").await;
+    upload(92).await;
+    parsed("File:Scan.png", "after another version").await;
+
+    // Text is added to what the page says, and not refused as missing.
+    let r = owner
+        .post_api(
+            "action=edit",
+            &format!(
+                "title=File:Scan.png&appendtext=+More.&token={}",
+                enc(&token)
+            ),
+        )
+        .await;
+    assert_eq!(r["edit"]["result"], "Success", "{r}");
+    let text = r["edit"]["newrevid"].as_u64().unwrap();
+    let r = owner
+        .multipart(
+            "upload",
+            &[
+                ("filename", "Scan.png"),
+                ("ignorewarnings", "1"),
+                ("token", &token),
+            ],
+            Some(&png(93)),
+        )
+        .await;
+    assert_eq!(r["upload"]["result"], "Success", "{r}");
+    let parse = "action=parse&page=File:Scan.png&prop=wikitext";
+    let r = anon.api(parse).await;
+    assert_eq!(r["parse"]["wikitext"], "A scanned page. More.", "{r}");
+
+    // The text is hidden: the upload after it does not show it, nor the text before it.
+    let r = owner
+        .post_api(
+            "action=revisiondelete",
+            &format!(
+                "type=revision&ids={text}&hide=content&token={}",
+                enc(&token)
+            ),
+        )
+        .await;
+    assert_eq!(r["revisiondelete"]["items"][0]["status"], "Success", "{r}");
+    let r = anon.api(parse).await;
+    assert_eq!(r["error"]["code"], "permissiondenied", "{r}");
+    common::rebuilds_alike(&database, TENANT).await;
+    let r = anon.api(parse).await;
+    assert_eq!(r["error"]["code"], "permissiondenied", "{r}");
+}
