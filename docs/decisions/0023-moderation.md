@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-27
-- **Updated:** 2026-12-30 (A31)
+- **Updated:** 2026-12-30 (A32)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0002](0002-source-graphs-and-mass-ingest.md), [0006](0006-log-integrity-and-erasure.md), [0009](0009-keyed-entity-types-and-domain.md), [0017](0017-entity-id-grammar.md), [0018](0018-tenants.md), [0021](0021-notifications.md), [0022](0022-federation.md), [0028](0028-tenancy-policy.md), [0030](0030-edit-filters.md), [MediaWiki API contract](../api/mediawiki-compat.md)
 
@@ -387,5 +387,14 @@ Replaced text: none.
 - **Source:** Direct: Claude, while building the fixes of the 2026-12-30 review of 0126's branch, 2026-12-30; unconfirmed
 - **Change:** amends §3; corrects A29
 - **Summary:** Two faults of `action=undelete`. (1) A partial undeletion wrote on each revision it keeps back an ACL that hides it whole for the deletion group, over whatever ACL it had. A29 left it so, saying that it states the whole ACL. The latest record is the ACL, so when someone who may suppress restored other revisions of a page, one that had been suppressed became an ordinary hidden one: the administrators outside the suppression group read its text from then on, and neither the answer nor the suppression log said so. (One without `suppressrevision` could not do it, since replacing a suppression needs that right, and so was refused every such undeletion.) Now what is written is the ACL that stands with the missing parts added, for the group it names, read under the partition's lock, and nothing where the revision is hidden whole. So an administrator who may not suppress can restore the others where a revision is suppressed whole. Where it is suppressed in part, adding the rest extends the suppression and is refused to them as before: a record has one ACL, with one group, so the rest cannot be hidden for the deletion group beside it. (2) Undeleting a page asks for `undelete`, and undeleting an entity also that the caller is among those the deletion leaves it to, since anyone else is told that nothing is there. That was asked as direct membership of the group, where every read asks whether the caller reads in it (09 §3.2). So an owner, who reads as every group but the suppression group and is a member of `sysop` only if added, deleted an entity and was told that nothing was deleted (`cantundelete`); and a job's revert of the deletion of an entity skipped it for the same reason. Both ask whether the caller reads in the group now. Nothing stored is repaired: a suppression that a partial undeletion replaced before this is found in the log, as the `suppress/revision` event with a later `delete/revision` of the same record, and is suppressed again by hand. Chapter text: 09 §4.3.
+
+Replaced text: none.
+
+### A32. An entity is undeleted in part, but for its latest revision
+
+- **Date:** 2026-12-30
+- **Source:** Direct: Claude, while building the fixes of the second 2026-12-30 review of 0126's branch, 2026-12-30; unconfirmed
+- **Change:** extends §3
+- **Summary:** `action=undelete` on an entity takes `revisions` and `timestamps` as on a page: what they do not name stays hidden for the deletion group, or for the suppression group where it was suppressed (A31), and the answer counts what came back and lists the rest in `ts-kept`. It ignored both, retired the deletion and made every revision public, though the chapter and the module's own description promise the partial form of every target; the second review of 2026-12-30 found it. (1) One function writes the undeletion of every kind of target now, and the revisions are those the wiki itself wrote of the entity; a mirror's are its provider's. (2) The latest revision is not kept back. Hiding a revision of an entity hides its change set and not the state it left (09 §6.3), and the entity is served as its latest revision left it, so an undeletion that kept the latest would put in every read of the entity what it was asked to withhold. It is refused with `cantundelete`, naming the revision. A page takes the same request, since what a page shows goes while its text is hidden (0126 A69). To restore an entity without its last edit it is undeleted, the edit taken back and its revision hidden. The other choice, to undelete it with a state that leaves the last edit out, would write a new state in the course of an undeletion. (3) What an undeletion names that is no revision of the target is not reported, as before, and one that names none is `cantundelete` and restores nothing. An entity's undeletion answered `revisions: 0`; it answers with the number restored. REST has no undeletion. Changed: 09 §4.3; `action=undelete` in `action-api.toml`.
 
 Replaced text: none.

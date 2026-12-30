@@ -276,9 +276,9 @@ pub async fn partition_here<C: PgClient>(
     }))
 }
 
-/// One revision of a page.
+/// One revision of a page or an entity.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PageRevision {
+pub struct TargetRevision {
     /// Its revision ID.
     pub revid: u64,
     /// Its record's partition.
@@ -293,15 +293,30 @@ pub struct PageRevision {
 
 /// A page's revisions, oldest first: every record of the page with a revision ID. A
 /// write's read of its target.
-///
-/// # Errors
-///
-/// The database's.
 pub async fn page_revisions<C: PgClient>(
     client: &C,
     tenant: &str,
     page_id: u64,
-) -> Result<Vec<PageRevision>, Error> {
+) -> Result<Vec<TargetRevision>, Error> {
+    target_revisions(client, tenant, target_kind::PAGE, &page_id.to_string()).await
+}
+
+/// The revisions a tenant's own records made of an entity, oldest first, so not those of a
+/// mirror it has the entity from. A write's read of its target.
+pub async fn entity_revisions<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    id: &str,
+) -> Result<Vec<TargetRevision>, Error> {
+    target_revisions(client, tenant, target_kind::ENTITY, id).await
+}
+
+async fn target_revisions<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    kind: i16,
+    target_id: &str,
+) -> Result<Vec<TargetRevision>, Error> {
     Ok(client
         .query(
             "SELECT revid, partition, \"offset\", source,
@@ -309,11 +324,11 @@ pub async fn page_revisions<C: PgClient>(
              FROM view.activity
              WHERE tenant = $1 AND target_kind = $2 AND target_id = $3 AND revid IS NOT NULL
              ORDER BY \"offset\"",
-            &[&tenant, &target_kind::PAGE, &page_id.to_string()],
+            &[&tenant, &kind, &target_id],
         )
         .await?
         .iter()
-        .map(|r| PageRevision {
+        .map(|r| TargetRevision {
             revid: un(r.get(0)),
             partition: partition_from_db(r.get(1)),
             offset: un(r.get(2)),

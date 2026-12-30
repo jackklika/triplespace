@@ -13,10 +13,11 @@
 //! - **`action=undelete`**: `title`, `reason`, and `pageid` (ours) to choose among several
 //!   deleted pages that had the title, which is otherwise `ts-ambiguous-undelete`, listing
 //!   their IDs. `timestamps` or `revisions` name the revisions to restore (partial
-//!   undeletion, 09 §4.3): the others stay hidden under `record` ACLs to the deletion
-//!   group, written in the same transaction before the page ACL is retired, and the
-//!   `delete/restore` event lists them as `kept`. A title a new page or a reservation has
-//!   taken meanwhile is `ts-title-taken`.
+//!   undeletion, 09 §4.3), of a page or an entity: the others stay hidden under `record`
+//!   ACLs to the deletion group, written in the same transaction before the target's ACL is
+//!   retired, and the `delete/restore` event lists them as `kept`. An entity's latest
+//!   revision is not kept back (0023 A32). A title a new page or a reservation has taken
+//!   meanwhile is `ts-title-taken`.
 //! - **`action=protect`**: `title` or `pageid`, `protections` (`edit=autoconfirmed|move=sysop`,
 //!   `read={group}` for a confidential restriction, `{action}=all` to lift one), `expiry`
 //!   (one, or one per protection), `reason`, and `tstalk` (`1` or `0`), which takes the
@@ -48,7 +49,7 @@ use scatter_actors::evaluate::Effective;
 use scatter_projection::Backend as _;
 use serde_json::{Value, json};
 use triplespace_api_ingest::acl::{AclWrite, AclWriteError, Over, current_to_write, write};
-use triplespace_projections::queries::{self, activity::PageRevision};
+use triplespace_projections::queries::{self, activity::TargetRevision};
 
 use crate::api::Ctx;
 use crate::edit::now_micros;
@@ -553,42 +554,17 @@ pub async fn undelete(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
     // come back; every other revision of the page stays hidden under a `record` ACL to
     // the deletion group, written before the page ACL is retired so that the restore
     // event can list what stays. With neither, every revision comes back.
-    let revisions = page_revisions(ctx, page_id).await?;
-    let kept: Vec<&PageRevision> = match partial_undelete(ctx, &revisions)? {
-        Some(restore) => revisions
-            .iter()
-            .filter(|r| !restore.contains(&r.revid))
-            .collect(),
-        None => Vec::new(),
-    };
+    let revisions = queries::activity::page_revisions(ctx.db(), &tenant, page_id).await?;
+    let kept = kept_back(ctx, &revisions)?;
     let restored = revisions.len() - kept.len();
     if restored == 0 {
-        return Err(ApiError::new(
-            "cantundelete",
-            "None of the named revisions is a deleted revision of this page.",
-        ));
+        return Err(none_named());
     }
-    let records: Vec<(Target, &str)> = kept
-        .iter()
-        .map(|r| {
-            (
-                Target::Record {
-                    partition: r.partition,
-                    offset: r.offset,
-                },
-                if r.source == "pages" {
-                    "text"
-                } else {
-                    "content"
-                },
-            )
-        })
-        .collect();
     restore(
         ctx,
         target,
         (acl, read),
-        &records,
+        &kept,
         &reason,
         (&delete_group, &suppress_group),
     )
@@ -604,17 +580,17 @@ pub async fn undelete(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
     }})))
 }
 
-/// Writes an undeletion in one transaction: a `record` ACL that hides each of `kept` whole
-/// (the revision's content part named beside it), then the page ACL `acl` (its remaining
-/// restrictions, or `None` to retire it) over the one it was made from. A revision's ACL is
-/// made from the one it has, read under the partition's lock: what is hidden of it stays
-/// hidden for the group it names, so that a suppression is not undone by the deletion
-/// group's (0023 A31), and one hidden whole is left alone.
+/// Writes an undeletion in one transaction: a `record` ACL that hides each of `kept` whole,
+/// then the target's ACL `acl` (its remaining restrictions, or `None` to retire it) over the
+/// one it was made from. A revision's ACL is made from the one it has, read under the
+/// partition's lock: what is hidden of it stays hidden for the group it names, so that a
+/// suppression is not undone by the deletion group's (0023 A31), and one hidden whole is
+/// left alone.
 async fn restore(
     ctx: &Ctx,
     target: Target,
     (acl, over): (Option<Acl>, Over),
-    kept: &[(Target, &str)],
+    kept: &[&TargetRevision],
     reason: &str,
     (delete_group, suppress_group): (&str, &str),
 ) -> Result<(), ApiError> {
@@ -630,15 +606,25 @@ async fn restore(
     let pipeline = ctx.app.pipeline();
     let mut cx = store.begin().await.map_err(ApiError::internal)?;
     let mut writes: Vec<AclWrite> = Vec::with_capacity(kept.len() + 1);
-    for (record, content_part) in kept {
-        let standing = match current_to_write(store, &mut cx, tenant, record).await {
+    for r in kept {
+        let record = Target::Record {
+            partition: r.partition,
+            offset: r.offset,
+        };
+        // The part a page's or a post's text is, or an entity change set's content.
+        let content_part = if r.source == "pages" {
+            "text"
+        } else {
+            "content"
+        };
+        let standing = match current_to_write(store, &mut cx, tenant, &record).await {
             Ok(a) => a.filter(|a| a.restrictions.contains_key(READ)),
             Err(e) => {
                 let _ = store.rollback(cx).await;
                 return Err(ApiError::internal(e));
             }
         };
-        let whole = [*content_part, "comment", "attestation"];
+        let whole = [content_part, "comment", "attestation"];
         let hides = |a: &Acl, p: &str| a.parts.is_empty() || a.parts.iter().any(|x| x == p);
         if standing
             .as_ref()
@@ -654,7 +640,7 @@ async fn restore(
             }
         }
         writes.push(AclWrite {
-            target: record.clone(),
+            target: record,
             acl: Some(a),
             over: Over::Any,
             reason: reason.to_string(),
@@ -694,15 +680,37 @@ async fn restore(
     store.commit(cx).await.map_err(ApiError::internal)
 }
 
-/// A page's revisions, oldest first: every record of the page with a revision ID.
-async fn page_revisions(ctx: &Ctx, page_id: u64) -> Result<Vec<PageRevision>, ApiError> {
-    Ok(queries::activity::page_revisions(ctx.db(), &ctx.tenant.slug, page_id).await?)
+/// The revisions an undeletion keeps back (09 §4.3): those that neither `timestamps` nor
+/// `revisions` names, and none where neither is given. An undeletion that names no revision
+/// of the target restores nothing and is refused.
+fn kept_back<'r>(
+    ctx: &Ctx,
+    revisions: &'r [TargetRevision],
+) -> Result<Vec<&'r TargetRevision>, ApiError> {
+    let Some(restore) = partial_undelete(ctx, revisions)? else {
+        return Ok(Vec::new());
+    };
+    let kept: Vec<&TargetRevision> = revisions
+        .iter()
+        .filter(|r| !restore.contains(&r.revid))
+        .collect();
+    if kept.len() == revisions.len() {
+        return Err(none_named());
+    }
+    Ok(kept)
 }
 
-/// The revisions `timestamps` or `revisions` name among a page's, or `None` when neither
-/// is given and the whole page comes back. A timestamp names every revision in its
+fn none_named() -> ApiError {
+    ApiError::new(
+        "cantundelete",
+        "None of the named revisions is a deleted revision of this page.",
+    )
+}
+
+/// The revisions `timestamps` or `revisions` name among a target's, or `None` when neither
+/// is given and the whole of it comes back. A timestamp names every revision in its
 /// second, as `basetimestamp` does (`editpage`).
-fn partial_undelete(ctx: &Ctx, revisions: &[PageRevision]) -> Result<Option<Vec<u64>>, ApiError> {
+fn partial_undelete(ctx: &Ctx, revisions: &[TargetRevision]) -> Result<Option<Vec<u64>>, ApiError> {
     let mut named: Vec<u64> = Vec::new();
     let mut any = false;
     if let Some(r) = ctx.params.get("revisions") {
@@ -738,7 +746,9 @@ fn no_deleted_revisions() -> ApiError {
 /// `action=undelete` on an entity: an entity has one page and one ID, so there is nothing
 /// to choose among and no title to have been taken. Those who read in the deletion's group
 /// undelete, its members and those of a group that includes it; anyone else finds nothing
-/// deleted (09 §4.3, §5.3; 0023 A31).
+/// deleted (09 §4.3, §5.3; 0023 A31). Of its own revisions some may be kept back, as a
+/// page's may, but not the latest: what an entity says is the state its latest revision
+/// left, which every read of it answers with (0023 A32).
 async fn undelete_entity(ctx: &Ctx, id: &str, title: &str) -> Result<ApiResponse, ApiError> {
     let target = Target::Entity(id.to_string());
     let existing = current(ctx, &target).await?;
@@ -788,7 +798,20 @@ async fn undelete_entity(ctx: &Ctx, id: &str, title: &str) -> Result<ApiResponse
         at,
     )
     .map_err(|e| denied(&e))?;
-    let (_, suppress_group) = groups(ctx).await?;
+    let revisions = queries::activity::entity_revisions(ctx.db(), &ctx.tenant.slug, id).await?;
+    let kept = kept_back(ctx, &revisions)?;
+    if let (Some(latest), Some(last)) = (revisions.last(), kept.last())
+        && latest.revid == last.revid
+    {
+        return Err(ApiError::new(
+            "cantundelete",
+            format!(
+                "Revision {} is the latest of this entity, so it holds what the entity says: name it too, or undelete the entity whole, take the edit back and hide it.",
+                latest.revid
+            ),
+        ));
+    }
+    let (delete_group, suppress_group) = groups(ctx).await?;
     let reason = ctx.params.get("reason").unwrap_or_default().to_string();
     let read = over(existing.as_ref());
     let acl = existing.and_then(|mut a| {
@@ -800,12 +823,21 @@ async fn undelete_entity(ctx: &Ctx, id: &str, title: &str) -> Result<ApiResponse
         }
         (!a.restrictions.is_empty()).then_some(a)
     });
-    save(ctx, target, acl, read, &reason, &suppress_group, None).await?;
+    restore(
+        ctx,
+        target,
+        (acl, read),
+        &kept,
+        &reason,
+        (&delete_group, &suppress_group),
+    )
+    .await?;
     Ok(ApiResponse::ok(json!({"undelete": {
         "title": title,
-        "revisions": 0,
+        "revisions": revisions.len() - kept.len(),
         "fileversions": 0,
         "reason": reason,
+        "ts-kept": kept.iter().map(|r| r.revid).collect::<Vec<_>>(),
     }})))
 }
 
