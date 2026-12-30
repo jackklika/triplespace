@@ -110,6 +110,8 @@ fn pipeline() -> Pipeline<PgBackend> {
 }
 
 /// A record: content from JSON, a comment, and an attestation with an actor and a job.
+/// Every record has one time, so that a feed orders a test's records by their partitions and
+/// offsets alone, whatever tests run beside it.
 fn draft(
     payload_type: &str,
     key: &str,
@@ -123,7 +125,7 @@ fn draft(
         attestation.push((Value::text("tags"), Value::Array(vec![Value::text("bulk")])));
     }
     Draft {
-        appended_at: 1_790_000_000_000_000 + u64::from(COUNTER.load(Ordering::Relaxed)),
+        appended_at: 1_790_000_000_000_000,
         payload_type: payload_type.into(),
         key: Some(key.into()),
         revid: None,
