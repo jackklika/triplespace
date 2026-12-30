@@ -824,19 +824,15 @@ mod run {
     use crate::common::{PAYLOAD_CHANGESET, PAYLOAD_LOGEVENT};
 
     /// `view.activity`: each target's row again from the erased record, with the erased
-    /// parts' bits (01 §5.3). The record of a setting, a link or an uploaded version has no
-    /// row there, and its erasure gives it none (0126 A66).
+    /// parts' bits (01 §5.3), and what that changes in the rows beside it (0126 A77). The
+    /// record of a setting, a link or an uploaded version has no row there, and its erasure
+    /// gives it none (A66).
     pub(super) async fn activity(
         cx: &PgCx,
         e: &Erasure<'_>,
         _: &mut Changed,
     ) -> Result<(), String> {
-        for record in &e.targets {
-            if crate::activity::has_row(record.header()) {
-                crate::activity::apply_record(cx, record).await?;
-            }
-        }
-        Ok(())
+        crate::activity::erased(cx, &e.targets).await
     }
 
     /// The actors' tables: an erased link is an unlink (0007 §7), and its row goes here,

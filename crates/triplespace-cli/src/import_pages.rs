@@ -316,6 +316,12 @@ async fn run_boxed(args: Import) -> Result<()> {
         outcome.counts.present,
         outcome.counts.restored
     );
+    if outcome.counts.erased > 0 {
+        println!(
+            "  erased     {} of those present, whose text was erased here and is not written again",
+            outcome.counts.erased
+        );
+    }
     if read.entities > 0 {
         println!("  refused    {} entity pages", read.entities);
     }

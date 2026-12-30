@@ -296,7 +296,7 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
         .pages
         .iter()
         .map(|p| {
-            json!({
+            let mut page = json!({
                 "ns": p.ns,
                 "title": site.prefixed(p.ns, &p.title),
                 "revisions": p.revisions,
@@ -304,7 +304,12 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
                 "created": p.created,
                 "restored": p.restored,
                 "pageid": p.page_id,
-            })
+            });
+            // Of `present`, those whose text was erased here (0008 A60).
+            if p.erased > 0 {
+                page["erased"] = json!(p.erased);
+            }
+            page
         })
         .collect();
     response

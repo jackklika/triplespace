@@ -14,7 +14,8 @@
 //! revert wrote, is skipped and listed, as is a record that has no inverse yet (a
 //! protection, a restore, a thread's rename) and one whose previous text or state is erased
 //! or hidden from anyone, read under the lock the write takes, since the inverse would
-//! publish it (A21; 0126 §2, A67). A
+//! publish it (A21; 0126 §2, A67), and as a move is whose previous title is hidden (0126
+//! A77). A
 //! post in a thread has no inverse and is hidden instead, its text part put under a
 //! `record` ACL to the deletion group, whatever was posted after it; where the person
 //! reverting may not hide a post it is listed (A14). A thread the job began is deleted,
@@ -904,14 +905,16 @@ async fn inverse_of<C: GenericClient + Partitions>(
                     // A record that changed the content model is taken back with the
                     // model the page had before it.
                     let model = match model {
-                        Some(_) => match page_before(cx, r.partition, &key, r.offset).await? {
-                            (_, Some(m)) => Some(m),
-                            (_, None) => {
-                                return Ok(Inverse::Skip(
-                                    "the previous content model could not be read".into(),
-                                ));
+                        Some(_) => {
+                            match page_before(cx, r.partition, &key, r.offset).await?.model {
+                                Some(m) => Some(m),
+                                None => {
+                                    return Ok(Inverse::Skip(
+                                        "the previous content model could not be read".into(),
+                                    ));
+                                }
                             }
-                        },
+                        }
                         None => None,
                     };
                     // Neither hidden nor erased, and not while this waits to write it
@@ -936,11 +939,24 @@ async fn inverse_of<C: GenericClient + Partitions>(
                     if moved_since(cx, r.partition, r.offset, &key, reverts, revert_job).await? {
                         return Ok(Inverse::Skip("moved again since the job".into()));
                     }
-                    let (Some((ns, title)), _) =
-                        page_before(cx, r.partition, &key, r.offset).await?
-                    else {
+                    // As a text is (0126 A67, A77): the move hidden, the log keeps both
+                    // its titles, and the inverse would be a new move that names them.
+                    store.lock_partition(cx, r.partition).await?;
+                    let before = page_before(cx, r.partition, &key, r.offset).await?;
+                    let Some((ns, title)) = before.title else {
                         return Ok(Inverse::Skip("the previous title could not be read".into()));
                     };
+                    let mut tell = vec![i64::try_from(r.offset).map_err(store_err)?];
+                    if let Some(offset) = before.moved_at {
+                        tell.push(i64::try_from(offset).map_err(store_err)?);
+                    }
+                    let partition = scatter_log_postgres::ids::partition_to_db(r.partition);
+                    if queries::entities::content_hidden(cx, tenant, partition, &tell)
+                        .await
+                        .map_err(store_err)?
+                    {
+                        return Ok(Inverse::Skip("the previous title is hidden".into()));
+                    }
                     if title_taken(client, tenant, ns, &title, page_id).await? {
                         return Ok(Inverse::Skip("the title it was moved from is taken".into()));
                     }
@@ -1048,20 +1064,31 @@ async fn moves_redirect<C: GenericClient>(
     Ok(false)
 }
 
-/// A page's title and content model as they stood before the record at `offset`: what
-/// its `create`, moves and model changes below it set. Either is `None` where the
-/// records that set it are erased.
+/// A page as it stood before one of its records. Its title or its model is `None` where
+/// the records that set it are erased.
+#[derive(Default)]
+struct PageBefore {
+    /// Its namespace and title.
+    title: Option<(i32, String)>,
+    /// The offset of the move that gave it that title; `None` where its `create` did,
+    /// whose hiding is that of its text and not of the title.
+    moved_at: Option<u64>,
+    /// Its content model.
+    model: Option<String>,
+}
+
+/// The page before the record at `offset`: what its `create`, moves and model changes
+/// below it set.
 async fn page_before(
     cx: &triplespace_projections::PgCx,
     partition: u64,
     key: &str,
     offset: u64,
-) -> Result<(Option<(i32, String)>, Option<String>), IngestError> {
+) -> Result<PageBefore, IngestError> {
     let earlier = scatter_log_postgres::log::read_by_key(cx, partition, key)
         .await
         .map_err(store_err)?;
-    let mut title = None;
-    let mut model = None;
+    let mut before = PageBefore::default();
     for (o, record) in earlier {
         if o >= offset {
             break;
@@ -1074,20 +1101,21 @@ async fn page_before(
         };
         match PageOp::from_json(to_jsonb(&c)).map_err(store_err)? {
             PageOp::Create {
-                ns,
-                title: t,
-                model: m,
-                ..
+                ns, title, model, ..
             } => {
-                title = Some((ns, t));
-                model = Some(m);
+                before.title = Some((ns, title));
+                before.moved_at = None;
+                before.model = Some(model);
             }
-            PageOp::Edit { model: Some(m), .. } => model = Some(m),
+            PageOp::Edit { model: Some(m), .. } => before.model = Some(m),
             PageOp::Edit { .. } => {}
-            PageOp::Move { ns, title: t, .. } => title = Some((ns, t)),
+            PageOp::Move { ns, title, .. } => {
+                before.title = Some((ns, title));
+                before.moved_at = Some(o);
+            }
         }
     }
-    Ok((title, model))
+    Ok(before)
 }
 
 /// Whether a title is held by a page or a reservation other than `page_id`.

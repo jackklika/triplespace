@@ -361,3 +361,51 @@ pub async fn on_target<C: PgClient>(
         .map(|r| r.get(0))
         .collect())
 }
+
+/// The threads that have a post of one of these `DiscussionTools` names (0090 §9),
+/// wherever they are homed. An import's read of what it wrote, once it was moved.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn of_comments<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    names: &[String],
+) -> Result<Vec<i64>, Error> {
+    Ok(client
+        .query(
+            "SELECT DISTINCT thread_id FROM view.post WHERE tenant = $1 AND dt_name = ANY($2)",
+            &[&tenant, &names],
+        )
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect())
+}
+
+/// The threads homed on surrogates whose raw value was erased (07 §1.4), which no name
+/// finds any more; `kind` is an actor target's, as [`crate::threads::target_columns`]
+/// gives it. An import's read of what it wrote, once the user's name was erased.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn on_nameless<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    kind: i16,
+) -> Result<Vec<i64>, Error> {
+    Ok(client
+        .query(
+            "SELECT t.page_id FROM view.actor a
+               JOIN view.thread t ON t.tenant = a.tenant AND t.target_kind = $2
+                AND t.target_id = a.actor_key
+             WHERE a.tenant = $1 AND a.actor_key LIKE 'actor:%' AND a.raw IS NULL",
+            &[&tenant, &kind],
+        )
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect())
+}

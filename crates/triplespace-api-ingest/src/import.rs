@@ -571,6 +571,34 @@ impl ImportHost<PgIngest> for PgImportHost {
         Ok(held)
     }
 
+    async fn erased_before(
+        &self,
+        store: &PgIngest,
+        cx: &mut PgCx,
+        tenant: &str,
+        ns: i32,
+        title: &str,
+    ) -> Result<Vec<u64>, IngestError> {
+        let gone = triplespace_projections::queries::pages::deleted_under(cx, tenant, ns, title)
+            .await
+            .map_err(|e| IngestError::Store(e.to_string()))?;
+        let Some(partition) = store.partition(cx, tenant, "pages").await? else {
+            return Ok(Vec::new());
+        };
+        let mut times = Vec::new();
+        for page_id in gone {
+            let page = revisions_of(cx, partition, u64::try_from(page_id).unwrap_or_default());
+            times.extend(
+                page.await?
+                    .revisions
+                    .iter()
+                    .filter(|r| r.erased)
+                    .map(|r| r.time),
+            );
+        }
+        Ok(times)
+    }
+
     async fn at_write(
         &self,
         store: &PgIngest,
@@ -624,14 +652,36 @@ async fn held(
         return Ok(None);
     };
     let page_id = u64::try_from(page_id).unwrap_or_default();
-    let mut model: String = model.unwrap_or_default();
     let Some(partition) = store.partition(cx, tenant, "pages").await? else {
         return Ok(None);
     };
+    let mut page = revisions_of(cx, partition, page_id).await?;
+    if page.model.is_empty() {
+        page.model = model.unwrap_or_default();
+    }
+    Ok(Some(page))
+}
+
+/// A page's revisions, read from its records: its texts, and its moves, each with the text
+/// it left the page with, as an export writes it.
+async fn revisions_of(
+    cx: &mut PgCx,
+    partition: u64,
+    page_id: u64,
+) -> Result<HeldPage, IngestError> {
     let records =
         scatter_log_postgres::log::read_by_key(cx, partition, &page_id.to_string()).await?;
-    let mut revisions = Vec::new();
-    let mut current_text = None;
+    let mut held = HeldPage {
+        page_id,
+        model: String::new(),
+        revisions: Vec::new(),
+        current_text: None,
+        newest: records
+            .last()
+            .map(|(offset, _)| *offset)
+            .unwrap_or_default(),
+    };
+    let (mut sha1, mut erased) = (String::new(), false);
     // A File: page's uploads are under its key too, and are neither revisions of its text
     // nor page records (12 §1.3).
     for (_, record) in records
@@ -640,29 +690,28 @@ async fn held(
     {
         let page = PageRecord::read(record).map_err(IngestError::Store)?;
         let Some(op) = page.op else { continue };
-        match &op {
-            PageOp::Create { model: m, .. } | PageOp::Edit { model: Some(m), .. } => {
-                model.clone_from(m);
-            }
-            PageOp::Edit { model: None, .. } => {}
-            PageOp::Move { .. } => continue,
+        if let PageOp::Create { model, .. }
+        | PageOp::Edit {
+            model: Some(model), ..
+        } = &op
+        {
+            held.model.clone_from(model);
         }
-        revisions.push(HeldRevision {
+        if !matches!(op, PageOp::Move { .. }) {
+            sha1 = page.text.as_deref().map(sha1_base36).unwrap_or_default();
+            erased = record
+                .body()
+                .part(scatter_pages::TEXT_PART)
+                .is_some_and(scatter_log::body::Part::is_erased);
+            held.current_text = page.text;
+        }
+        held.revisions.push(HeldRevision {
             time: shown_time(record.header(), &op),
-            sha1: page.text.as_deref().map(sha1_base36).unwrap_or_default(),
+            sha1: sha1.clone(),
+            erased,
         });
-        current_text = page.text;
     }
-    Ok(Some(HeldPage {
-        page_id,
-        model,
-        revisions,
-        current_text,
-        newest: records
-            .last()
-            .map(|(offset, _)| *offset)
-            .unwrap_or_default(),
-    }))
+    Ok(held)
 }
 
 /// What a run of the job over a file came to, beside the job's own outcome.

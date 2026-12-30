@@ -301,6 +301,86 @@ async fn a_revert_to_a_hidden_state_is_skipped() {
     assert_eq!(last(&mut anon).await.1, format!("A {LIBEL}"));
 }
 
+/// 0126 §2 (A77); 09 §6.7: a job's revert moves no page back to a title that is hidden:
+/// where the job's move is hidden, which is what the log then keeps from everyone, or the
+/// earlier move that gave the page that title. The page is listed with the reason, whoever
+/// asks; shown, it is moved back. A page's first text says nothing of its title: hidden,
+/// it holds no move back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revert_moves_nothing_back_to_a_hidden_title() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice, token, mut anon) = moderated("putbacktitle").await;
+    grant(&app, "Alice", "sysop").await;
+    let bad = format!("Project:A {LIBEL}");
+    let mut hidden = Vec::new();
+    // Made under the title, and moved to it before.
+    save(&mut alice, &token, &bad, "One.").await;
+    save(&mut alice, &token, "Project:Plain", "Two.").await;
+    hidden.push(move_page(&mut alice, &token, "Project:Plain", &format!("{bad} too")).await);
+    let first = save(&mut alice, &token, "Project:Third", "Three.").await;
+    let mut batch = None;
+    for (from, to) in [
+        (bad.clone(), "Project:Good one"),
+        (format!("{bad} too"), "Project:Good two"),
+        ("Project:Third".to_string(), "Project:Good three"),
+    ] {
+        let r = alice
+            .api_post(&format!(
+                "action=move&from={}&to={}&noredirect=1&batch=mv&token={}",
+                enc(&from),
+                enc(to),
+                enc(&token)
+            ))
+            .await;
+        assert!(r["move"]["to"].is_string(), "{r}");
+        batch = r["batch"].as_u64().or(batch);
+    }
+    let batch = batch.expect("the moves' batch");
+    hidden.push(
+        super::moves::history(&mut alice, "Project:Good one").await[1]["revid"]
+            .as_u64()
+            .unwrap(),
+    );
+    for r in hidden.iter().chain([&first]) {
+        text_of_revision(&mut alice, &token, "hide", *r).await;
+    }
+    let titles = async |anon: &mut Client| {
+        let r = anon
+            .api("action=query&list=allpages&apnamespace=4&aplimit=50")
+            .await;
+        r["query"]["allpages"].to_string()
+    };
+    let revert = ask_revert(&mut alice, &token, batch).await;
+    run_job(&app).await;
+    assert_eq!(
+        reverted(&mut alice, revert).await,
+        (
+            1,
+            vec![
+                "the previous title is hidden".to_string(),
+                "the previous title is hidden".to_string()
+            ]
+        )
+    );
+    let listed = titles(&mut anon).await;
+    assert!(!listed.contains(LIBEL), "{listed}");
+    assert!(listed.contains("Third"), "{listed}");
+    drain(&database).await;
+    rebuilds_alike(&database).await;
+
+    for r in &hidden {
+        text_of_revision(&mut alice, &token, "show", *r).await;
+    }
+    let revert = ask_revert(&mut alice, &token, batch).await;
+    run_job(&app).await;
+    let (back, _) = reverted(&mut alice, revert).await;
+    assert_eq!(back, 2);
+    assert_eq!(titles(&mut anon).await.matches(LIBEL).count(), 2);
+}
+
 /// 0104 §3 (A22); 01 §5.3: a revert deletes an entity only where the job's own record
 /// created it. Where what the entity was before the job is erased, the job is not what made
 /// it: it is left as it is, and listed. Where the job's record is the first the wiki wrote
@@ -652,6 +732,20 @@ async fn an_import_puts_no_hidden_text_back() {
     left_out(&r);
     assert_eq!(r["import"].as_array().map(Vec::len), Some(1), "{r}");
     assert_eq!(told(&database).await, 1);
+    // The author of both was minted for the page left out, whose unit of work took the
+    // record with it: the page after it has one of its own (0008 §9.1).
+    let unknown = direct(&database)
+        .await
+        .query(
+            "SELECT DISTINCT a.actor_key FROM view.activity a
+             WHERE a.tenant = $1 AND a.actor_key LIKE 'actor:%' AND NOT EXISTS
+               (SELECT 1 FROM view.actor k WHERE k.tenant = a.tenant AND k.actor_key = a.actor_key)",
+            &[&TENANT],
+        )
+        .await
+        .unwrap();
+    let unknown: Vec<String> = unknown.iter().map(|r| r.get(0)).collect();
+    assert_eq!(unknown, Vec::<String>::new(), "authors with no record");
     assert_eq!(latest(&mut anon, "Project:Merged").await, None);
     assert_eq!(revisions(&mut anon, "Project:Merged").await, 1);
     assert_eq!(

@@ -505,6 +505,9 @@ fn done_model(m: &Messages, v: &Value) -> DoneModel {
             &n(counts, "restored"),
         ],
     )];
+    if counts["erased"].as_u64().is_some_and(|n| n > 0) {
+        lines.push(m.with("ts-import-done-erased", &[&n(counts, "erased")]));
+    }
     let talk = &job["talk"];
     if talk["pages"].as_u64().unwrap_or(0) + talk["present"].as_u64().unwrap_or(0) > 0 {
         lines.push(m.with(

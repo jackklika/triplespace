@@ -23,6 +23,8 @@ const DB: &str = "tsmoderation_test";
 const HOST: &str = "librarybase.org";
 mod common;
 // The crate's root is this file, so the module's place is said.
+#[path = "moderation/activity_rows.rs"]
+mod activity_rows;
 #[path = "moderation/battery.rs"]
 mod battery;
 #[path = "moderation/erasure.rs"]
@@ -31,6 +33,8 @@ mod erasure;
 mod hidden_posts;
 #[path = "moderation/hiding.rs"]
 mod hiding;
+#[path = "moderation/imported_again.rs"]
+mod imported_again;
 #[path = "moderation/integrity.rs"]
 mod integrity;
 #[path = "moderation/l1.rs"]

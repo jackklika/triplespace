@@ -8,7 +8,8 @@
 //! document pages (`crates/scatter-ingest`); this runs after either, in the same command
 //! or request, because the thread writer lives above the ingester (22 §1.2). A talk page
 //! is converted once: a page whose threads already carry its `imported_from.page` is
-//! skipped, so a re-run converts nothing twice.
+//! skipped, wherever they are homed now, so a re-run converts nothing twice and brings
+//! back nothing that was erased of the first (0126 A67).
 //!
 //! The home of a converted page is its subject's talk page: an actor target for `User
 //! talk:Name` ([`Target::Actor`], 0019 §1), and the subject page's ID for every other talk
@@ -35,8 +36,8 @@ use scatter_talk::{
 use scatter_talk_import::{PlannedThread, Source, plan};
 use scatter_threads::{Limits, Target, Writer};
 use scatter_titles::Namespaces;
-use triplespace_projections::PgCx;
 use triplespace_projections::threads::{read_record, target_columns};
+use triplespace_projections::{PgCx, queries};
 
 use crate::PgIngest;
 use crate::threads::{ThreadError, ThreadWrite, write};
@@ -537,7 +538,10 @@ pub async fn convert_page(
             "its subject is not here (no account, or a deferred page)".into(),
         ));
     };
-    if already_converted(store, cx, ctx.tenant, &home, &page.header.title).await? {
+    let title = &page.header.title;
+    let (kind, id) = target_columns(&home);
+    let homed = queries::threads::on_target(cx, ctx.tenant, kind, &id).await?;
+    if already_converted(store, cx, ctx.tenant, homed, title, None).await? {
         return Ok(TalkOutcome::Present);
     }
 
@@ -575,6 +579,24 @@ pub async fn convert_page(
         revision_time: stamp_of(&current.timestamp),
     };
     let planned = plan(&conv, &page.header.title, &source);
+    // Threads leave their home: one is moved, and a user whose name was erased has none
+    // that the title leads to. The page was converted all the same, and is not written a
+    // second time beside what was erased or hidden of the first (0126 A67).
+    let names: Vec<String> = planned
+        .iter()
+        .flat_map(|t| &t.records)
+        .filter_map(|r| r.imported_from.name.clone())
+        .collect();
+    let moved = queries::threads::of_comments(cx, ctx.tenant, &names).await?;
+    if already_converted(store, cx, ctx.tenant, moved, title, None).await? {
+        return Ok(TalkOutcome::Present);
+    }
+    if matches!(&home, Target::Actor(key) if key.as_str().starts_with("actor:")) {
+        let nameless = queries::threads::on_nameless(cx, ctx.tenant, kind).await?;
+        if already_converted(store, cx, ctx.tenant, nameless, title, Some(ctx.source)).await? {
+            return Ok(TalkOutcome::Present);
+        }
+    }
     let (mut threads, mut posts) = (0u64, 0u64);
     for t in &planned {
         posts += write_thread(store, pipeline, cx, ctx, t, &home, surrogates, now).await?;
@@ -675,13 +697,17 @@ pub async fn convert_all(
                     continue;
                 }
             };
-        if let TalkOutcome::Deferred(why) = &outcome {
+        if matches!(outcome, TalkOutcome::Deferred(_) | TalkOutcome::Present) {
+            // Nothing is to be written, a surrogate minted to look for the page's home
+            // among it.
             let _ = Backend::rollback(store, cx).await;
             surrogates = before;
-            eprintln!(
-                "deferring talk page {} (`{}`): {why}",
-                page.header.id, page.header.title
-            );
+            if let TalkOutcome::Deferred(why) = &outcome {
+                eprintln!(
+                    "deferring talk page {} (`{}`): {why}",
+                    page.header.id, page.header.title
+                );
+            }
         } else {
             // A job whose file an erasure took writes no more from it (0126 A48).
             if let Some(job) = ctx.job
@@ -736,8 +762,7 @@ async fn home_of(
         let Some(key) = actor_key(store, pipeline, cx, ctx, author, surrogates, now).await? else {
             return Ok(None);
         };
-        let present =
-            triplespace_projections::queries::actors::known(cx, ctx.tenant, key.as_str()).await?;
+        let present = queries::actors::known(cx, ctx.tenant, key.as_str()).await?;
         return Ok(present.then_some(Target::Actor(key)));
     }
     // `view.page` holds a title without its namespace's name.
@@ -745,31 +770,24 @@ async fn home_of(
         return Ok(None);
     }
     let subject_title = name.to_string();
-    let page = triplespace_projections::queries::pages::live_id_recorded(
-        cx,
-        ctx.tenant,
-        subject_ns,
-        &subject_title,
-    )
-    .await?;
+    let page = queries::pages::live_id_recorded(cx, ctx.tenant, subject_ns, &subject_title).await?;
     Ok(page.map(Target::Page))
 }
 
-/// Whether a thread on `home` already says it was imported from this talk page: the
-/// `imported_from.page` of its `create` record (0090 §8).
+/// Whether one of `threads` says it was imported from this talk page: the
+/// `imported_from.page` of its `create` record (0090 §8), which an erasure of the thread's
+/// other parts leaves; and, where a `repository` is given, from there.
 async fn already_converted(
     store: &PgIngest,
     cx: &mut PgCx,
     tenant: &str,
-    home: &Target,
+    threads: Vec<i64>,
     title: &str,
+    repository: Option<&str>,
 ) -> Result<bool, TalkError> {
     let Some(partition) = store.partition(cx, tenant, "pages").await? else {
         return Ok(false);
     };
-    let (kind, id) = target_columns(home);
-    let threads =
-        triplespace_projections::queries::threads::on_target(cx, tenant, kind, &id).await?;
     for thread in threads {
         let records =
             scatter_log_postgres::log::read_by_key(cx, partition, &thread.to_string()).await?;
@@ -782,6 +800,7 @@ async fn already_converted(
                 ..
             } = &rec.op
             && from.page.as_deref() == Some(title)
+            && repository.is_none_or(|r| from.repository.as_deref() == Some(r))
         {
             return Ok(true);
         }

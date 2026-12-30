@@ -858,8 +858,9 @@ pub async fn held_among<C: PgClient>(
         .collect())
 }
 
-/// The ID of the page under a title, a deleted one's included and a reservation's not.
-/// A write's read of its target, whose chain the caller decides next.
+/// The ID of the page under a title, a deleted one's included and a reservation's not: the
+/// live page where there is one, else the last deleted. A write's read of its target, whose
+/// chain the caller decides next.
 ///
 /// # Errors
 ///
@@ -873,7 +874,8 @@ pub async fn unreserved_id<C: PgClient>(
     Ok(client
         .query_opt(
             "SELECT page_id FROM view.page
-             WHERE tenant = $1 AND ns = $2 AND title = $3 AND NOT reserved",
+             WHERE tenant = $1 AND ns = $2 AND title = $3 AND NOT reserved
+             ORDER BY deleted, page_id DESC LIMIT 1",
             &[&tenant, &ns, &title],
         )
         .await?
@@ -900,6 +902,31 @@ pub async fn live_with_model<C: PgClient>(
         )
         .await?
         .map(|r| (r.get(0), r.get(1))))
+}
+
+/// The pages deleted under a title, newest first. An import's read of what it is not to
+/// bring back, beside [`live_with_model`].
+///
+/// # Errors
+///
+/// The database's.
+pub async fn deleted_under<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    ns: i32,
+    title: &str,
+) -> Result<Vec<i64>, Error> {
+    Ok(client
+        .query(
+            "SELECT page_id FROM view.page
+             WHERE tenant = $1 AND ns = $2 AND title = $3 AND deleted
+             ORDER BY page_id DESC",
+            &[&tenant, &ns, &title],
+        )
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect())
 }
 
 /// The page a redirect points at: `None` when the page is no redirect, `Some(None)` when

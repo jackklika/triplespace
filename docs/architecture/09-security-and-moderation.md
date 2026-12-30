@@ -594,7 +594,7 @@ Only local entities can be deleted: the ID must be in the local form of [04](04-
 
 ### 6.3 What hiding does
 
-*Sources: [0006](../decisions/0006-log-integrity-and-erasure.md) A78; [0023](../decisions/0023-moderation.md) §5, A16, A22, A23, A24, A26, A27, A28; [0056](../decisions/0056-security-model.md) A25; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A62, A63, A67, A68, A69, A72, A73, A76; [0128](../decisions/0128-actors-and-credentials-reach-a-response-through-checked-types.md) A6, A10.*
+*Sources: [0006](../decisions/0006-log-integrity-and-erasure.md) A78; [0023](../decisions/0023-moderation.md) §5, A16, A22, A23, A24, A26, A27, A28; [0056](../decisions/0056-security-model.md) A25; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A62, A63, A67, A68, A69, A72, A73, A76, A77; [0128](../decisions/0128-actors-and-credentials-reach-a-response-through-checked-types.md) A6, A10.*
 
 **Hiding one revision's parts.** A `record` ACL with `parts` sets the visibility bits that the API and `view.activity.visibility` carry:
 
@@ -638,12 +638,12 @@ Showing the text brings all of it back, under the title the page has by then. A 
 | The act | Where the text it would write again is hidden |
 |---|---|
 | A rollback (§6.7), of a page or an entity | Refused with MediaWiki's `notvisiblerev` |
-| A job's revert ([05](05-providers-and-ingest.md) §3.3) | The record is listed, not taken back |
+| A job's revert ([05](05-providers-and-ingest.md) §3.3) | The record is listed, not taken back; so is a move, where the title it would put back is hidden (A77) |
 | An edit with `appendtext` or `prependtext` | Refused with `missingcontent-pageid` |
 | An import that would put the page's current text back in front of older revisions ([10](10-pages-and-content-models.md) §6.4) | The page is left out and listed among the job's rejects |
 | `action=filerevert` to a hidden version ([12](12-files-and-media.md) §1.3) | Refused as a version that is not there |
 
-A text that is erased is refused in the same places, as not stored. The text is judged at the record that holds it, which a move names, and at the record of the state itself. Each act takes the lock of the partition it writes to before it reads the text, and holds the row that says the text is hidden until it has written: an erasure takes the same lock and a hiding changes that row, so one that commits while the act waits is seen, and one that comes after it finds the new record. An undeletion, a move and a thread's edit copy no earlier text.
+A text that is erased is refused in the same places, as not stored. An import holds a copy of its own, in its file, and passes over the revisions the page holds erased ([10](10-pages-and-content-models.md) §6.4; 0126 A77); one that is hidden is on the page and is not written a second time. The text is judged at the record that holds it, which a move names, and at the record of the state itself. Each act takes the lock of the partition it writes to before it reads the text, and holds the row that says the text is hidden until it has written: an erasure takes the same lock and a hiding changes that row, so one that commits while the act waits is seen, and one that comes after it finds the new record. An undeletion, a move and a thread's edit copy no earlier text.
 
 A suppressed part adds MediaWiki's `suppressed` flag for those who may see that much. This is the projection-level flag of the record format ([01](01-log-and-records.md) §2.3); the erasure of a part is its irreversible form and uses the same bits.
 
@@ -696,7 +696,7 @@ That a record was erased is public: the gap row in a history and the `erased` fl
 
 ### 6.7 Rollback
 
-*Sources: [0117](../decisions/0117-rollback.md) §1, §2, §3, A1, A2, A3, A6, A7; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A67.*
+*Sources: [0117](../decisions/0117-rollback.md) §1, §2, §3, A1, A2, A3, A6, A7; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A67, A77.*
 
 **A rollback undoes the latest actor's run** ([0117](../decisions/0117-rollback.md) §1). On a document page or a local entity, it takes the target back to the state its latest record by another actor left, undoing every consecutive record the latest actor wrote since. It names that actor, and is refused when the latest record is someone else's: a rollback asked for one person's edits never undoes another's.
 
@@ -715,7 +715,7 @@ That a record was erased is public: the gap row in a history and the `erased` fl
 
 **Threads have no rollback** ([0117](../decisions/0117-rollback.md) §2). A post has no inverse: it stands apart from the posts after it, and the only way to take one back is to hide it, which is its own action with its own right (§6.3). `action=rollback` refuses a thread with `ts-rollback-thread`.
 
-**The undone edits are marked** ([0117](../decisions/0117-rollback.md) §1). The rollback's first record names the run it undid in its attestation (`reverts`: the run's first and last offsets under the key; payloads.md §2.3), as the first record of each inverse a job revert writes names the record it takes back (05 §3.3), and the activity view gives each of those edit rows the change tag `mw-reverted`, MediaWiki's own. The mark is the view's: a record's tags are part of it and are not rewritten. With `markbot`, for a holder of `bot`, the rollback is a bot edit and so are the rows it undid, so that a flood and its cleanup both leave the default recent changes, as in MediaWiki. A rollback that finds the state already the earlier one writes nothing and marks nothing.
+**The undone edits are marked** ([0117](../decisions/0117-rollback.md) §1). The rollback's first record names the run it undid in its attestation (`reverts`: the run's first and last offsets under the key; payloads.md §2.3), as the first record of each inverse a job revert writes names the record it takes back (05 §3.3), and the activity view gives each of those edit rows the change tag `mw-reverted`, MediaWiki's own. The mark is the view's: a record's tags are part of it and are not rewritten. An edit that is erased keeps the mark, which the rollback's record gives it; it goes with that record's attestation, the part that says it (0126 A77). With `markbot`, for a holder of `bot`, the rollback is a bot edit and so are the rows it undid, so that a flood and its cleanup both leave the default recent changes, as in MediaWiki. A rollback that finds the state already the earlier one writes nothing and marks nothing.
 
 **Undo takes back one revision, or a run of consecutive ones, that need not be the latest** ([0117](../decisions/0117-rollback.md) §1). It is an edit by whoever undoes, needs `edit` alone, as in MediaWiki, and is tagged `mw-undo`; its first record names what it takes back (`reverts`), so those rows are marked `mw-reverted` as a rollback's are.
 

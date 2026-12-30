@@ -63,10 +63,9 @@ pub async fn remove_acl(db: &Client, tenant: &str, target: &str) {
 /// the erasure wrote (01 §5.3).
 pub async fn views(database: &str, tenant: &str) -> Vec<(&'static str, Vec<String>)> {
     const QUERIES: [&str; 22] = [
-        "SELECT concat_ws('|', p.name, \"offset\", kind, target_kind, target_id, actor_key, comment,
-                visibility, log_type, log_action)
+        "SELECT p.name || (to_jsonb(a) - 'tenant' - 'partition')::text
          FROM view.activity a JOIN log.partition p USING (partition)
-         WHERE a.tenant = $1 AND p.name IN ('local', 'pages') ORDER BY 1",
+         WHERE a.tenant = $1 ORDER BY 1",
         "SELECT concat_ws('|', entity_id, revid, \"offset\", coalesce(md5(state), '-'), text_offset)
          FROM view.entity_revision WHERE tenant = $1 ORDER BY 1",
         "SELECT concat_ws('|', entity_id, \"offset\", md5(state))

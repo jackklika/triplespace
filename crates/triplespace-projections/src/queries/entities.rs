@@ -1049,21 +1049,37 @@ pub async fn to_put_back(
     let holders: Vec<i64> = std::iter::once(row.get::<_, i64>(1))
         .chain(row.get::<_, Option<i64>>(2))
         .collect();
-    let hidden = cx
-        .query(
-            "SELECT visibility FROM view.activity
-             WHERE tenant = $1 AND partition = $2 AND \"offset\" = ANY($3)
-             ORDER BY \"offset\" FOR SHARE",
-            &[&tenant, &partition, &holders],
-        )
-        .await?
-        .iter()
-        .any(|r| r.get::<_, i16>(0) & visibility::CONTENT != 0);
-    Ok(if hidden {
+    Ok(if content_hidden(cx, tenant, partition, &holders).await? {
         PutBack::Hidden
     } else {
         PutBack::Shown(state)
     })
+}
+
+/// Whether the content of one of these records of a partition is hidden from anyone: what
+/// an act that would say it again asks first, a page's text here and its title in the
+/// revert of a move (0126 A67, A77). The rows are locked, so that a hiding is over or
+/// waits for the caller, as [`to_put_back`] says.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn content_hidden(
+    cx: &crate::PgCx,
+    tenant: &str,
+    partition: i64,
+    offsets: &[i64],
+) -> Result<bool, Error> {
+    Ok(cx
+        .query(
+            "SELECT visibility FROM view.activity
+             WHERE tenant = $1 AND partition = $2 AND \"offset\" = ANY($3)
+             ORDER BY \"offset\" FOR SHARE",
+            &[&tenant, &partition, &offsets],
+        )
+        .await?
+        .iter()
+        .any(|r| r.get::<_, i16>(0) & visibility::CONTENT != 0))
 }
 
 /// Whether a key has a state from before a record: whether it was written under before

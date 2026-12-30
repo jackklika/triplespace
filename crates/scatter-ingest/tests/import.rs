@@ -122,6 +122,7 @@ impl ImportHost<MemoryIngest> for Host {
                             .as_str()
                             .map_or(r.header().appended_at, micros_of),
                         sha1: text.as_deref().map(sha1_base36).unwrap_or_default(),
+                        erased: false,
                     });
                     current_text = text;
                 }
@@ -137,6 +138,17 @@ impl ImportHost<MemoryIngest> for Host {
             }
         }
         Ok(None)
+    }
+
+    async fn erased_before(
+        &self,
+        _store: &MemoryIngest,
+        _cx: &mut MemoryCx,
+        _tenant: &str,
+        _ns: i32,
+        _title: &str,
+    ) -> Result<Vec<u64>, IngestError> {
+        Ok(Vec::new())
     }
 
     async fn at_write(
@@ -176,6 +188,17 @@ impl ImportHost<MemoryIngest> for Told {
         Host.existing(store, cx, tenant, ns, title).await
     }
 
+    async fn erased_before(
+        &self,
+        store: &MemoryIngest,
+        cx: &mut MemoryCx,
+        tenant: &str,
+        ns: i32,
+        title: &str,
+    ) -> Result<Vec<u64>, IngestError> {
+        Host.erased_before(store, cx, tenant, ns, title).await
+    }
+
     async fn at_write(
         &self,
         store: &MemoryIngest,
@@ -188,6 +211,54 @@ impl ImportHost<MemoryIngest> for Told {
             Some(s) => Ok(s),
             None => Host.at_write(store, cx, tenant, page).await,
         }
+    }
+}
+
+/// [`Host`], with the texts of the revisions of these times erased, and those of a page
+/// deleted under every title.
+struct Erased {
+    here: Vec<u64>,
+    before: Vec<u64>,
+}
+
+impl ImportHost<MemoryIngest> for Erased {
+    async fn existing(
+        &self,
+        store: &MemoryIngest,
+        cx: &mut MemoryCx,
+        tenant: &str,
+        ns: i32,
+        title: &str,
+    ) -> Result<Option<HeldPage>, IngestError> {
+        let mut page = Host.existing(store, cx, tenant, ns, title).await?;
+        for r in page.iter_mut().flat_map(|p| &mut p.revisions) {
+            if self.here.contains(&r.time) {
+                r.erased = true;
+                r.sha1.clear();
+            }
+        }
+        Ok(page)
+    }
+
+    async fn erased_before(
+        &self,
+        _store: &MemoryIngest,
+        _cx: &mut MemoryCx,
+        _tenant: &str,
+        _ns: i32,
+        _title: &str,
+    ) -> Result<Vec<u64>, IngestError> {
+        Ok(self.before.clone())
+    }
+
+    async fn at_write(
+        &self,
+        store: &MemoryIngest,
+        cx: &mut MemoryCx,
+        tenant: &str,
+        page: &HeldPage,
+    ) -> Result<AtWrite, IngestError> {
+        Host.at_write(store, cx, tenant, page).await
     }
 }
 
@@ -464,6 +535,189 @@ fn a_page_is_written_as_it_stands_and_no_hidden_text_twice() {
         assert_eq!((out.counts.rejected, out.counts.merged), (1, 0));
         assert_eq!(history(&store, id).len(), 4);
         assert_eq!(store.records(ACTORS).len(), minted + 1);
+    });
+}
+
+/// 0008 §9.1 (A60): an author minted for a page that is left out went with its unit of
+/// work, so the page after it, by the same author, has an actor with a record.
+#[test]
+fn a_page_left_out_takes_its_authors_along() {
+    pollster::block_on(async {
+        let (store, pipeline) = setup();
+        let page = |title: &str, day: u64, author: Author| ImportPage {
+            ns: 0,
+            title: title.into(),
+            revisions: vec![revision(day, day, &format!("day {day}"), author)],
+        };
+        let run = async |told: Vec<AtWrite>, pages: Vec<ImportPage>| {
+            run_import(
+                &store,
+                &pipeline,
+                &Told(Mutex::new(told)),
+                TENANT,
+                Attestation::by("lb:1"),
+                import(),
+                pages,
+                NOW,
+            )
+            .await
+            .unwrap()
+        };
+        let held = page("Alpha", 5, Author::Actor("lb:7".into()));
+        run(Vec::new(), vec![held]).await;
+        for (name, told) in [
+            ("wp>Jane", vec![AtWrite::Hidden]),
+            ("wp>Joan", vec![AtWrite::Changed; 9]),
+        ] {
+            let author = || Author::Surrogate {
+                kind: "imported".into(),
+                raw: name.into(),
+            };
+            let pages = vec![page("Alpha", 3, author()), page(name, 1, author())];
+            let out = run(told, pages).await;
+            assert_eq!((out.counts.rejected, out.counts.created), (1, 1));
+            let by = history(&store, out.pages[0].page_id)[0].3.clone();
+            let actors: Vec<Option<String>> = store
+                .records(ACTORS)
+                .iter()
+                .filter(|r| page_json(r).unwrap()["raw"] == name)
+                .map(|r| r.header().key.clone())
+                .collect();
+            assert_eq!(actors, [by], "one record of {name}, and the page by it");
+        }
+    });
+}
+
+/// 0008 §9.4 (A60; 0126 A67): a file writes whole seconds, so a revision is present where
+/// the page holds one of its second with its text, whatever microsecond it was saved at;
+/// where the page holds an erased one of its second, or a page deleted under the title
+/// did, whatever its text; and, hidden by its source, where the page holds any.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn a_revision_is_told_by_its_second_and_an_erased_one_by_that_alone() {
+    pollster::block_on(async {
+        let (store, pipeline) = setup();
+        let author = || Author::Actor("lb:7".into());
+        let page = |revisions: Vec<ImportRevision>| ImportPage {
+            ns: 0,
+            title: "Alpha".into(),
+            revisions,
+        };
+        let run = async |here: Vec<u64>, before: Vec<u64>, page: ImportPage| {
+            run_import(
+                &store,
+                &pipeline,
+                &Erased { here, before },
+                TENANT,
+                Attestation::by("lb:1"),
+                import(),
+                vec![page],
+                NOW,
+            )
+            .await
+            .unwrap()
+        };
+        // Two of one second with one text are both written where the page has neither.
+        let file = || {
+            page(vec![
+                revision(1, 1, "one", author()),
+                revision(2, 1, "one", author()),
+                revision(3, 3, "three", author()),
+            ])
+        };
+        let out = run(Vec::new(), Vec::new(), file()).await;
+        assert_eq!((out.counts.revisions, out.counts.present), (3, 0));
+        let alpha = out.pages[0].page_id;
+
+        // One saved here, some microseconds into the second its export writes.
+        let mut cx = store.begin().await.unwrap();
+        write_raw(
+            &store,
+            &pipeline,
+            &mut cx,
+            &Request::new(TENANT, Attestation::by("lb:2"), stamp(9).1 + 345_678),
+            RawRecord {
+                graph: "pages".into(),
+                payload_type: PAYLOAD_PAGE.into(),
+                key: Some(alpha.to_string()),
+                page_id: None,
+                content: Value::from_json(&json!({"op": "edit"})),
+                extra: vec![Value::text("nine")],
+            },
+        )
+        .await
+        .unwrap();
+        store.commit(cx).await.unwrap();
+        let mut hidden = revision(4, 9, "", author());
+        (hidden.text, hidden.sha1) = (None, String::new());
+        for saved in [revision(4, 9, "nine", author()), hidden] {
+            let mut own = file();
+            own.revisions.push(saved);
+            let out = run(Vec::new(), Vec::new(), own).await;
+            assert_eq!(
+                (
+                    out.counts.revisions,
+                    out.counts.present,
+                    out.counts.erased,
+                    out.counts.restored
+                ),
+                (0, 4, 0, 0)
+            );
+        }
+        // Another text of that second is another revision, and the page's own stays the
+        // current one: the file cannot say which was first.
+        let out = run(
+            Vec::new(),
+            Vec::new(),
+            page(vec![revision(5, 9, "another nine", author())]),
+        )
+        .await;
+        assert_eq!((out.counts.revisions, out.counts.restored), (1, 1));
+        let written = history(&store, alpha).len();
+        assert_eq!(
+            history(&store, alpha)[written - 1].2.as_deref(),
+            Some("nine")
+        );
+
+        // Erased here: present, whatever the file says of that second, and counted.
+        let out = run(vec![stamp(1).1], Vec::new(), file()).await;
+        assert_eq!(
+            (
+                out.counts.revisions,
+                out.counts.present,
+                out.counts.erased,
+                out.pages[0].erased
+            ),
+            (0, 3, 2, 2)
+        );
+        assert_eq!(history(&store, alpha).len(), written);
+        let finish = events(&store).last().unwrap().1["import"].clone();
+        assert_eq!(
+            (&finish["present"], &finish["erased"]),
+            (&json!(3), &json!(2))
+        );
+
+        // Erased on a page deleted under the title: the rest is a new page, and a file with
+        // nothing else brings none.
+        let beta = |mut p: ImportPage| {
+            p.title = "Beta".into();
+            p
+        };
+        let before = vec![stamp(1).1 + 7];
+        let out = run(Vec::new(), before.clone(), beta(file())).await;
+        assert_eq!(
+            (out.counts.created, out.counts.revisions, out.counts.erased),
+            (1, 1, 2)
+        );
+        let mut gone = beta(page(vec![revision(1, 1, "one", author())]));
+        gone.title = "Gamma".into();
+        let out = run(Vec::new(), before, gone).await;
+        assert_eq!((out.counts.created, out.counts.rejected), (0, 1));
+        assert!(
+            out.rejects[0].reason.contains("erased"),
+            "{:?}",
+            out.rejects
+        );
     });
 }
 
