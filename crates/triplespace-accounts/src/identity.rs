@@ -5,7 +5,9 @@
 use std::collections::BTreeSet;
 
 use scatter_actors::actor::{ActorKind, ActorStatus};
-use scatter_actors::evaluate::{Credential, Effective, HiddenReads, Principal, evaluate};
+use scatter_actors::evaluate::{
+    Credential, Effective, HiddenReads, Narrowing, Principal, evaluate,
+};
 use scatter_actors::grant::GrantRegistry;
 use tokio_postgres::GenericClient;
 
@@ -278,7 +280,7 @@ async fn effective<C: GenericClient>(
 
 /// What an account may do now in its own right, with no credential narrowing it: what a
 /// notification's read check asks of its recipient (16 §5.2). `None` for an actor with no
-/// row on the tenant.
+/// row on the tenant. Work done for a request is evaluated by [`effective_under`] instead.
 ///
 /// # Errors
 ///
@@ -288,13 +290,42 @@ pub async fn effective_of<C: GenericClient>(
     tenant: &str,
     actor_key: &str,
 ) -> Result<Option<Effective>, AccountsError> {
+    effective_under(client, tenant, actor_key, &Narrowing::default()).await
+}
+
+/// What an account may do now, narrowed by what a request of its had less than the account
+/// (09 §9.5): the groups and blocks are those of the moment, and the credential's grants and
+/// the blocks on the address are those the request was made under. `None` for an actor with
+/// no row on the tenant.
+///
+/// # Errors
+///
+/// A database failure.
+// implements 0118 §6 (A36)
+pub async fn effective_under<C: GenericClient>(
+    client: &C,
+    tenant: &str,
+    actor_key: &str,
+    narrowing: &Narrowing,
+) -> Result<Option<Effective>, AccountsError> {
     let Some(row) = actor(client, tenant, actor_key).await? else {
         return Ok(None);
     };
     let groups = groups(client, tenant, actor_key).await?;
-    Ok(Some(
-        effective(client, tenant, actor_key, &row, &groups, None)
-            .await?
-            .0,
-    ))
+    let (mut effective, _, _) = effective(
+        client,
+        tenant,
+        actor_key,
+        &row,
+        &groups,
+        narrowing.credential(),
+    )
+    .await?;
+    if !narrowing.blocks.is_empty() {
+        let suppression = crate::groups::suppress_group(client, tenant).await?;
+        for block in &narrowing.blocks {
+            effective.take(|p| block.takes(p), &suppression);
+        }
+    }
+    Ok(Some(effective))
 }

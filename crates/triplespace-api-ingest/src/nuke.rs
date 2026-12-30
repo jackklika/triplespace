@@ -18,7 +18,9 @@
 //! it, and each deletion is its own `delete/delete` event. The candidates are computed
 //! again when the job runs, and only those of the selection that are still candidates
 //! are acted on; whatever is left alone is listed in the job's finish record with the
-//! reason.
+//! reason. Each write needs its own right beside `nuke`: `delete`, `deleterevision`, and for
+//! a rollback `edit` and `rollback` (09 §8.6), held by the account when the job runs and left
+//! to it by the credential that asked (09 §9.5).
 //!
 //! A mirror's records are upstream's: only the tenant's `local` and `pages` partitions
 //! are read, so a foreign entity is never deleted (0023 §1).
@@ -516,8 +518,9 @@ async fn visible<C: Partitions>(
     Ok(out)
 }
 
-/// Runs a Nuke as `actor`, under `job_id` where the runner minted one: the candidates of
-/// the request as they stand now, those of the selection acted on one unit of work each.
+/// Runs a Nuke as `actor`, with no more than `authority` leaves them, under `job_id` where
+/// the runner minted one: the candidates of the request as they stand now, those of the
+/// selection acted on one unit of work each.
 ///
 /// # Errors
 ///
@@ -529,15 +532,13 @@ pub async fn run<C: GenericClient + Partitions>(
     client: &C,
     tenant: &str,
     actor: &str,
+    authority: &crate::authority::Authority,
     request: &NukeRequest,
     job_id: Option<u64>,
     registry: &Registry,
     now: fn() -> u64,
 ) -> Result<NukeReport, IngestError> {
-    let who = triplespace_accounts::identity::effective_of(client, tenant, actor)
-        .await
-        .map_err(store_err)?
-        .ok_or_else(|| store_err(format!("`{actor}` has no account on `{tenant}`")))?;
+    let who = crate::authority::submitter(client, tenant, actor, authority).await?;
     if !who.holds("nuke") {
         return Err(store_err(format!("`{actor}` may not nuke on `{tenant}`")));
     }
@@ -673,6 +674,20 @@ pub async fn run<C: GenericClient + Partitions>(
                         Err(_) => continue,
                     }
                 };
+                // As `action=rollback` asks (09 §6.7, §9.5).
+                if let Some(why) = crate::authority::lacks_to_edit(
+                    client,
+                    tenant,
+                    &who,
+                    &subject,
+                    &["rollback"],
+                    now(),
+                )
+                .await?
+                {
+                    report.left.push(leave(format!("rolling it back {why}")));
+                    continue;
+                }
                 let done = rollback(
                     store,
                     pipeline,

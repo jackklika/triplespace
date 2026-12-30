@@ -136,7 +136,7 @@ stored = "the blob store, {tenant}/job/{job}/export.xml and export.cbor"
 holds = ["content", "comment", "name"]
 erase = "withdrawn"
 hide = { expires = "export.keep_days" }
-why = "The file an export job wrote with its submitter's rights, kept for the submitter to fetch. An erasure on the tenant of what an export can write moves its export epoch in its unit of work (`erasure::Reach`; 0126 A74), and a file is served only at the epoch its job read, so every kept file is refused from then on and its bytes are removed by the blob worker (03 §9.9; 0126 A25). A hiding leaves a file to `export.keep_days`: it holds what its submitter could read when it was written, and is the submitter's alone to fetch."
+why = "The file an export job wrote with its submitter's rights, as the request that queued it had them, kept for the submitter to fetch with a request that reads as much (09 §9.5; 0126 A78). An erasure on the tenant of what an export can write moves its export epoch in its unit of work (`erasure::Reach`; 0126 A74), and a file is served only at the epoch its job read, so every kept file is refused from then on and its bytes are removed by the blob worker (03 §9.9; 0126 A25). A hiding leaves a file to `export.keep_days`: it holds what its submitter could read when it was written, and is the submitter's alone to fetch."
 
 [[output]]
 name = "cache-l0"

@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use scatter_actors::key::ActorKey;
+use triplespace_api_ingest::authority::Authority;
 use triplespace_api_ingest::import::ImportRequest;
 use triplespace_api_ingest::import::issuer_for;
 use triplespace_api_ingest::jobs::{self, Kind, Submission};
@@ -373,6 +374,7 @@ async fn start_work<T: serde::Serialize>(
             params: serde_json::to_value(args)?,
             payload: None,
             actor,
+            authority: Authority::operators(),
         },
     )
     .await?;
@@ -405,6 +407,7 @@ async fn start_dump(args: StartDump) -> Result<()> {
             params: serde_json::Value::Object(params),
             payload: None,
             actor,
+            authority: Authority::operators(),
         },
     )
     .await?;
@@ -449,6 +452,7 @@ async fn start_import(args: StartImport) -> Result<()> {
             params: serde_json::to_value(&request)?,
             payload: Some(bytes),
             actor,
+            authority: Authority::operators(),
         },
     )
     .await?;

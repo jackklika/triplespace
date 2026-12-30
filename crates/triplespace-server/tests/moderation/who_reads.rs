@@ -8,7 +8,9 @@ use std::collections::BTreeSet;
 
 use super::battery::ok;
 use super::erasure::{drain, record_of};
+use super::marker::set_setting;
 use super::moves::{moderated, save};
+use super::put_back::{again, ask_revert, reverted, run_job};
 use super::*;
 
 const TEXT: &str = "Whotext7301";
@@ -19,6 +21,7 @@ const POST: &str = "Whopost7305";
 const GONE: &str = "Whogone7306";
 const SUPPRESSED: &str = "Whosuppressed7307";
 const NAMELESS: &str = "Whonameless7308";
+const WITHDRAWN: &str = "Whowithdrawn7309";
 
 /// What the deletion group's hidings withhold, each by the read that answers it.
 const HIDDEN: &[&str] = &[
@@ -31,6 +34,7 @@ const HIDDEN: &[&str] = &[
     "a block's reason",
     "a thread's post",
     "a deleted page's record",
+    "an exported deleted entity",
 ];
 /// What only a holder of `deletedhistory` is given of a deleted page, whatever its groups.
 const HISTORY: &[&str] = &["a deleted page's revisions", "a deleted page's rows"];
@@ -40,6 +44,7 @@ const SUPPRESSION: &[&str] = &[
     "a suppressed record's text",
     "a suppression's event",
     "a hidden name",
+    "an exported hidden name",
 ];
 
 /// Where each hidden thing is read.
@@ -54,6 +59,10 @@ struct Planted {
     /// The deleted page, and the record of its one revision.
     gone: u64,
     gone_record: (u64, u64),
+    /// The deleted entity.
+    withdrawn: String,
+    /// The account whose name is hidden, by its key, as a record's attestation has it.
+    nameless: String,
 }
 
 async fn plant(alice: &mut Client, token: &str) -> Planted {
@@ -93,6 +102,7 @@ async fn plant(alice: &mut Client, token: &str) -> Planted {
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
     let thread = r.body["thread"].as_u64().expect("a thread");
     let post = r.body["revid"].as_u64().expect("its post");
+    let withdrawn = item(alice, WITHDRAWN, &t).await;
     let planted = Planted {
         held,
         record: record_of(alice, held).await,
@@ -101,10 +111,15 @@ async fn plant(alice: &mut Client, token: &str) -> Planted {
         thread,
         gone,
         gone_record: record_of(alice, gone_rev).await,
+        withdrawn: withdrawn.clone(),
+        nameless: String::new(),
     };
     let from = at(&alice.router, [192, 0, 2, 1]);
     let _blocked = account(&from, "Whoblocked", "blocked-secret-1234").await;
-    let _nameless = account(&from, NAMELESS, "nameless-secret-1234").await;
+    let mut nameless = account(&from, NAMELESS, "nameless-secret-1234").await;
+    let nt = nameless.csrf().await;
+    save(&mut nameless, &nt, "Project:Signed", "Signed.").await;
+    save(alice, token, "Project:Signed", "Signed twice.").await;
     let r = alice
         .api_post(&format!(
             "action=block&user=Whoblocked&reason={REASON}&token={t}"
@@ -122,10 +137,12 @@ async fn plant(alice: &mut Client, token: &str) -> Planted {
             .await;
         assert_eq!(r["revisiondelete"]["items"][0]["status"], "Success", "{r}");
     }
-    let r = alice
-        .api_post(&format!("action=delete&title=Project:Gone&token={t}"))
-        .await;
-    ok(&r);
+    for title in ["Project:Gone".to_string(), format!("Item:{withdrawn}")] {
+        let r = alice
+            .api_post(&format!("action=delete&title={}&token={t}", enc(&title)))
+            .await;
+        ok(&r);
+    }
     let r = alice
         .api_post(&format!(
             "action=block&user={NAMELESS}&expiry=infinite&hidename=1&token={t}"
@@ -137,7 +154,7 @@ async fn plant(alice: &mut Client, token: &str) -> Planted {
 
 /// Everything hidden that `c` is told, by the names of [`HIDDEN`], [`HISTORY`] and
 /// [`SUPPRESSION`].
-async fn told(c: &mut Client, p: &Planted) -> BTreeSet<&'static str> {
+async fn told(app: &App, c: &mut Client, p: &Planted) -> BTreeSet<&'static str> {
     let mut out = BTreeSet::new();
     let mut note = |what: &'static str, told: bool| {
         if told {
@@ -206,7 +223,97 @@ async fn told(c: &mut Client, p: &Planted) -> BTreeSet<&'static str> {
     );
     let r = c.rest("GET", &format!("/actor/{NAMELESS}"), None).await;
     note("a hidden name", r.status == StatusCode::OK);
+    let file = exported(app, c, p).await;
+    note("an exported deleted entity", says(&file, WITHDRAWN));
+    note("an exported hidden name", says(&file, &p.nameless));
     out
+}
+
+/// The file of an export `c` has queued and a runner has written, whole: the deleted entity
+/// and the page a hidden account wrote on. Null for one who has no account, whose export
+/// is not queued.
+async fn exported(app: &App, c: &mut Client, p: &Planted) -> Value {
+    let Some(job) = queue_export(c, p).await else {
+        return Value::Null;
+    };
+    run_export(app).await;
+    let r = c.rest("GET", &format!("/export/{job}"), None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(r.body.to_string().contains("Signed twice."), "{}", r.body);
+    r.body
+}
+
+/// How a fetch of an export's file ended: its status, and the refusal's code.
+async fn fetched(c: &mut Client, job: u64) -> (StatusCode, Value) {
+    let r = c.rest("GET", &format!("/export/{job}"), None).await;
+    (r.status, r.body["code"].clone())
+}
+
+/// Asks for the export of [`exported`]: over `export.sync_revisions` as the test has set
+/// it, so queued. `None` for one who has no account.
+async fn queue_export(c: &mut Client, p: &Planted) -> Option<u64> {
+    let token = c.csrf().await;
+    let r = c
+        .rest(
+            "POST",
+            "/export",
+            Some(json!({
+                "format": "records",
+                "pages": [format!("Item:{}", p.withdrawn), "Project:Signed"],
+                "history": true,
+                "token": token,
+            })),
+        )
+        .await;
+    if r.status == StatusCode::PAYLOAD_TOO_LARGE {
+        return None;
+    }
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+    r.body["job"].as_u64()
+}
+
+/// A runner's pass over the export jobs.
+async fn run_export(app: &App) {
+    use triplespace_api_ingest::jobs;
+    let runner = jobs::Runner::only("exports").with_work(
+        jobs::Kind::Export,
+        triplespace_api_rest::export_job::export_work(app.clone()),
+    );
+    let ran = Box::pin(jobs::run_once(
+        app.store(),
+        app.pipeline(),
+        &runner,
+        triplespace_cli::common::now,
+    ))
+    .await
+    .expect("the pass")
+    .expect("an export waited");
+    assert_eq!(ran.error, None);
+}
+
+/// Signs what the log holds: an export of records leaves out what no checkpoint covers.
+async fn signed(database: &str) {
+    triplespace_cli::log_bundle::checkpoint(&triplespace_cli::log_bundle::Checkpoint {
+        database: database.to_string(),
+        key_file: key_file(database),
+        tenant: None,
+        take_over: false,
+    })
+    .await
+    .expect("a checkpoint");
+}
+
+/// A blob store for the files of export jobs, in a directory of the test's own.
+fn keep_files(app: &App, database: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "tswho-{}-{}",
+        database.rsplit('/').next().unwrap(),
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    app.set_blobs(scatter_blob::BlobStore::filesystem(&dir).unwrap());
+    dir
 }
 
 /// A record as `GET /record` answers it.
@@ -317,8 +424,21 @@ async fn a_hidden_part_is_not_given_past_a_block_or_a_credentials_grants() {
         eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
         return;
     }
-    let (_database, app, mut alice, token, mut anon) = moderated("whoreads").await;
-    let p = plant(&mut alice, &token).await;
+    let (database, app, mut alice, token, mut anon) = moderated("whoreads").await;
+    let files = keep_files(&app, &database);
+    let mut p = plant(&mut alice, &token).await;
+    p.nameless = direct(&database)
+        .await
+        .query_one(
+            "SELECT actor_key FROM view.actor WHERE tenant = $1 AND name = $2",
+            &[&TENANT, &NAMELESS],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    signed(&database).await;
+    // Over this many revisions an export is a job (21 §4.2).
+    set_setting(&database, "export.sync_revisions", "1").await;
     let from = at(&alice.router, [192, 0, 2, 3]);
     let mut reader = account(&from, "Whoreader", "reader-secret-1234").await;
     let mut keeper = account(&from, "Whokeeper", "keeper-secret-1234").await;
@@ -370,7 +490,7 @@ async fn a_hidden_part_is_not_given_past_a_block_or_a_credentials_grants() {
             &deleted,
         ),
     ] {
-        let given = told(c, &p).await;
+        let given = told(&app, c, &p).await;
         if given != *expected {
             wrong.push(format!(
                 "{who}: given beside what it should be {:?}, not given {:?}",
@@ -384,7 +504,7 @@ async fn a_hidden_part_is_not_given_past_a_block_or_a_credentials_grants() {
     let t = enc(&token);
     let block = |how: &str| format!("action=block&reblock=1&{how}&token={t}");
     ok(&alice.api_post(&block("user=Whokeeper")).await);
-    let given = told(&mut keeper, &p).await;
+    let given = told(&app, &mut keeper, &p).await;
     if given != deleted {
         wrong.push(format!("blocked from edits: {given:?}"));
     }
@@ -396,7 +516,7 @@ async fn a_hidden_part_is_not_given_past_a_block_or_a_credentials_grants() {
         ("a blocked session", &mut warden),
         ("a key whose operator is blocked", &mut viewing),
     ] {
-        let given = told(c, &p).await;
+        let given = told(&app, c, &p).await;
         if !given.is_empty() {
             wrong.push(format!("{who}: {given:?}"));
         }
@@ -409,10 +529,11 @@ async fn a_hidden_part_is_not_given_past_a_block_or_a_credentials_grants() {
         router: at(&alice.router, [198, 51, 100, 7]),
         cookie: auditor.cookie.clone(),
     };
-    let given = told(&mut away, &p).await;
+    let given = told(&app, &mut away, &p).await;
     if !given.is_empty() {
         wrong.push(format!("from a blocked address: {given:?}"));
     }
+    let _ = std::fs::remove_dir_all(&files);
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
@@ -546,4 +667,381 @@ async fn a_hidden_event_is_notified_to_nobody() {
         assert_eq!(r["revisiondelete"]["items"][0]["status"], "Success", "{r}");
     }
     assert_eq!(told(&mut bob).await, (whole, json!(2)), "shown again");
+}
+
+/// 09 §9.5; 21 §4.2; 0126 A78: the file of an export holds what was left to the request that
+/// asked for it, and is given to a request that is left as much, so not to a narrower
+/// credential of the same account, nor to one a block has narrowed since. A file with nothing
+/// beside it to say what it was made with, as one written before that was kept, is given only
+/// where the account's own full reading is left; and a job queued before then reads what every
+/// credential does.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exports_file_is_given_to_nobody_who_reads_less_than_it_holds() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice, token, _anon) = moderated("whofetches").await;
+    let files = keep_files(&app, &database);
+    let p = plant(&mut alice, &token).await;
+    signed(&database).await;
+    set_setting(&database, "export.sync_revisions", "1").await;
+    let from = at(&alice.router, [192, 0, 2, 3]);
+    let mut warden = account(&from, "Whowarden", "warden-secret-1234").await;
+    grant(&app, "Whowarden", "sysop").await;
+    let mut keys = keyed(
+        &app,
+        &mut warden,
+        "Whobot",
+        &["sysop"],
+        &[("basic", &[]), ("viewing", &["viewdeleted"])],
+    )
+    .await
+    .into_iter();
+    let (mut basic, _) = keys.next().expect("the basic key");
+    let (mut viewing, _) = keys.next().expect("the key with viewdeleted");
+    let refused = (StatusCode::FORBIDDEN, json!("export-reads-more"));
+    let given = (StatusCode::OK, Value::Null);
+
+    let wide = queue_export(&mut viewing, &p).await.expect("a job");
+    run_export(&app).await;
+    let narrow = queue_export(&mut basic, &p).await.expect("a job");
+    run_export(&app).await;
+    assert_eq!(fetched(&mut basic, wide).await, refused, "the wider file");
+    assert_eq!(fetched(&mut viewing, wide).await, given, "its own");
+    assert_eq!(fetched(&mut viewing, narrow).await, given, "the narrower");
+    assert_eq!(fetched(&mut basic, narrow).await, given, "its own");
+
+    // What says who may be given a file is gone, or was never written.
+    let beside = files.join(TENANT).join("job").join(narrow.to_string());
+    let beside = beside.join("reader.json");
+    assert!(beside.exists(), "{}", beside.display());
+    std::fs::remove_file(&beside).unwrap();
+    assert_eq!(
+        fetched(&mut basic, narrow).await,
+        refused,
+        "it says nothing"
+    );
+    let own = queue_export(&mut warden, &p).await.expect("a job");
+    run_export(&app).await;
+    std::fs::remove_file(
+        files
+            .join(TENANT)
+            .join("job")
+            .join(own.to_string())
+            .join("reader.json"),
+    )
+    .unwrap();
+    assert_eq!(fetched(&mut warden, own).await, given, "a full session");
+
+    // Queued before a job kept what its credential left.
+    let old = queue_export(&mut viewing, &p).await.expect("a job");
+    let held = direct(&database)
+        .await
+        .execute("UPDATE ops.job_queue SET authority = NULL", &[])
+        .await
+        .unwrap();
+    assert_eq!(held, 1);
+    run_export(&app).await;
+    let r = viewing.rest("GET", &format!("/export/{old}"), None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(r.body.to_string().contains("Signed twice."), "{}", r.body);
+    assert!(!r.body.to_string().contains(WITHDRAWN), "{}", r.body);
+
+    // A block since the file was made takes the reading, and the file with it.
+    ok(&alice
+        .api_post(&format!(
+            "action=block&user=Whobot&tsallbutread=1&token={}",
+            enc(&token)
+        ))
+        .await);
+    assert_eq!(fetched(&mut viewing, wide).await, refused, "blocked since");
+    let _ = std::fs::remove_dir_all(&files);
+}
+
+/// The jobs a key asks for, by what was done and what each left as it was.
+struct Asked<'a> {
+    app: &'a App,
+    /// Who reads what a revert came to.
+    reader: Client,
+    batch: u64,
+}
+
+impl Asked<'_> {
+    /// Asks for the batch's revert with the key, runs it, and gives how many records it took
+    /// back and why the rest were left.
+    async fn revert(&mut self, key: &mut Client) -> (u64, Vec<String>) {
+        let revert = asks_revert(key, self.batch).await;
+        run_job(self.app).await;
+        reverted(&mut self.reader, revert).await
+    }
+
+    /// Asks for the Nuke of Bob with the key and runs it: how many were deleted, how many
+    /// rolled back, and why the rest were left.
+    async fn nuke(&mut self, key: &mut Client) -> (u64, u64, Vec<String>) {
+        let r = key
+            .rest("POST", "/nuke", Some(json!({"target": "Bob"})))
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        let job = r.body["job"].as_u64().expect("a job");
+        run_job(self.app).await;
+        let r = self.reader.rest("GET", &format!("/jobs/{job}"), None).await;
+        let n = &r.body["counts"]["nuke"];
+        let left = n["left"].as_array().unwrap_or_else(|| panic!("{}", r.body));
+        (
+            n["deleted"].as_u64().unwrap(),
+            n["rolled_back"].as_u64().unwrap(),
+            left.iter()
+                .map(|l| l["reason"].as_str().unwrap().to_string())
+                .collect(),
+        )
+    }
+}
+
+/// 09 §9.5; 07 §5.3; 0126 A78: a revert and a Nuke that a key asked for do what the key's
+/// grants allow and no more, whatever the account holds: each edit, move, deletion and
+/// undeletion needs the right it needs when it is asked for by itself. A full session is held
+/// to its account alone. A right the account lost while the job waited is lost to the job, and
+/// one queued before jobs kept what their credential left does nothing and says so.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn a_queued_job_does_no_more_than_its_key_allows() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice, token, _anon) = moderated("whoacts").await;
+    let t = enc(&token);
+    let from = at(&alice.router, [192, 0, 2, 3]);
+    let mut warden = account(&from, "Whowarden", "warden-secret-1234").await;
+    grant(&app, "Whowarden", "sysop").await;
+    let mut bob = account(&from, "Bob", "bob-secret-1234").await;
+    let bobs = bob.csrf().await;
+    let mut keys = keyed(
+        &app,
+        &mut warden,
+        "Whobot",
+        // Every right, `move` among them, which a subsidiary has from no other group.
+        &["owner"],
+        &[
+            ("nothing", &["ts-jobs"]),
+            ("edits", &["ts-jobs", "editpage"]),
+            ("moves", &["ts-jobs", "createeditmovepage"]),
+            ("deletes", &["ts-jobs", "delete"]),
+            ("rolls", &["delete", "editpage", "rollback"]),
+        ],
+    )
+    .await
+    .into_iter()
+    .map(|(key, _)| key);
+    let mut key = || keys.next().expect("a key");
+    let (mut nothing, mut edits, mut moves) = (key(), key(), key());
+    let (mut deletes, mut rolls) = (key(), key());
+
+    // A batch with one record of each kind a revert takes back.
+    save(&mut alice, &token, "Project:Edited", "Before.").await;
+    save(&mut alice, &token, "Project:Moving", "Moving.").await;
+    save(&mut alice, &token, "Project:Doomed", "Doomed.").await;
+    let changed_item = item(&mut alice, "Before", &t).await;
+    let doomed_item = item(&mut alice, "Doomed", &t).await;
+    let mut batch = None;
+    for act in [
+        "action=edit&title=Project:Edited&text=After.".to_string(),
+        format!("action=wbsetlabel&id={changed_item}&language=en&value=After"),
+        "action=edit&title=Project:Made&text=Made.".to_string(),
+        "action=move&from=Project:Moving&to=Project:Moved&noredirect=1".to_string(),
+        "action=delete&title=Project:Doomed".to_string(),
+        format!("action=delete&title=Item:{doomed_item}"),
+    ] {
+        let r = alice
+            .api_post(&format!("{act}&batch=sweep&token={t}"))
+            .await;
+        assert!(r.get("error").is_none(), "{act}: {r}");
+        batch = batch.or(r["batch"].as_u64());
+    }
+    close(&mut alice, &token, batch.expect("the batch's job")).await;
+    let mut asked = Asked {
+        app: &app,
+        reader: again(&alice),
+        batch: batch.expect("the batch's job"),
+    };
+    let needs = |what: &str, right: &str| format!("{what} needs the \"{right}\" right");
+    let since = || "changed since the job".to_string();
+    let undeleting = || needs("undeleting", "undelete");
+
+    assert_eq!(
+        asked.revert(&mut nothing).await,
+        (
+            0,
+            vec![
+                undeleting(),
+                undeleting(),
+                needs("taking it back", "move"),
+                needs("taking it back", "delete"),
+                needs("taking it back", "edit"),
+                needs("taking it back", "edit"),
+            ]
+        ),
+        "`ts-jobs` alone"
+    );
+    assert_eq!(
+        asked.revert(&mut edits).await,
+        (
+            2,
+            vec![
+                undeleting(),
+                undeleting(),
+                needs("taking it back", "move"),
+                needs("taking it back", "delete"),
+            ]
+        ),
+        "with the edits"
+    );
+    assert_eq!(
+        asked.revert(&mut moves).await,
+        (
+            1,
+            vec![
+                undeleting(),
+                undeleting(),
+                needs("taking it back", "delete"),
+                since(),
+                since(),
+            ]
+        ),
+        "with the moves"
+    );
+    assert_eq!(
+        asked.revert(&mut deletes).await,
+        (
+            3,
+            vec!["moved again since the job".to_string(), since(), since()]
+        ),
+        "with the deletions"
+    );
+    let e = alice
+        .api(&format!("action=wbgetentities&ids={doomed_item}"))
+        .await;
+    assert_eq!(
+        e["entities"][&doomed_item]["labels"]["en"]["value"], "Doomed",
+        "{e}"
+    );
+
+    // A Nuke: a page of Bob's own, and his edits to what others made.
+    save(&mut bob, &bobs, "Project:Edited", "Spam.").await;
+    save(&mut bob, &bobs, "Project:Spam", "Spam.").await;
+    let r = bob
+        .api_post(&format!(
+            "action=wbsetlabel&id={changed_item}&language=en&value=Spam&token={}",
+            enc(&bobs)
+        ))
+        .await;
+    assert_eq!(r["success"], 1, "{r}");
+    assert_eq!(
+        asked.nuke(&mut deletes).await,
+        (
+            1,
+            0,
+            vec![
+                needs("rolling it back", "rollback"),
+                needs("rolling it back", "rollback"),
+            ]
+        ),
+        "with the deletions"
+    );
+    assert_eq!(
+        asked.nuke(&mut rolls).await,
+        (0, 2, vec!["already deleted".to_string()]),
+        "with the rollbacks"
+    );
+
+    // What the account lost while the job waited, and what an older version queued.
+    save(&mut alice, &token, "Project:Late", "Before.").await;
+    let r = alice
+        .api_post(&format!(
+            "action=edit&title=Project:Late&text=After.&batch=late&token={t}"
+        ))
+        .await;
+    let late = ok(&r)["batch"].as_u64().expect("the batch's job");
+    close(&mut alice, &token, late).await;
+    let db = direct(&database).await;
+    for lost in [true, false] {
+        let revert = asks_revert(&mut edits, late).await;
+        if lost {
+            let r = alice
+                .api_post(&format!(
+                    "action=block&user=Whobot&tsallbutread=1&token={t}"
+                ))
+                .await;
+            ok(&r);
+        } else {
+            let n = db
+                .execute("UPDATE ops.job_queue SET authority = NULL", &[])
+                .await
+                .unwrap();
+            assert_eq!(n, 1);
+        }
+        let error = failed_job(&app).await;
+        assert!(
+            error.contains(if lost {
+                "no longer holds the \"ts-revertjob\" right"
+            } else {
+                "submit it again"
+            }),
+            "{error}"
+        );
+        let r = alice.rest("GET", &format!("/jobs/{revert}"), None).await;
+        assert_eq!(r.body["status"], "failed", "{}", r.body);
+        if lost {
+            let r = alice
+                .api_post(&format!("action=unblock&user=Whobot&token={t}"))
+                .await;
+            ok(&r);
+        }
+    }
+    let mut keeper = again(&warden);
+    let csrf = keeper.csrf().await;
+    let revert = ask_revert(&mut keeper, &csrf, late).await;
+    run_job(&app).await;
+    assert_eq!(
+        reverted(&mut asked.reader, revert).await,
+        (1, Vec::new()),
+        "a session"
+    );
+}
+
+/// Closes a batch.
+async fn close(c: &mut Client, token: &str, batch: u64) {
+    let r = c
+        .rest(
+            "POST",
+            &format!("/jobs/{batch}/close"),
+            Some(json!({"token": token})),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+}
+
+/// Asks for a closed batch's revert with a key, which needs no token: the revert's job.
+async fn asks_revert(key: &mut Client, batch: u64) -> u64 {
+    let r = key
+        .rest("POST", &format!("/jobs/{batch}/revert"), Some(json!({})))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    r.body["job"].as_u64().expect("the revert's job")
+}
+
+/// Runs the one job that waits, which is to fail: its error.
+async fn failed_job(app: &App) -> String {
+    triplespace_api_ingest::jobs::run_once(
+        app.store(),
+        app.pipeline(),
+        &triplespace_api_ingest::jobs::Runner::new("runner test"),
+        triplespace_cli::common::now,
+    )
+    .await
+    .expect("the pass")
+    .expect("a job waited")
+    .error
+    .expect("the job fails")
 }

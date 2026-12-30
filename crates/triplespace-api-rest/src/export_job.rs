@@ -13,13 +13,15 @@
 //! **Running** ([`ExportWork`], which the process gives its runner for
 //! [`Kind::Export`]). The job reads the
 //! stored request again with the rights its submitter holds when it runs, not those held
-//! when it was queued, and with no revision limit; `export.history`, `export.max_history`
-//! and the other export settings hold as they do in place. MediaWiki XML is streamed into
+//! when it was queued, narrowed by what the credential and the address of the request left
+//! ([`triplespace_api_ingest::authority`]), and with no revision limit; `export.history`,
+//! `export.max_history` and the other export settings hold as they do in place. MediaWiki XML is streamed into
 //! the blob store at `{tenant}/job/{job_id}/export.xml` while it is written, a chunk at a
 //! time, the document never held in memory; the `records` format, which is one CBOR
 //! value, is built and written at `{tenant}/job/{job_id}/export.cbor`. The job's finish
-//! record names the file: `export: {format, file, bytes, missing, notices}`. A failure
-//! leaves nothing at the key.
+//! record names the file: `export: {format, file, bytes, missing, notices}`. Beside the file
+//! stands what it was made with, at `{tenant}/job/{job_id}/reader.json`. A failure leaves
+//! neither.
 //!
 //! **Keeping** (`export.keep_days`). Each export job first removes every object under the
 //! tenant's `job/` prefix written more than `export.keep_days` days ago, and
@@ -38,7 +40,8 @@
 //! export-not-found`, as for an ID that is no export job. The submitter is answered `202`
 //! with the status while the job waits or runs, `200` with `status: "failed"` and the
 //! error where it failed, `200` with the file where it finished, and `410 export-expired`
-//! once the file is gone.
+//! once the file is gone. A request that reads less than the file was made with, by the
+//! grants of its key or by a block, is refused it (`403 export-reads-more`; 0126 A78).
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -49,6 +52,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
 use futures_util::StreamExt as _;
 use scatter_actors::Effective;
+use scatter_actors::evaluate::{Narrowing, Reading};
 use scatter_blob::{BlobError, BlobStore, Key, Prefix, Scope};
 use scatter_ingest::IngestError;
 use scatter_ingest::job::{Counts, Job};
@@ -61,6 +65,7 @@ use triplespace_api_action::auth::Caller;
 use triplespace_api_action::forwarded::Origin;
 use triplespace_api_action::mediawiki_xml::Planned;
 use triplespace_api_action::tenant::Tenant;
+use triplespace_api_ingest::authority::Authority;
 use triplespace_api_ingest::jobs::{self, Claimed, Kind, Outcome, Submission, Work, WorkFuture};
 use triplespace_projections::EntityProjection;
 use triplespace_rdf::records::{BuildError, MEDIA_TYPE};
@@ -82,6 +87,11 @@ const XML_TYPE: &str = "application/xml; charset=utf-8";
 fn failed(e: impl std::fmt::Display) -> IngestError {
     IngestError::Store(e.to_string())
 }
+
+/// What stands beside a job's file: the [`Reading`] it was made with, which decides who is
+/// given it (21 §4.2). It is not in the job's records, since anyone reads those and nothing
+/// about a key is one (07 §5.1).
+const READER: &str = "reader.json";
 
 /// The name of a job's file, by format.
 fn file_name(format: &str) -> &'static str {
@@ -166,6 +176,7 @@ pub(crate) async fn queue(
             params: request,
             payload: None,
             actor,
+            authority: Authority::of(&caller.narrowing, "read"),
         },
         MAX_QUEUED,
     )
@@ -316,12 +327,14 @@ async fn store_xml(
     .await
 }
 
-/// The tenant's registered base and what the job's submitter may do now: an account
-/// since removed, or one that may no longer read, gets no export.
+/// The tenant's registered base and what the job's submitter may do now, under what the
+/// request had (09 §9.5): an account since removed, or one that may no longer read, gets no
+/// export. A job whose row does not say what the request had reads what every credential
+/// does, nothing hidden: a key may have asked for it (0118 §6, A36).
 async fn submitter(
     client: &tokio_postgres::Client,
     tenant: &str,
-    actor: &str,
+    job: &Claimed,
 ) -> Result<(String, Effective), IngestError> {
     let base = triplespace_api_action::tenant::registered(client)
         .await
@@ -330,20 +343,58 @@ async fn submitter(
         .find(|t| t.slug == tenant)
         .map(|t| t.base)
         .ok_or_else(|| failed(format!("no tenant `{tenant}`")))?;
-    let effective = triplespace_accounts::identity::effective_of(client, tenant, actor)
-        .await
-        .map_err(failed)?
-        .ok_or_else(|| {
-            failed(format!(
-                "the account that asked for the export, `{actor}`, is no longer an account here"
-            ))
-        })?;
+    let narrowing = job
+        .authority
+        .as_ref()
+        .map_or_else(Narrowing::least, |a| a.narrowing.clone());
+    let actor = job.actor.as_str();
+    let effective =
+        triplespace_accounts::identity::effective_under(client, tenant, actor, &narrowing)
+            .await
+            .map_err(failed)?
+            .ok_or_else(|| {
+                failed(format!(
+                    "the account that asked for the export, `{actor}`, is no longer an account here"
+                ))
+            })?;
     if !effective.holds("read") {
         return Err(failed(
             "the account that asked for the export may no longer read this wiki",
         ));
     }
     Ok((base, effective))
+}
+
+/// Writes what the export was made with beside its file, then the file: a file with nothing
+/// beside it would be refused to some who may have it. Gives the file's size, how many titles
+/// it left out and what it has to say.
+async fn store_file(
+    blobs: &BlobStore,
+    key: &Key,
+    (beside, reading): (&Key, Vec<u8>),
+    client: &tokio_postgres::Client,
+    order: &EntityProjection,
+    prepared: Prepared,
+) -> Result<(u64, usize, Vec<String>), IngestError> {
+    blobs
+        .put_at(beside, Bytes::from(reading))
+        .await
+        .map_err(failed)?;
+    Ok(match prepared {
+        Prepared::Xml { plan, missing } => {
+            let bytes = Box::pin(store_xml(blobs, key, client, order, &plan)).await?;
+            (bytes, missing.len(), plan.plan.notices)
+        }
+        Prepared::Records(export) => {
+            let encoded = export.encode();
+            let bytes = encoded.len() as u64;
+            blobs
+                .put_at(key, Bytes::from(encoded))
+                .await
+                .map_err(failed)?;
+            (bytes, export.missing.len(), Vec::new())
+        }
+    })
 }
 
 /// Runs a claimed export job.
@@ -356,7 +407,7 @@ async fn run(app: &App, job: &Claimed, now: fn() -> u64) -> Result<Outcome, Inge
         .map_err(failed)?;
     let client: &tokio_postgres::Client = &client;
     let tenant = job.tenant.as_str();
-    let (base, effective) = submitter(client, tenant, &job.actor).await?;
+    let (base, effective) = submitter(client, tenant, job).await?;
     let scope = Scope::tenant(tenant).map_err(failed)?;
     let format = format_of(&job.params).map_err(failed)?;
 
@@ -392,6 +443,7 @@ async fn run(app: &App, job: &Claimed, now: fn() -> u64) -> Result<Outcome, Inge
         .await
         .map_err(failed)?;
 
+    let reading = serde_json::to_vec(&effective.reading()).map_err(failed)?;
     let who = For {
         tenant,
         base: &base,
@@ -407,21 +459,23 @@ async fn run(app: &App, job: &Claimed, now: fn() -> u64) -> Result<Outcome, Inge
     ))
     .await
     .map_err(failed)?;
-    let file = file_name(format);
-    let key = Key::job(scope, job.job_id, file).map_err(failed)?;
-    let (bytes, missing, notices) = match prepared {
-        Prepared::Xml { plan, missing } => {
-            let bytes = Box::pin(store_xml(blobs, &key, client, app.order(), &plan)).await?;
-            (bytes, missing.len(), plan.plan.notices)
-        }
-        Prepared::Records(export) => {
-            let encoded = export.encode();
-            let bytes = encoded.len() as u64;
-            blobs
-                .put_at(&key, Bytes::from(encoded))
-                .await
-                .map_err(failed)?;
-            (bytes, export.missing.len(), Vec::new())
+    let output = Prefix::job(&scope, job.job_id);
+    let key = Key::job(scope.clone(), job.job_id, file_name(format)).map_err(failed)?;
+    let beside = Key::job(scope, job.job_id, READER).map_err(failed)?;
+    let stored = store_file(
+        blobs,
+        &key,
+        (&beside, reading),
+        client,
+        app.order(),
+        prepared,
+    )
+    .await;
+    let (bytes, missing, notices) = match stored {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = blobs.delete_prefix(&output).await;
+            return Err(e);
         }
     };
 
@@ -430,7 +484,7 @@ async fn run(app: &App, job: &Claimed, now: fn() -> u64) -> Result<Outcome, Inge
         "export".into(),
         json!({
             "format": format,
-            "file": file,
+            "file": file_name(format),
             "bytes": bytes,
             "missing": missing,
             "notices": notices,
@@ -443,7 +497,7 @@ async fn run(app: &App, job: &Claimed, now: fn() -> u64) -> Result<Outcome, Inge
         .await;
     if let Err(e) = finished {
         // No record names the file, so nothing would fetch it: it is not kept.
-        let _ = blobs.delete(&key).await;
+        let _ = blobs.delete_prefix(&output).await;
         return Err(e);
     }
     store.commit(cx).await?;
@@ -453,7 +507,7 @@ async fn run(app: &App, job: &Claimed, now: fn() -> u64) -> Result<Outcome, Inge
     if let Ok(after) = triplespace_projections::export_epoch::current(client, tenant).await
         && after != epoch
     {
-        let _ = blobs.delete(&key).await;
+        let _ = blobs.delete_prefix(&output).await;
     }
     Ok(Outcome::Done)
 }
@@ -476,8 +530,53 @@ fn expired_answer(job: u64) -> Response {
     )
 }
 
+/// The refusal of a file made with more than the caller reads.
+fn reads_more(job: u64) -> Response {
+    error(
+        StatusCode::FORBIDDEN,
+        "export-reads-more",
+        format!(
+            "the file of export job {job} was made with more than you may read as you ask for it now, by the grants of a key or a block: fetch it as you asked for it, or ask for the export again"
+        ),
+    )
+}
+
+/// Whether `caller`, whose the job is, reads at least what the job's file was made with
+/// (21 §4.2; 0126 A78), so that a narrower credential of the account, or a block since, is
+/// not got round by its files. A file with nothing beside it is one from before that was
+/// kept, when a file was made with all the account's own rights: it is given to a caller
+/// left as much as the account reads now.
+async fn may_have(
+    blobs: &BlobStore,
+    beside: &Key,
+    client: &tokio_postgres::Client,
+    tenant: &str,
+    caller: &Caller,
+) -> Result<bool, String> {
+    let made_with = match blobs.get(beside).await {
+        Ok(bytes) => match serde_json::from_slice::<Reading>(&bytes) {
+            Ok(reading) => reading,
+            // It says something this version does not know: who may have the file is unknown.
+            Err(_) => return Ok(false),
+        },
+        Err(e) if e.is_not_found() => {
+            let actor = caller.identity.actor_key.as_deref().unwrap_or_default();
+            match triplespace_accounts::identity::effective_of(client, tenant, actor)
+                .await
+                .map_err(|e| e.to_string())?
+            {
+                Some(own) => own.reading(),
+                None => return Ok(false),
+            }
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    Ok(caller.effective.holds("read") && caller.effective.reading().covers(&made_with))
+}
+
 /// `GET /export/{id}`: an export job's state and, when it is ready, its file, for the
-/// account that asked for it and nobody else.
+/// account that asked for it and nobody else, and the file only where the request is left
+/// as much to read as the one that asked for it was.
 pub async fn get(
     State(app): State<App>,
     Extension(origin): Extension<Origin>,
@@ -579,28 +678,37 @@ pub async fn get(
         .get("epoch")
         .and_then(Value::as_u64)
         .unwrap_or(0);
-    file_answer(blobs, client, &tenant.slug, job, format, epoch).await
+    file_answer(blobs, client, &caller, &tenant.slug, job, format, epoch).await
 }
 
 /// The file of a finished export job, or `410 export-expired` where it is no longer
 /// kept: removed by a sweep, or past `export.keep_days` and removed here, or written at
-/// `epoch` where an erasure has since moved the tenant's (03 §9.9; 0126 A25).
+/// `epoch` where an erasure has since moved the tenant's (03 §9.9; 0126 A25). Refused where
+/// the caller reads less than the file was made with ([`may_have`]).
 async fn file_answer(
     blobs: &BlobStore,
     client: &tokio_postgres::Client,
+    caller: &Caller,
     tenant: &str,
     job: u64,
     format: &str,
     epoch: u64,
 ) -> Response {
-    let Ok(key) = Scope::tenant(tenant).and_then(|s| Key::job(s, job, file_name(format))) else {
+    let Ok(scope) = Scope::tenant(tenant) else {
+        return not_found(&job.to_string());
+    };
+    let output = Prefix::job(&scope, job);
+    let (Ok(key), Ok(beside)) = (
+        Key::job(scope.clone(), job, file_name(format)),
+        Key::job(scope, job, READER),
+    ) else {
         return not_found(&job.to_string());
     };
     // A file written before an erasure is gone, whether or not the worker has met it yet.
     match triplespace_projections::export_epoch::current(client, tenant).await {
         Ok(now) if now == epoch => {}
         Ok(_) => {
-            let _ = blobs.delete(&key).await;
+            let _ = blobs.delete_prefix(&output).await;
             return expired_answer(job);
         }
         Err(e) => return internal(&e),
@@ -612,11 +720,16 @@ async fn file_answer(
     };
     match blobs.head(&key).await {
         Ok(Some(meta)) if expired(meta.last_modified, keep) => {
-            let _ = blobs.delete(&key).await;
+            let _ = blobs.delete_prefix(&output).await;
             return expired_answer(job);
         }
         Ok(Some(_)) => {}
         Ok(None) => return expired_answer(job),
+        Err(e) => return internal(&e),
+    }
+    match may_have(blobs, &beside, client, tenant, caller).await {
+        Ok(true) => {}
+        Ok(false) => return reads_more(job),
         Err(e) => return internal(&e),
     }
     let reader = match blobs.read(&key, None).await {

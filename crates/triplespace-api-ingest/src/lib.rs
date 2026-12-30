@@ -25,6 +25,7 @@
 
 pub mod accounts;
 pub mod acl;
+pub mod authority;
 pub mod backup_keys;
 pub mod batch;
 pub mod blocks;

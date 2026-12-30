@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-11-08
-- **Updated:** 2026-12-30 (A22)
+- **Updated:** 2026-12-30 (A23)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0007](0007-actor-identity.md), [0024](0024-subsidiary-accounts.md), [0030](0030-edit-filters.md), [0047](0047-special-pages.md)
 
@@ -269,3 +269,12 @@ Replaced text: none.
 - **Summary:** A job's revert took a record with no earlier state for the entity's creation and deleted the entity. There are three reasons for there being none, and the record's own operation tells the first from the rest. (1) The record is a `create` or an `adopt`: the job made the entity, and the inverse is its deletion, as before. (2) The wiki has earlier change sets of the entity and all of them are erased: the revert deleted an entity that the job had only changed. The record is now listed, with the reason a page's gets, that the previous state is erased. (3) The wiki has no earlier change set, and the entity is a mirror's or a source's: the job's was the first local statement about it, and the revert tried to delete an entity that is not the wiki's to delete. Now what the wiki said is taken back to nothing, by the operations that remove it, and the entity stays as its source has it. A record whose own content is erased is listed, since its operation is gone with it. An earlier state that is hidden was listed already (A21). Chapter text: 05 §3.3.
 
 Replaced text: none.
+
+### A23. Each record a revert writes needs the right the same act needs by itself
+
+- **Date:** 2026-12-30
+- **Source:** Direct: Claude, while building the fixes of the second 2026-12-30 review of 0126's branch, 2026-12-30; unconfirmed
+- **Change:** amends §3; amends A18
+- **Summary:** A job's revert puts back a text or a state where the person reverting holds `edit` on the page or the entity, and `editinterface` for a page of the interface, and moves a page back where `action=move` would let them, at both titles. What they may not write is listed with the right it needs, as a deletion without `delete` was. A18 let the move back need nothing beyond `ts-revertjob`, and the edits had no test but reading. 0118 §6, decided two days later, has each record a job writes pass the checks of the write path, "the edits and moves a revert undoes" among them. So a restriction of `edit` on the target holds against a revert as against an edit, and a key does by a revert no more than its grants allow (0118 A36). In a default instance an administrator's own account holds `edit` as any account does and `move` once it is autoconfirmed, so a revert in a session of theirs is as it was, but for a page or an entity restricted to a group they are not in. A subsidiary is never autoconfirmed (0024 A27), so one whose groups do not give it `move` takes no move back. The rest of A18 stands: a revision that changed the content model is taken back without a test of `editcontentmodel`, and the move back leaves no redirect. Chapter text: 05 §3.3; 09 §9.5; `routes.toml`.
+
+Replaced text: 05 §3.3, of the move back, "and needs no right beyond `ts-revertjob`".

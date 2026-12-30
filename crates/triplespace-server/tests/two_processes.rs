@@ -152,6 +152,7 @@ fn import(tenant: &str, actor: &str, prefix: &str, pages: usize) -> jobs::Submis
         params: serde_json::to_value(&request).unwrap(),
         payload: Some(export_xml(prefix, pages)),
         actor: actor.into(),
+        authority: triplespace_api_ingest::authority::Authority::operators(),
     }
 }
 

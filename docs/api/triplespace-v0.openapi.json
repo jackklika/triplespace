@@ -8134,7 +8134,7 @@
             }
           },
           "403": {
-            "description": "`permissiondenied` without the `read` right.",
+            "description": "`permissiondenied` without the `read` right; `export-reads-more` where the request reads less than the file was made with, by the grants of its key or by a block.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8392,7 +8392,7 @@
       "post": {
         "operationId": "revertJob",
         "summary": "Revert a job",
-        "description": "Queues a job of mode `revert` that appends the inverse of each record the job wrote, attributed to the caller, skipping and listing records changed since (ADR 0104 §3); the answer names the revert job, whose page lists what was skipped once it has run. A running job is rejected or closed first. Needs `ts-revertjob`.",
+        "description": "Queues a job of mode `revert` that appends the inverse of each record the job wrote, attributed to the caller, skipping and listing records changed since and those whose inverse needs a right the caller lacks or the credential does not cover (ADR 0104 §3; architecture 09 §9.5); the answer names the revert job, whose page lists what was skipped once it has run. A running job is rejected or closed first. Needs `ts-revertjob`.",
         "parameters": [
           {
             "name": "id",
@@ -8758,7 +8758,7 @@
       "post": {
         "operationId": "startNuke",
         "summary": "Start a Nuke",
-        "description": "Queues a job of mode `nuke` that deletes, rolls back and hides the selected candidates as they stand when it runs, every record carrying the job's ID; the job's page lists what was left alone (ADR 0047 §7). Needs `nuke`.",
+        "description": "Queues a job of mode `nuke` that deletes, rolls back and hides the selected candidates as they stand when it runs, every record carrying the job's ID; the job's page lists what was left alone, with the right it needs where that was the reason (ADR 0047 §7). Needs `nuke`, and for each deletion, rollback and hiding the right it needs by itself, held by the account and covered by the credential (architecture 09 §9.5).",
         "requestBody": {
           "required": true,
           "content": {

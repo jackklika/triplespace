@@ -25,6 +25,7 @@ use triplespace_api_action::edit::now_micros;
 use triplespace_api_action::forwarded::Origin;
 use triplespace_api_action::http_cache::{self, Class};
 use triplespace_api_action::pages::Site;
+use triplespace_api_ingest::authority::Authority;
 use triplespace_api_ingest::jobs::{self, Kind, Submission};
 use triplespace_api_ingest::nuke::{Candidate, NukeRequest, candidates};
 use triplespace_projections::feed::parse_timestamp;
@@ -301,6 +302,7 @@ async fn start(app: &App, ctx: &Ctx, object: &Map<String, Value>) -> Result<Valu
             params,
             payload: None,
             actor,
+            authority: Authority::of(&ctx.caller.narrowing, "nuke"),
         },
     )
     .await

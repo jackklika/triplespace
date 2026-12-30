@@ -21,7 +21,7 @@ async fn with_bob(name: &str) -> (String, App, Client, String, Client, String, C
 }
 
 /// Another client of the same session, for a request that waits beside others.
-fn again(c: &Client) -> Client {
+pub(super) fn again(c: &Client) -> Client {
     Client {
         router: c.router.clone(),
         cookie: c.cookie.clone(),

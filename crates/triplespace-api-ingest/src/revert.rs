@@ -25,7 +25,11 @@
 //! Reverting a job again writes nothing: every key's newest record is then the revert's
 //! own, so each record is skipped as changed since.
 //!
-//! implements 0104 §3 (A22)
+//! Each inverse needs the right its act needs by itself, `edit`, `move`, `delete` and the
+//! rest, held by the account now and left to it by the credential that asked for the revert;
+//! where it is missing the record is listed with it (A23; 09 §9.5).
+//!
+//! implements 0104 §3 (A23)
 
 use scatter_actors::acl::{Acl, READ, ReadKind, Target};
 use scatter_ingest::IngestError;
@@ -402,7 +406,48 @@ enum Inverse {
     Skip(String),
 }
 
-/// Runs a revert of job `reverts` as `actor`, under `job_id` where the runner minted one.
+impl Inverse {
+    /// The inverse, where `who` may write it by itself, and otherwise left as it is with the
+    /// right that is missing (09 §9.5; 0104 A23): an edit for an entity's state or a page's
+    /// text, a move for a move, a deletion for what the job created. An undeletion and a
+    /// hiding are tested where they are made. `target` is what the record was about.
+    async fn allowed<C: GenericClient + Partitions>(
+        self,
+        client: &C,
+        tenant: &str,
+        who: &scatter_actors::evaluate::Effective,
+        target: &str,
+        now: u64,
+    ) -> Result<Self, IngestError> {
+        use crate::authority::{lacks_to_edit, lacks_to_move};
+        use crate::rollback::Subject;
+        let lacks = match &self {
+            Self::Operations(..) => {
+                let subject = Subject::Entity(target.to_string());
+                lacks_to_edit(client, tenant, who, &subject, &[], now).await?
+            }
+            // Its content model comes back with it, without a test of its own (0104 A18).
+            Self::PageText(page, ..) => {
+                lacks_to_edit(client, tenant, who, &Subject::Page(*page), &[], now).await?
+            }
+            Self::MoveBack(page, ns, title, _) => {
+                lacks_to_move(client, tenant, who, *page, (*ns, title), now).await?
+            }
+            Self::Delete(_, own_redirect) => {
+                let may = who.holds("delete") || (*own_redirect && who.holds("delete-redirect"));
+                (!may).then(|| "needs the \"delete\" right".to_string())
+            }
+            Self::Undelete(..) | Self::HidePost | Self::Skip(_) => None,
+        };
+        Ok(match lacks {
+            Some(why) => Self::Skip(format!("taking it back {why}")),
+            None => self,
+        })
+    }
+}
+
+/// Runs a revert of job `reverts` as `actor`, with no more than `authority` leaves them,
+/// under `job_id` where the runner minted one.
 ///
 /// # Errors
 ///
@@ -414,6 +459,7 @@ pub async fn run_revert<C: GenericClient + Partitions>(
     client: &C,
     tenant: &str,
     actor: &str,
+    authority: &crate::authority::Authority,
     reverts: u64,
     job_id: Option<u64>,
     reason: Option<&str>,
@@ -431,10 +477,7 @@ pub async fn run_revert<C: GenericClient + Partitions>(
     }
     let records = records_of(client, tenant, reverts).await?;
     let groups = groups(client, tenant).await?;
-    let who = triplespace_accounts::identity::effective_of(client, tenant, actor)
-        .await
-        .map_err(store_err)?
-        .ok_or_else(|| store_err(format!("`{actor}` has no account on `{tenant}`")))?;
+    let who = crate::authority::submitter(client, tenant, actor, authority).await?;
 
     // The revert job's own record first, in its own unit of work.
     let mut cx = store.begin().await?;
@@ -499,6 +542,13 @@ pub async fn run_revert<C: GenericClient + Partitions>(
         )
         .await
         {
+            Ok(i) => i,
+            Err(e) => {
+                let _ = store.rollback(cx).await;
+                return Err(e);
+            }
+        };
+        let inverse = match inverse.allowed(client, tenant, &who, &target, now()).await {
             Ok(i) => i,
             Err(e) => {
                 let _ = store.rollback(cx).await;

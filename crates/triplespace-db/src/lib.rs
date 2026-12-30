@@ -430,6 +430,10 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0097_rebuild_mark.sql"),
     },
     Migration {
+        name: "0098_job_authority",
+        sql: include_str!("../migrations/0098_job_authority.sql"),
+    },
+    Migration {
         name: "0099_hidden_posts",
         sql: include_str!("../migrations/0099_hidden_posts.sql"),
     },

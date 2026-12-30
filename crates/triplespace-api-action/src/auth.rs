@@ -3,7 +3,7 @@
 //! the cookie attributes a session is sent with.
 
 use axum::http::HeaderMap;
-use scatter_actors::evaluate::Effective;
+use scatter_actors::evaluate::{Effective, Narrowing, Taken};
 use tokio_postgres::GenericClient;
 use triplespace_accounts::identity::{Auth, Identity, resolve};
 use triplespace_accounts::session::COOKIE;
@@ -47,6 +47,9 @@ pub struct Caller {
     pub effective: Effective,
     /// The block the request's address is under (09 §3.5).
     pub address_block: Option<AddressBlocked>,
+    /// What the credential and the blocks on the address leave out of the account's rights,
+    /// for a job the request queues (09 §9.5).
+    pub narrowing: Narrowing,
 }
 
 /// A block on the request's address: one set by hand, or an autoblock.
@@ -90,6 +93,10 @@ impl Caller {
         };
         let r = resolve(client, tenant, auth).await?;
         let mut caller = Self {
+            narrowing: Narrowing {
+                grants: r.identity.credential.as_ref().map(|c| c.grants.clone()),
+                blocks: Vec::new(),
+            },
             identity: r.identity,
             effective: r.effective,
             address_block: None,
@@ -152,11 +159,9 @@ impl Caller {
         }
         let suppression = triplespace_accounts::groups::suppress_group(client, tenant).await?;
         for block in blocks {
-            let taken = |p: &str| match &block.removes {
-                Some(list) => list.iter().any(|r| r == p),
-                None => p != "read",
-            };
-            self.effective.take(taken, &suppression);
+            let taken = Taken(block.removes.clone());
+            self.effective.take(|p| taken.takes(p), &suppression);
+            self.narrowing.blocks.push(taken);
             // A refusal names one: a block set by hand before an autoblock, and among
             // each kind the first found (the tenant's before the farm's and the
             // narrowest range of each; the newest autoblock).

@@ -30,6 +30,57 @@ pub struct Credential {
     pub grants: BTreeSet<String>,
 }
 
+/// What a request had less than its account: the grants of the credential it was made with,
+/// and what each block on its address took. Work done for the request after it was answered,
+/// a queued job's, evaluates the account anew and is narrowed by this (09 §9.5), so that it
+/// reads and does nothing the request could not. Nothing of a request but this is needed for
+/// that: neither the key nor the address is kept.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Narrowing {
+    /// The grants of the credential; `None` for a session or no account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grants: Option<BTreeSet<String>>,
+    /// What each block on the address takes ([`Taken`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<Taken>,
+}
+
+impl Narrowing {
+    /// The narrowest there is: a credential with no grant beside `basic`, which every
+    /// credential has.
+    #[must_use]
+    pub fn least() -> Self {
+        Self {
+            grants: Some(BTreeSet::new()),
+            blocks: Vec::new(),
+        }
+    }
+
+    /// The credential it stands for, for [`Principal::credential`].
+    #[must_use]
+    pub fn credential(&self) -> Option<Credential> {
+        self.grants.clone().map(|grants| Credential { grants })
+    }
+}
+
+/// What one block takes: the permissions it lists, or every one but `read` where it lists
+/// none (09 §3.3).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct Taken(pub Option<Vec<String>>);
+
+impl Taken {
+    /// Whether the block takes the permission.
+    #[must_use]
+    pub fn takes(&self, permission: &str) -> bool {
+        match &self.0 {
+            Some(list) => list.iter().any(|p| p == permission),
+            None => permission != "read",
+        }
+    }
+}
+
 /// What evaluation knows about the actor behind a request, as of a time.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Principal {
@@ -96,7 +147,10 @@ fn observed(permission: &str) {
 /// member reads it whether or not the group holds [`READS_HIDDEN`]; those permissions
 /// count where something **takes them away**. A later variant leaves less.
 // implements 0126 §2 (A72)
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "kebab-case")]
 pub enum HiddenReads {
     /// Whatever its groups read: a session that no block holds back.
     #[default]
@@ -106,6 +160,56 @@ pub enum HiddenReads {
     NotSuppressed(String),
     /// Nothing hidden: one of [`READS_HIDDEN`] is taken away.
     Nothing,
+}
+
+impl HiddenReads {
+    /// Whether what this leaves holds everything `other` leaves, where both read in the same
+    /// groups.
+    fn covers(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::AsItsGroups, _) | (_, Self::Nothing) => true,
+            (Self::NotSuppressed(ours), Self::NotSuppressed(theirs)) => ours == theirs,
+            _ => false,
+        }
+    }
+}
+
+/// What an [`Effective`] reads of what is restricted or hidden, kept beside something that
+/// was made with it: a file is then given to one whose own reading
+/// [covers](Self::covers) it and to nobody else (21 §4.2).
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reading {
+    /// The groups it reads in, its own and those they include by name.
+    pub groups: BTreeSet<String>,
+    /// Whether every group but [`Self::excluded`] counts as well.
+    #[serde(default)]
+    pub every: bool,
+    /// What `"*"` leaves out.
+    #[serde(default)]
+    pub excluded: BTreeSet<String>,
+    /// What a block or the credential leaves of the hidden parts those groups read.
+    pub hidden: HiddenReads,
+}
+
+impl Reading {
+    /// Whether whoever reads this much reads everything that `other` reads. It compares the
+    /// groups, not what is restricted to them at the moment, so that the answer does not
+    /// change with the next restriction.
+    #[must_use]
+    pub fn covers(&self, other: &Self) -> bool {
+        let reads = |group: &String| {
+            self.groups.contains(group) || (self.every && !self.excluded.contains(group))
+        };
+        other.groups.iter().all(reads)
+            && (!other.every
+                || (self.every
+                    && self
+                        .excluded
+                        .iter()
+                        .all(|g| other.excluded.contains(g) || self.groups.contains(g))))
+            && self.hidden.covers(&other.hidden)
+    }
 }
 
 /// The permissions that `prop=deletedrevisions` asks for: a block that removes one, or a
@@ -223,6 +327,18 @@ impl Effective {
                 HiddenReads::NotSuppressed(suppression) => group != suppression,
                 HiddenReads::Nothing => false,
             }
+    }
+
+    /// What it reads of what is restricted or hidden. Only one who holds `read` reads at all,
+    /// which the reading does not say.
+    #[must_use]
+    pub fn reading(&self) -> Reading {
+        Reading {
+            groups: self.groups.union(&self.reads_as).cloned().collect(),
+            every: self.reads_every,
+            excluded: self.reads_excluded.clone(),
+            hidden: self.hidden_reads.clone(),
+        }
     }
 
     /// Takes permissions away, as a block found after evaluation does, that of the request's
@@ -516,6 +632,66 @@ mod tests {
             GroupRegistry::default_registry(),
             GrantRegistry::default_registry(),
         )
+    }
+
+    /// 21 §4.2; 0126 A78: one reading covers another where nothing the other reads is kept
+    /// from it.
+    #[test]
+    fn a_reading_covers_no_wider_one() {
+        let of = |groups: &[&str], hidden: HiddenReads| Reading {
+            groups: groups.iter().map(|g| (*g).to_string()).collect(),
+            hidden,
+            ..Reading::default()
+        };
+        let not = |g: &str| HiddenReads::NotSuppressed(g.to_string());
+        let full = of(&["user", "sysop"], HiddenReads::AsItsGroups);
+        let viewing = of(&["user", "sysop"], not("suppress"));
+        let basic = of(&["user", "sysop"], HiddenReads::Nothing);
+        let plain = of(&["user"], HiddenReads::AsItsGroups);
+        for (wide, narrow) in [(&full, &viewing), (&viewing, &basic), (&full, &plain)] {
+            assert!(wide.covers(narrow) && wide.covers(wide));
+            assert!(!narrow.covers(wide), "{narrow:?} {wide:?}");
+        }
+        // The suppression group was another when the one was read.
+        assert!(!viewing.covers(&of(&["user"], not("oversight"))));
+        // `"*"` is every group but the two it leaves out.
+        let every = Reading {
+            every: true,
+            excluded: ["owner".to_string(), "suppress".to_string()].into(),
+            ..of(&["user", "read-all"], HiddenReads::AsItsGroups)
+        };
+        assert!(every.covers(&full) && !full.covers(&every));
+        assert!(!every.covers(&of(&["owner"], HiddenReads::AsItsGroups)));
+        let less = Reading {
+            excluded: ["owner".to_string()].into(),
+            ..every.clone()
+        };
+        assert!(less.covers(&every) && !every.covers(&less));
+        // As it is kept.
+        let kept = serde_json::to_string(&viewing).unwrap();
+        assert_eq!(serde_json::from_str::<Reading>(&kept).unwrap(), viewing);
+    }
+
+    /// 09 §9.5: what is kept of a request names no permission it had, only what it lacked.
+    #[test]
+    fn a_narrowing_is_kept() {
+        let n = Narrowing {
+            grants: Some(["editpage".to_string()].into()),
+            blocks: vec![Taken(None), Taken(Some(vec!["edit".into()]))],
+        };
+        let kept = serde_json::to_value(&n).unwrap();
+        assert_eq!(
+            kept,
+            serde_json::json!({"grants": ["editpage"], "blocks": [null, ["edit"]]})
+        );
+        assert_eq!(serde_json::from_value::<Narrowing>(kept).unwrap(), n);
+        assert_eq!(
+            serde_json::to_value(Narrowing::default()).unwrap(),
+            serde_json::json!({})
+        );
+        assert!(serde_json::from_str::<Narrowing>(r#"{"until": 3}"#).is_err());
+        assert!(!n.blocks[0].takes("read") && n.blocks[0].takes("move"));
+        assert!(n.blocks[1].takes("edit") && !n.blocks[1].takes("move"));
     }
 
     #[test]

@@ -467,14 +467,12 @@ async fn writable<C: Partitions + tokio_postgres::GenericClient>(
     db: &C,
     tenant: &str,
     actor: &str,
+    authority: &crate::authority::Authority,
     pages: Vec<Page>,
     now: u64,
 ) -> Result<(Vec<Page>, Vec<(usize, String)>), IngestError> {
     // As a Nuke does: an actor with no account on the tenant runs nothing.
-    let who = triplespace_accounts::identity::effective_of(db, tenant, actor)
-        .await
-        .map_err(|e| IngestError::Store(e.to_string()))?
-        .ok_or_else(|| IngestError::Store(format!("`{actor}` has no account on `{tenant}`")))?;
+    let who = crate::authority::submitter(db, tenant, actor, authority).await?;
     let stand = standings(db, tenant, &who, &pages, now)
         .await
         .map_err(IngestError::Store)?;
@@ -1055,6 +1053,7 @@ pub async fn run_request<C: Partitions + tokio_postgres::GenericClient>(
     db: &C,
     tenant: &str,
     actor: &str,
+    authority: &crate::authority::Authority,
     request: &ImportRequest,
     job_id: Option<u64>,
     pages: Vec<Page>,
@@ -1063,7 +1062,7 @@ pub async fn run_request<C: Partitions + tokio_postgres::GenericClient>(
     progress: &mut (dyn FnMut(Stage) + Send),
 ) -> Result<ImportReport, IngestError> {
     // What the importer may not write is left out and listed (0008 §9.4, A56).
-    let (pages, refused) = writable(db, tenant, actor, pages, now).await?;
+    let (pages, refused) = writable(db, tenant, actor, authority, pages, now).await?;
     // The source wiki as the file describes it, with what the operator added (0090 A8).
     // Read first: a zone the tz database does not have stops the job before it writes
     // anything, the issuer's accounts included (13 §5.16).

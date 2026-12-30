@@ -101,7 +101,8 @@ pub async fn sweep(app: &App, now: SystemTime) -> Result<Vec<(String, Swept)>, S
 /// A20, A25): those of a finished job whose finish record names another export epoch than
 /// the tenant's is now. A file whose job has not finished is left: its job reads the
 /// epoch it will record, and `GET /export/{id}` refuses a file from before an erasure
-/// whether or not this has met it. Returns how many it removed.
+/// whether or not this has met it. What stands beside a file goes with it. Returns of how
+/// many jobs it removed the file.
 ///
 /// # Errors
 ///
@@ -115,18 +116,15 @@ pub async fn void_exports<C: scatter_log_postgres::PgClient>(
     let scope = scatter_blob::Scope::tenant(tenant).map_err(|e| e.to_string())?;
     let now = triplespace_projections::export_epoch::current(client, tenant).await?;
     let mut listing = blobs.list(&scatter_blob::Prefix::jobs(&scope));
-    let mut kept = Vec::new();
+    let mut kept = std::collections::BTreeSet::new();
     while let Some(entry) = listing.next().await {
-        if let Some(key) = entry.map_err(|e| e.to_string())?.key {
-            kept.push(key);
+        if let Some(scatter_blob::Key::Job { job, .. }) = entry.map_err(|e| e.to_string())?.key {
+            kept.insert(job);
         }
     }
     let mut removed = 0;
-    for key in kept {
-        let scatter_blob::Key::Job { job, .. } = &key else {
-            continue;
-        };
-        let Ok(id) = i64::try_from(*job) else {
+    for job in kept {
+        let Ok(id) = i64::try_from(job) else {
             continue;
         };
         let Some(held) = triplespace_projections::queries::jobs::held(client, tenant, id)
@@ -143,7 +141,10 @@ pub async fn void_exports<C: scatter_log_postgres::PgClient>(
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0);
         if held.status == "finished" && read != now {
-            blobs.delete(&key).await.map_err(|e| e.to_string())?;
+            blobs
+                .delete_prefix(&scatter_blob::Prefix::job(&scope, job))
+                .await
+                .map_err(|e| e.to_string())?;
             removed += 1;
         }
     }

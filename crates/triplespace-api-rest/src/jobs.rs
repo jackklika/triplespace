@@ -17,6 +17,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use serde_json::{Value, json};
 use triplespace_api_action::App;
+use triplespace_api_action::auth::Caller;
 use triplespace_api_action::forwarded::Origin;
 use triplespace_api_action::http_cache::{self, Class};
 use triplespace_api_ingest::jobs::{QueuedJob, queued_one_shown, queued_shown};
@@ -433,6 +434,7 @@ use scatter_ingest::job::Job;
 use scatter_ingest::write::Attestation;
 use scatter_projection::Backend as _;
 use triplespace_api_action::edit::now_micros;
+use triplespace_api_ingest::authority::Authority;
 use triplespace_api_ingest::jobs::{self, Kind, Submission};
 
 /// A job's row, as the actions need it.
@@ -489,11 +491,13 @@ async fn find_job<C: scatter_log_postgres::PgClient>(
     }
 }
 
-/// Queues a revert of `reverts` as `actor`; the revert job's ID.
+/// Queues a revert of `reverts` as `actor`, with no more than `caller` may do; the revert
+/// job's ID.
 async fn queue_revert(
     app: &App,
     tenant: &str,
     actor: &str,
+    caller: &Caller,
     reverts: u64,
     reason: Option<&str>,
 ) -> Result<u64, Box<Response>> {
@@ -509,6 +513,7 @@ async fn queue_revert(
             params,
             payload: None,
             actor: actor.to_string(),
+            authority: Authority::of(&caller.narrowing, "ts-revertjob"),
         },
     )
     .await
@@ -578,7 +583,7 @@ pub async fn reject(
         );
     }
     let revert_job = if revert {
-        match queue_revert(&app, &tenant, &actor, job_id, Some(&reason)).await {
+        match queue_revert(&app, &tenant, &actor, &ctx.caller, job_id, Some(&reason)).await {
             Ok(j) => Some(j),
             Err(r) => return *r,
         }
@@ -666,7 +671,7 @@ pub async fn revert(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|r| !r.is_empty());
-    match queue_revert(&app, &tenant, &actor, job_id, reason).await {
+    match queue_revert(&app, &tenant, &actor, &ctx.caller, job_id, reason).await {
         Ok(r) => ok(
             &headers,
             &json!({"job": r, "status": "queued", "reverts": job_id, "links": {"page": format!("/wiki/Special:Jobs/{r}")}}),
