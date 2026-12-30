@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-26
-- **Updated:** 2026-12-30 (A131)
+- **Updated:** 2026-12-30 (A132)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0004](0004-identity-clusters-and-equivalence.md), [0007](0007-actor-identity.md), [0009](0009-keyed-entity-types-and-domain.md), [0014](0014-caches-and-search.md)
 
@@ -1225,3 +1225,12 @@ Replaced text: 01 §5.2.
 - **Summary:** Among records of one append time, a rebuild replays a partition before those whose records depend on it, and tells which that is from the partitions' names: the instance's before every tenant's, and among those of each the settings, the accounts, the `log`, what was loaded (mirrors, entity sources) and what was made here. A116 gave that order to some of the instance's partitions and left the rest to the order of their IDs, which are random. Where a tenant's `pages` had the smaller ID than its `log`, a page moved away and then back over the redirect it had left stopped the rebuild: the move was replayed before the deletion of the redirect, and two pages held one title. 0126 A64 had put a tenant's sources last, for a load's start in the `log`; they now stand where the instance's mirrors do, after the `log` still, so one rule covers both. The chapter said that a pre-pass over the ACLs kept the title index safe from any order; there was none. It also said that large tables are rebuilt aside and swapped in, which is designed and not built: the views are emptied first, and a rebuild that stops leaves them short of the log, with every tenant answered 421 where it stopped early. The command could not then be run again: it read the farm from the views it had emptied and answered that the database held no instance, so it reads it from the log now, as `status` does. Its error says what state it left, which partitions are behind, and what to run, and a restore's says to restore again. Whether the old views should stand until the replay succeeds is Q13. Chapter text: 03 §6.1.
 
 Replaced text: 03 §6.1.
+
+### A132. A bootstrap load lets other writers in between its blocks
+
+- **Date:** 2026-12-30
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-30; unconfirmed
+- **Change:** amends §9 (A82, A83)
+- **Summary:** The blocks of a bootstrap load hold the partition by an advisory lock they share, taken before a block is given its offsets, and every append takes the same lock alone, in the statement that locks the partition's row. A82 had the blocks lock nothing, there being, it took, no other writer. There is one: a takedown (0126 A71), or a fetch of one entity, while a load of hours runs. Its record took an offset a block in flight had been given: in each of three runs of the test the load stopped, by a deadlock Postgres broke or by two records at one offset, and a deadlock can end the takedown instead. The row's own lock cannot order them: a block's records reference the row, and Postgres lets one reference after another pass a transaction that waits to lock it. With the lock, a writer waits for the blocks in flight and no longer, the next block waits for it and takes up the offsets and the tree where it left them, and the load goes on. The load leaves out the held entities (0126 A71) and each entity another writer wrote since the load began, whose state was read from upstream after the dump was made; a sync's version cursor does as much. One block at a time had taken no notice of either, and wrote the dump's state after the later one. A block after another writer's records composes what that writer left uncomposed, as an append does (0083 A9). Why the append takes both locks: a lock that only some writers took would leave the others to the row's. It costs no round trip. The alternative was for the load to stop where another writer had been, and for its rerun to go on as a sync, which is far slower for what is left of a large dump. Each block costs three small queries more, whatever its size. Chapter text: 03 §2.1; 05 §3.8.
+
+Replaced text: none.

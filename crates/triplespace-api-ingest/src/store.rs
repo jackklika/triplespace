@@ -610,7 +610,7 @@ impl IngestStore for PgIngest {
     }
 
     async fn partition_size(&self, cx: &mut PgCx, partition: u64) -> Result<u64, IngestError> {
-        Ok(log::head(&*cx, partition).await?.size)
+        Ok(log::size(&*cx, partition).await?)
     }
 
     async fn append_many(
@@ -643,6 +643,19 @@ impl IngestStore for PgIngest {
 
     fn concurrent_blocks(&self) -> bool {
         true
+    }
+
+    async fn share_partition(&self, cx: &mut PgCx, partition: u64) -> Result<(), IngestError> {
+        Ok(log::share_partition(&*cx, partition).await?)
+    }
+
+    async fn frontier(
+        &self,
+        cx: &mut PgCx,
+        partition: u64,
+        size: u64,
+    ) -> Result<scatter_log::tree::Frontier, IngestError> {
+        Ok(scatter_log_postgres::merkle::frontier(&*cx, partition, size).await?)
     }
 
     async fn write_sealed(

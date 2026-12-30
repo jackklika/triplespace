@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-18
-- **Updated:** 2026-12-30 (A70)
+- **Updated:** 2026-12-30 (A71)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0013](0013-postgres-storage.md), [0023](0023-moderation.md), [0039](0039-files-and-media.md), [0119](0119-the-shared-cache-in-valkey.md)
 
@@ -630,3 +630,12 @@ Replaced text: 03 §9.10.
 - **Summary:** A history says that something was erased wherever it showed the thing and nowhere else: a revision, a post or a log event keeps its row, an uploaded version its place in its file's history, and a record that no list showed gains no row by its erasure. The review of 2026-12-29 found that erasing an upload's record left a row in `view.activity` that a rebuild did not write. A66 had already closed it, by asking of an erased record what the table asks of any, and its migration deleted the rows written before; this entry states the rule behind it, so that a payload added later is judged by it. The alternative was a row for every upload, which would put each new version of a file into its page's history and recent changes, where MediaWiki shows the version's dummy revision; that is a change to the feed and not to erasure, and is not made here. The tests of the upload routes compared a rebuild with the three file tables once; they now compare every view the moderation tests compare, the activity table and the file tables among them, after the erasure of a version, of its page whole, and of a version whose page was moved since, and each fails with A66's condition taken out. The order in which a rebuild replays a tenant's partitions, which A64 changed for its sources, is one rule for all of them in 0013 A131. Chapter text: 01 §5.3; 03 §9.11.
 
 Replaced text: none.
+
+### A71. A takedown holds in a load that is running
+
+- **Date:** 2026-12-30
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-30; unconfirmed
+- **Change:** extends §2
+- **Summary:** The first load of a provider's mirror, in bootstrap mode, honours the holds. A64 had every writer look at them, and this one did not. A hold written before the load was honoured already: the partition is then not empty, and the load runs as a sync. One written while the load ran was not. With one block written at a time the takedown was answered and the load wrote the entity all the same, where the dump came to it later or named it again. With several, the default, the takedown stopped the load, by a deadlock that could as well have ended the takedown or by two records at one offset (0013 A132). Now a takedown waits for the blocks being written and no longer, and each block after it reads which of its entities are held, in one query for the block, and leaves them out, counted unchanged, as a sync does (0006 A66). What the adapter refused about a held key is taken out of the load's job record too, since it can quote the entity (A58). How the load goes on after another writer's records is 0013 A132. What remains: a refusal in the record of a job that ended before the takedown stays there until that record is erased by itself (A32). Changed: 01 §5.4; 05 §3.8.
+
+Replaced text: 01 §5.4, "so its first load runs as a sync and not in bootstrap mode ([05] §3.8)".

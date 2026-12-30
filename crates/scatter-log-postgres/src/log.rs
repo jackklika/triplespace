@@ -5,7 +5,7 @@
 //! caller's: that is how the write path appends a record and applies its projections
 //! atomically (0013 §7). Reads run on whichever it holds.
 //!
-//! An append locks the partition's row (`FOR UPDATE`), takes `next_offset`, inserts the
+//! An append locks the partition ([`lock_partition`]), takes `next_offset`, inserts the
 //! record and its Merkle nodes, and advances the offset; a rollback releases it, so
 //! offsets stay gapless (0006 §3). The tree nodes an append completes, and the new root,
 //! come from the partition's [`Frontier`], which a writer carries in a [`Frontiers`]
@@ -297,14 +297,45 @@ async fn fill_log_ids<'d, C: PgClient>(
     Ok(())
 }
 
-/// Locks a partition's row until the transaction ends, as an append does: a check made
-/// after it sees every record appended before its own write (0006 §8, A46).
+/// Locks a partition until the transaction ends, as an append does: a check made
+/// after it sees every record appended before its own write (0006 §8, A46). The lock is the
+/// partition's row, and an advisory lock taken before it, which the blocks of a bootstrap
+/// load share ([`share_partition`]).
 ///
 /// # Errors
 ///
 /// No such partition, or the database fails.
 pub async fn lock_partition<C: PgClient>(client: &C, partition: u64) -> Result<(), StoreError> {
     partition_row(client, partition, true).await.map(|_| ())
+}
+
+/// Takes a partition for a block of a bootstrap load, beside the load's other blocks, until
+/// the transaction ends (0013 §9, A132): a [`lock_partition`] waits for the blocks that hold
+/// it so, and a block that asks after one that waits waits for it. The row's own lock would
+/// give neither: the blocks' records reference the row, and Postgres lets one reference
+/// after another pass a transaction that waits to lock it.
+///
+/// # Errors
+///
+/// When the database fails.
+pub async fn share_partition<C: PgClient>(client: &C, partition: u64) -> Result<(), StoreError> {
+    client
+        .execute(
+            "SELECT pg_advisory_xact_lock_shared(hashtext('log.partition'), hashint8($1))",
+            &[&partition_to_db(partition)],
+        )
+        .await
+        .map_err(|e| storage_error(&e))?;
+    Ok(())
+}
+
+/// How many records a partition holds: its next offset.
+///
+/// # Errors
+///
+/// No such partition, or the database fails.
+pub async fn size<C: PgClient>(client: &C, partition: u64) -> Result<u64, StoreError> {
+    Ok(partition_row(client, partition, false).await?.size)
 }
 
 /// The offset of a key's record with a revision ID (header field 7), read through the
@@ -366,13 +397,20 @@ fn joined_records(rows: &[tokio_postgres::Row]) -> Result<Vec<(u64, Record)>, St
     Ok(records)
 }
 
+/// A partition's row, locked where `lock` is set ([`lock_partition`]). The advisory lock is
+/// taken in the statement that locks the row, before the row and with no round trip more:
+/// the row is then read as the last writer left it, `FOR UPDATE` following it to its newest
+/// version.
 async fn partition_row<C: PgClient>(
     client: &C,
     partition: u64,
     lock: bool,
 ) -> Result<PartitionRow, StoreError> {
     let sql = if lock {
-        "SELECT next_offset, segment_k, tenant, name, integrity, hash FROM log.partition WHERE partition = $1 FOR UPDATE"
+        "SELECT next_offset, segment_k, tenant, name, integrity, hash FROM log.partition
+          WHERE partition = $1
+            AND pg_advisory_xact_lock(hashtext('log.partition'), hashint8($1)) IS NOT NULL
+            FOR UPDATE"
     } else {
         "SELECT next_offset, segment_k, tenant, name, integrity, hash FROM log.partition WHERE partition = $1"
     };

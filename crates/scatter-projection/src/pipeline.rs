@@ -389,11 +389,12 @@ impl<B: Backend> Pipeline<B> {
         self.apply_loaded_many(backend, cx, records, budget).await
     }
 
-    /// [`Self::apply_inline_many`] for a load into a partition nothing else writes, as
-    /// several units of work at once write a bootstrap load's blocks (0013 A82): no
-    /// record's composition can have been left behind there, so the right to compose
-    /// the partition is neither needed nor taken, and the units do not wait on each
-    /// other for it.
+    /// [`Self::apply_inline_many`] for records that follow a load's own in a partition the
+    /// load holds, as several units of work at once write a bootstrap load's blocks (0013
+    /// A82, A132): no record's composition can have been left behind before them, so the
+    /// right to compose the partition is neither needed nor taken, and the units do not wait
+    /// on each other for it. Records that follow another writer's are
+    /// [`Self::apply_inline_many`]'s.
     ///
     /// # Panics
     ///

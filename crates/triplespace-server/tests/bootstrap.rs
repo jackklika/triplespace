@@ -8,9 +8,20 @@
 //! flight leaves a prefix of whole blocks, which a rerun completes.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
+use futures_util::FutureExt as _;
+use scatter_ingest::{Attestation, SyncItem};
+use scatter_projection::{Backend as _, Pipeline};
+use scatter_providers::Registry;
+use scatter_wikibase_changeset::{JobHeader, Mode, Upstream};
+use scatter_wikibase_model::entity::Entity;
+use scatter_wikibase_model::id::EntityId;
 use tokio_postgres::{Config, NoTls};
-use triplespace_cli::{instance, status, sync};
+use triplespace_api_ingest::PgIngest;
+use triplespace_api_ingest::erasure::{Asked, erase_mirror};
+use triplespace_cli::{common, instance, status, sync};
 
 const HOST: &str = "reader.example";
 
@@ -230,7 +241,7 @@ async fn a_bootstrap_load_writes_what_a_sync_writes_over_postgres() {
 /// count, the records sit at offsets 0 to the next offset, every leaf is its record's, every
 /// level of the tree has the nodes a tree of that many leaves has, and every projection has
 /// applied exactly the records there are.
-async fn assert_prefix(database: &str) -> u64 {
+async fn assert_log(database: &str) -> u64 {
     let one = |sql: String| async move { rows(database, &sql).await.remove(0) };
     let size: u64 =
         one("SELECT next_offset FROM log.partition WHERE name = 'mirror/librarybase'".into())
@@ -287,10 +298,18 @@ async fn assert_prefix(database: &str) -> u64 {
         positions.is_empty() || positions == [size.to_string()],
         "every projection at {size}: {positions:?}"
     );
-    let sources =
-        one("SELECT count(*) FROM view.entity_source WHERE graph = 'mirror/librarybase'".into())
-            .await;
-    assert_eq!(sources, size.to_string(), "an entity source per record");
+    size
+}
+
+/// [`assert_log`] of a mirror every record of which is another entity's state.
+async fn assert_prefix(database: &str) -> u64 {
+    let size = assert_log(database).await;
+    let sources = rows(
+        database,
+        "SELECT count(*) FROM view.entity_source WHERE graph = 'mirror/librarybase'",
+    )
+    .await;
+    assert_eq!(sources, [size.to_string()], "an entity source per record");
     size
 }
 
@@ -431,5 +450,279 @@ async fn a_failed_block_leaves_a_prefix_of_whole_blocks() {
             rows(&whole, &sql).await,
             "{what}"
         );
+    }
+}
+
+/// The item `LBQ{q}` as the adapter gives it from a dump: a label and a statement, as
+/// [`generated`]'s items have.
+fn state(q: u32) -> SyncItem {
+    let site = format!("site{q}.example");
+    let mut entity = Entity::from_value(serde_json::json!({
+        "type": "item", "id": format!("Q{q}"),
+        "labels": {"en": {"language": "en", "value": site}},
+        "claims": {"P1": [{"type": "statement", "rank": "normal",
+            "id": format!("Q{q}$00000000-0000-0000-0000-{q:012X}"),
+            "mainsnak": {"snaktype": "value", "property": "P1", "datatype": "string",
+                "datavalue": {"value": site, "type": "string"}}}]},
+    }))
+    .unwrap()
+    .entity;
+    entity.id = lb(q);
+    SyncItem::State {
+        entity: Box::new(entity),
+        upstream: Upstream::revision(u64::from(q), Some("2026-10-01T00:00:00Z")),
+        upstream_id: None,
+        upstream_aliases: Vec::new(),
+    }
+}
+
+/// The item `Q{q}` of Librarybase's, by its ID here.
+fn lb(q: u32) -> EntityId {
+    EntityId::parse(&format!("LBQ{q}")).unwrap()
+}
+
+/// A store and a pipeline of the instance at `database`, over a pool of their own, and its
+/// operator's key.
+async fn store_of(database: &str) -> (PgIngest, Pipeline<PgIngest>, String) {
+    let config: Config = database.parse().unwrap();
+    let (client, connection) = config.connect(NoTls).await.unwrap();
+    tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    let farm = common::farm_of(&client).await.unwrap();
+    let (store, pipeline) = common::store_sized(database, &farm, 8).unwrap();
+    (store, pipeline, farm.operator().to_string())
+}
+
+/// Takes `Q{q}` of the instance's mirror down, as `POST /entity/{id}/mirror/erase` does, in
+/// a unit of work of its own; whether the mirror held a record of it.
+async fn taken_down(database: &str, q: u32) -> Result<bool, String> {
+    let (store, pipeline, operator) = store_of(database).await;
+    let mut cx = store.begin().await.map_err(|e| e.to_string())?;
+    let taken = erase_mirror(
+        &store,
+        &pipeline,
+        &mut cx,
+        Registry::default_registry(),
+        "reader",
+        &lb(q),
+        &Asked {
+            parts: None,
+            reason: "legal".into(),
+            authority: "notice:1".into(),
+            comment: None,
+            actor: &operator,
+            now: NOW,
+        },
+    )
+    .await;
+    match taken {
+        Ok(taken) => {
+            store.commit(cx).await.map_err(|e| e.to_string())?;
+            Ok(taken.erased.is_some())
+        }
+        Err(e) => {
+            let _ = store.rollback(cx).await;
+            Err(e.to_string())
+        }
+    }
+}
+
+/// Writes a later state of `Q{q}` than a dump's [`state`] into the instance's mirror, as a
+/// job that fetches it does. What a server composes after the commit is left undone, as by
+/// one that stops there (0083 A9): whoever writes the partition next composes it.
+async fn fetched(database: &str, q: u32) -> Result<(), String> {
+    let (store, pipeline, operator) = store_of(database).await;
+    store.compose_after_commit(Pipeline::new());
+    let mut item = state(q);
+    if let SyncItem::State { upstream, .. } = &mut item {
+        *upstream = Upstream::revision(LATEST, Some("2026-10-02T00:00:00Z"));
+    }
+    let mut header = JobHeader::mirror("librarybase", "20261002", Mode::Upsert);
+    header.source = "fetch".into();
+    scatter_ingest::run_sync(
+        &store,
+        &pipeline,
+        header,
+        Attestation::by(&operator),
+        [item],
+        1000,
+        Registry::default_registry(),
+        NOW,
+        1,
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+const NOW: u64 = 1_790_000_000_000_000;
+const LATEST: u64 = 1_000_000;
+
+/// The dump of a load others write beside: items one after another; once forty have been
+/// read, a takedown of the first of them, a takedown of one still to come and a fetch of
+/// another still to come; more items until the three are answered; then those three, a
+/// refusal that quotes the second, another refusal, and more items. What waits for the
+/// load is what the items run out on, at [`Self::MOST`].
+struct Interrupted {
+    database: String,
+    next: u32,
+    beside: Option<tokio::task::JoinHandle<()>>,
+    over: bool,
+    tail: std::vec::IntoIter<SyncItem>,
+    /// How many items had been read when the three were answered as they should be.
+    answered: Arc<AtomicU32>,
+}
+
+impl Interrupted {
+    const FIRST: u32 = 1001;
+    const LATER: u32 = 900_001;
+    const FETCHED: u32 = 900_002;
+    const MOST: u32 = 20_000;
+    const TAIL: u32 = 60;
+
+    fn new(database: &str) -> Self {
+        let mut tail = vec![
+            state(Self::LATER),
+            state(Self::FIRST),
+            state(Self::FETCHED),
+            SyncItem::Rejected {
+                upstream_id: format!("Q{}", Self::LATER),
+                reason: "`site900001.example` is no name".into(),
+            },
+            SyncItem::Rejected {
+                upstream_id: "Q5".into(),
+                reason: "not a name".into(),
+            },
+        ];
+        tail.extend((1..=Self::TAIL).map(|i| state(950_000 + i)));
+        Self {
+            database: database.into(),
+            next: 0,
+            beside: None,
+            over: false,
+            tail: tail.into_iter(),
+            answered: Arc::default(),
+        }
+    }
+}
+
+impl Iterator for Interrupted {
+    type Item = SyncItem;
+
+    fn next(&mut self) -> Option<SyncItem> {
+        if self.next == 40 {
+            let database = self.database.clone();
+            self.beside = Some(tokio::spawn(async move {
+                assert_eq!(taken_down(&database, Self::FIRST).await, Ok(true));
+                assert_eq!(taken_down(&database, Self::LATER).await, Ok(false));
+                assert_eq!(fetched(&database, Self::FETCHED).await, Ok(()));
+            }));
+        }
+        if let Some(task) = self.beside.take_if(|t| t.is_finished()) {
+            self.over = true;
+            if matches!(task.now_or_never(), Some(Ok(()))) {
+                self.answered.store(self.next, Ordering::SeqCst);
+            }
+        }
+        if self.over || self.next == Self::MOST {
+            return self.tail.next();
+        }
+        self.next += 1;
+        Some(state(1000 + self.next))
+    }
+}
+
+/// A takedown made while a mirror's first load runs (01 §5.4; 0126 A71) is answered while
+/// it runs, and holds in what the load has still to write: the load goes on after it, one
+/// block at a time or several, and leaves out the entity it had written, which the dump
+/// lists again, the one it had yet to come to, and what the adapter said of that one. So
+/// it is with any other write (0013 A132): the later state a fetch wrote meanwhile is not
+/// followed by the dump's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_takedown_during_a_load_is_answered_and_holds() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    for writers in [1, 4] {
+        let database = created(&format!("tsbootstrap_held_{writers}")).await;
+        let (store, pipeline, operator) = store_of(&database).await;
+        let items = Interrupted::new(&database);
+        let answered = Arc::clone(&items.answered);
+        let outcome = Box::pin(scatter_ingest::run_bootstrap(
+            &store,
+            &pipeline,
+            JobHeader::mirror("librarybase", "20261001", Mode::Upsert),
+            Attestation::by(&operator),
+            Registry::default_registry(),
+            NOW,
+            7,
+            writers,
+            |prepare| items.map(move |item| prepare.item(item)),
+        ))
+        .await
+        .unwrap_or_else(|e| panic!("{writers} at once: the load ends: {e}"));
+        let read = answered.load(Ordering::SeqCst);
+        assert!(
+            (40..Interrupted::MOST).contains(&read),
+            "{writers} at once: what comes beside the load is answered while it runs: {read}"
+        );
+        let written = u64::from(read + Interrupted::TAIL);
+        assert_eq!(
+            (
+                outcome.counts.created,
+                outcome.counts.unchanged,
+                outcome.counts.rejected
+            ),
+            (written, 4, 1),
+            "{writers} at once"
+        );
+        // The records are the items, the first one's erased, the state the fetch wrote, the
+        // erasure and two holds.
+        let mirror =
+            |what: &str| format!("SELECT {what} FROM log.record WHERE partition = {MIRROR}");
+        assert_eq!(
+            rows(&database, &mirror("count(*) || '|' || count(key)")).await,
+            [format!("{}|{}", written + 4, written + 1)]
+        );
+        assert_eq!(assert_log(&database).await, written + 4);
+        let of =
+            |q: u32| mirror("\"offset\", erased <> 0") + &format!(" AND key = 'LBQ{q}' ORDER BY 1");
+        assert_eq!(rows(&database, &of(Interrupted::FIRST)).await, ["0|t"]);
+        assert_eq!(
+            rows(&database, &of(Interrupted::LATER)).await,
+            Vec::<String>::new()
+        );
+        let shown = "SELECT entity_id, upstream_version FROM view.entity_source
+             WHERE entity_id IN ('LBQ1001', 'LBQ900001', 'LBQ900002')";
+        assert_eq!(
+            rows(&database, shown).await,
+            [format!("LBQ900002|{LATEST}")]
+        );
+        // Nothing in any partition says the later one's name; the other refusal stands.
+        let said = |what: &str| {
+            format!("SELECT count(*) FROM log.record WHERE position('{what}'::bytea IN body) > 0")
+        };
+        assert_eq!(rows(&database, &said("site900001")).await, ["0"]);
+        assert_eq!(rows(&database, &said("Q5: not a name")).await, ["1"]);
+        // A rebuild gives the same views.
+        let views: Vec<String> = compared().into_iter().skip(3).map(|(_, sql)| sql).collect();
+        let mut before = Vec::new();
+        for sql in &views {
+            before.push(rows(&database, sql).await);
+        }
+        status::rebuild(status::Target {
+            database: database.clone(),
+        })
+        .await
+        .expect("rebuild");
+        for (sql, rows_before) in views.iter().zip(before) {
+            assert_eq!(
+                rows(&database, sql).await,
+                rows_before,
+                "after the rebuild: {sql}"
+            );
+        }
     }
 }

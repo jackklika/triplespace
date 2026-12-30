@@ -692,7 +692,8 @@ async fn load_bootstrapped(
             args.writers
         );
     }
-    let outcome = run_bootstrap(
+    // Boxed: too large to hold inline.
+    let outcome = Box::pin(run_bootstrap(
         store,
         pipeline,
         header,
@@ -702,7 +703,7 @@ async fn load_bootstrapped(
         args.batch.max(1),
         args.writers.max(1),
         items,
-    )
+    ))
     .await
     .context("bootstrap")?;
     let latest = Some(tally.latest.load(Ordering::Relaxed)).filter(|t| *t > 0);
