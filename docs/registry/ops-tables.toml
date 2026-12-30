@@ -114,7 +114,7 @@ why = "The update stream's epoch, horizon and fill state per tenant (03 §4.11).
 [[table]]
 name = "visibility_epoch"
 holds = []
-why = "A counter per tenant, part of every cache key, moved when what a reader may see changes (03 §9.6)."
+why = "Two counters per tenant, each part of cache keys: the visibility epoch, moved when what a reader may see of the whole tenant changes (03 §9.6), and the L0 epoch, moved by every ACL and every erasure (03 §12.2)."
 
 [[table]]
 name = "cache_epoch"

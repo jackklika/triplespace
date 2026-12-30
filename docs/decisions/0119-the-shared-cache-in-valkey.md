@@ -2,7 +2,7 @@
 
 - **Status:** Accepted with proposed amendment (A12, A13)
 - **Date:** 2026-12-13
-- **Updated:** 2026-12-29 (A16)
+- **Updated:** 2026-12-29 (A17)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0014](0014-caches-and-search.md), [0033](0033-backend-stack.md), [0056](0056-security-model.md), [0057](0057-web-tier.md)
 
@@ -223,5 +223,16 @@ Replaced text: 03 §9.6.
 
 - **Date:** 2026-12-29
 - **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-29; unconfirmed
-- **Change:** extends §4
+- **Change:** extends §4; amends §6
 - **Summary:** A `read` restriction on a page, an entity, a set, a namespace, a graph or the tenant queues `suggest:{tenant}`, where A11 and A15 had only an erasure queue it. The restriction makes every list kept before it unreachable, and L1 kept the list with the hidden title or terms until its 60 seconds passed. The deletion of one page or entity did not make them unreachable, since it is in no reader's index (A9), so a list's `{vis}` takes the tenant's L0 epoch, as `th:` and `tp:` do, in place of its visibility epoch. Decided in 0126 A52. Chapter text: 03 §9.4; 03 §9.6 step 2.
+
+Replaced text: 03 §9.4.
+
+### A17. An erasure moves the epoch in a suggestion list's key
+
+- **Date:** 2026-12-29
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-29; unconfirmed
+- **Change:** amends §6
+- **Summary:** An erasure makes every suggestion list of its tenant unreachable in its own unit of work, since it moves the tenant's L0 epoch (0014 A52), which A16 put in the lists' keys. Until now nothing an erasure moved was in such a key, so a list kept before one still answered with what was erased until L1's consumer had read the `suggest:` tag of A11 and A15 (0126 Q17); the tag is still queued, so that the bytes leave memory. The epoch in the key is the one the reader's index was read under, which the request reads before it looks in L1, so a list computed after an erasure is never kept under a key from before it that is still asked for, and the route sends no query for the epoch. The form of the key and the pattern the tag deletes by are unchanged: `-{epoch}`, or `h` and the hash of the index with the epoch. Lists kept with the visibility epoch when a server is upgraded lapse within their 60 seconds. Decided in 0126 A56. Chapter text: 03 §9.4, §9.6 step 2, §12.1.
+
+Replaced text: 03 §9.6.

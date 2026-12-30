@@ -987,13 +987,14 @@ mod run {
 /// in the order of [`handlers`], and then does itself what follows from what they
 /// changed: the generation of every subject bumped and its tags queued, each record's
 /// own among them, so that L1 deletes the record's `d:` keys by it and the erased bytes
-/// leave memory rather than wait out the TTL (03 §9.6 items 1 to 3; 0014 §5); an
-/// entity's public form queued for the update stream (item 6); and the tables this unit
-/// of work left old row versions in queued for the erasure worker's `VACUUM`
-/// (`crate::vacuum`; 01 §5.2). The handlers of the crates above this one that are due
-/// are named in the result, for the entry point to call. For a `packed` partition, its
-/// fragment candidates and the candidate and full sweeps (0058 §6) are not built yet,
-/// since no partition is packed yet.
+/// leave memory rather than wait out the TTL (03 §9.6 items 1 to 3; 0014 §5); the
+/// tenant's own tag queued and its L0 epoch moved, for what no subject's tag or generation
+/// names (`reach_the_tenant`; 0126 A54, A55); an entity's public form queued for the
+/// update stream (item 6); and the tables this unit of work left old row versions in
+/// queued for the erasure worker's `VACUUM` (`crate::vacuum`; 01 §5.2). The handlers of
+/// the crates above this one that are due are named in the result, for the entry point to
+/// call. For a `packed` partition, its fragment candidates and the candidate and full
+/// sweeps (0058 §6) are not built yet, since no partition is packed yet.
 ///
 /// `gone` is the page or the thread whose every record the erasure took the content of.
 ///
@@ -1064,9 +1065,10 @@ pub async fn dispatch(
         crate::rdf_work::queue(cx, tenant, &entities).await?;
     }
     // The tenant's suggestion lists may hold the erased labels and aliases, or an erased
-    // page's title, and their keys name no entity, page, generation or epoch that the
-    // erasure moves: the tenant's `sug:` keys go, once however many entities and pages
-    // were reached (03 §9.6 step 2; 03 §9.1 principle 4; 0119 A15).
+    // page's title. No read asks for one again, since their keys name the tenant's L0
+    // epoch, moved below; and so that the bytes leave L1 before their 60 seconds, the
+    // tenant's `sug:` keys go, once however many entities and pages were reached (03 §9.6
+    // step 2; 0119 A15, A17).
     if changed
         .subjects
         .iter()
@@ -1074,16 +1076,24 @@ pub async fn dispatch(
     {
         tags.push(Tag::Suggest(tenant.to_owned()));
     }
-    queue(cx, tenant, &tags, partition, erase_offset).await?;
-    // An export job's kept file is rewritten by none of the above: the erasure takes the
-    // tenant's kept files with it, here, in its unit of work (03 §9.9; 0126 A20, A25).
-    // A partition no export reads (`export = "private"`: the logins, the accounts) takes
-    // none: a login is the instance's, and erasing one would otherwise take every
-    // tenant's files for a record none of them holds (0126 A30).
+    // What the erasure took may stand where nothing it changed is named: in the RDF of
+    // another item or the render of a page that shows an erased label, in a list or a feed,
+    // which carries its tenant's tag alone, in an export's kept file, and behind an `ETag` a
+    // reader keeps. A partition no export reads (`export = "private"`: the logins, the
+    // accounts) is in none of them: a login is the instance's, and erasing one would
+    // otherwise take every tenant's files for a record none of them holds (0126 A30).
     let exported = scatter_log_postgres::registry::describe(&*cx, partition)
         .await
         .map_err(|e| crate::common::describe(&e))?
         .is_none_or(|p| p.export != "private");
+    // A mirror's takedown is in the partition of no tenant, and every tenant serves what it
+    // took: [`rederive_mirror`] reaches each.
+    if exported && !tenant.is_empty() {
+        reach_the_tenant(cx, tenant, &mut tags).await?;
+    }
+    queue(cx, tenant, &tags, partition, erase_offset).await?;
+    // An export job's kept file is rewritten by none of the above: the erasure takes the
+    // tenant's kept files with it, here, in its unit of work (03 §9.9; 0126 A20, A25).
     if exported {
         crate::export_epoch::void(cx, tenant).await?;
         // Nor is the file a job was submitted with, claimed or not, which a run of the job
@@ -1102,6 +1112,24 @@ pub async fn dispatch(
             .map(|r| (r.header().offset, r.header().payload_type.clone()))
             .collect(),
     })
+}
+
+/// Reaches what `tenant` serves and keeps that an erasure's subjects do not name:
+///
+/// - the tenant's own tag is added to `tags`, which every public answer of the tenant
+///   carries, so that a proxy keeps none that holds what was erased (03 §9.6 step 3, §10.3;
+///   0126 A54). An erasure is rare, and what it costs is that the proxy fills again;
+/// - the tenant's L0 epoch moves (03 §12.2; 0014 A52), which every process reads from
+///   Postgres on every request: an `ETag` hashed under the old epoch is current in none of
+///   them, whatever version of the entity it still holds (03 §9.3; 0126 A55), and a
+///   suggestion list kept in L1 under it is asked for no longer (03 §12.1; 0126 A56). In
+///   the erasure's unit of work, so from the moment it commits.
+///
+/// Called once the subjects' own rows are written: a write of an ACL takes the epoch's row
+/// after its subject's too, so an erasure and an ACL of one subject wait in one order.
+async fn reach_the_tenant(cx: &PgCx, tenant: &str, tags: &mut Vec<Tag>) -> Result<(), String> {
+    tags.push(Tag::Tenant(tenant.to_owned()));
+    crate::common::bump_l0_epoch(cx, tenant).await
 }
 
 /// [`dispatch`] for targets none of whose subjects is gone with them: what the tests of
@@ -1148,7 +1176,8 @@ pub(crate) async fn partners_of(cx: &PgCx, tenant: &str, id: &str) -> Result<Vec
 /// whole by the `erase` record at `erase_offset`. The shared rows are brought to what a
 /// rebuild derives, as [`dispatch`] does for a tenant's; then every tenant that overlays
 /// the entity composes it again without the mirror's state, with its generation bumped,
-/// and the entity's tag is queued for every tenant, since each serves the shared rows.
+/// and the entity's tag and the tenant's own are queued for every tenant and its L0 epoch
+/// moved, since each serves the shared rows (0126 A54, A55).
 ///
 /// # Errors
 ///
@@ -1225,7 +1254,8 @@ pub async fn rederive_mirror(
         queue(cx, &tenant, &tags, partition, erase_offset).await?;
         out.partners.push((tenant, named));
     }
-    // Every tenant serves the shared rows, so each shared entity's tag is every tenant's.
+    // Every tenant serves the shared rows, so each shared entity's tag is every tenant's,
+    // and what the takedown took is anywhere a tenant's own erasure's may be.
     let shared_tags: Vec<Tag> = shared.iter().cloned().map(Tag::Entity).collect();
     let tenants = crate::tenants::tenants(cx.conn())
         .await
@@ -1233,6 +1263,7 @@ pub async fn rederive_mirror(
     for tenant in tenants {
         let mut tags = shared_tags.clone();
         tags.push(Tag::Suggest(tenant.slug.clone()));
+        reach_the_tenant(cx, &tenant.slug, &mut tags).await?;
         queue(cx, &tenant.slug, &tags, partition, erase_offset).await?;
     }
     for tag in shared_tags {

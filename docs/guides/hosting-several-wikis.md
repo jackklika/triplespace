@@ -317,6 +317,9 @@ TRIPLESPACE_PURGE_AUTHORIZATION_FILE=purge.auth
 - The file holds the whole `Authorization` header value, such as `Bearer …`. Keep secrets
   out of the URL, which the server stores.
 - `{tenant}` in the URL is replaced by the slug of the wiki a request is for.
+- An erasure, a suppression and a restriction that hides something for privacy also send the
+  wiki's own tag, `tenant:{slug}`, so the cache drops its copy of every page of that wiki and
+  fetches each again when it is next asked for. An ordinary deletion does not.
 
 If the cache is down, the server keeps the tags and sends them again when it answers. This
 has been tested against a stand-in, not against any particular proxy or CDN, so check with

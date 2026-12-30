@@ -3,6 +3,7 @@
 //! stored text goes, a change set's later states are folded without it, the caches are
 //! told, and the erasure is a log event.
 
+use super::battery::conditional;
 use super::*;
 
 /// Runs the projection worker until no queued work is left: composition, resolution and
@@ -306,9 +307,10 @@ async fn an_erasure_leaves_the_revision_and_takes_its_parts() {
         .map(|r| r.get(0))
         .collect();
     // 03 §9.6 steps 2 and 3: the page's tag, and the record's, by which L1 deletes the
-    // record's `d:` keys and L2 the answers about it; and the tenant's suggestion lists',
+    // record's `d:` keys and L2 the answers about it; the tenant's suggestion lists',
     // which an erasure that reaches a page queues as one that reaches an entity does
-    // (0119 A15).
+    // (0119 A15); and the tenant's own, for the answers about something else or about
+    // nothing that held what was erased (0126 A54).
     let mut tags = tags;
     tags.sort();
     assert_eq!(
@@ -316,7 +318,8 @@ async fn an_erasure_leaves_the_revision_and_takes_its_parts() {
         [
             format!("page:{page}"),
             format!("record:{}:{}", first.0, first.1),
-            format!("suggest:{TENANT}")
+            format!("suggest:{TENANT}"),
+            format!("tenant:{TENANT}")
         ],
         "its tags are queued"
     );
@@ -1630,10 +1633,12 @@ async fn an_erasure_deletes_the_records_kept_diff() {
     );
 }
 
-/// 03 §9.6 step 2; 03 §9.1 principle 4: an erasure of an entity's terms deletes the
-/// tenant's `sug:` keys, so an erased label is not suggested from L1 for the rest of the
-/// 60-second TTL of 03 §12.1. A suggestion list's key names the reader's index and no
-/// entity, so nothing the erasure moved made the list unreachable, and it was kept.
+/// 03 §9.6 steps 1 and 2; 03 §9.1 principle 4: an erasure of an entity's terms leaves no
+/// kept suggestion list that answers with them. A list's key names the tenant's L0 epoch,
+/// which the erasure moves in its unit of work, so the list is asked for no longer when the
+/// erasure answers, before L1's consumer has run (0126 A56; 0119 A17); and the consumer
+/// deletes the tenant's `sug:` keys, so that the bytes leave before the 60 seconds of
+/// 03 §12.1.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_erasure_deletes_the_kept_suggestions() {
     if admin_config().is_none() {
@@ -1674,6 +1679,19 @@ async fn an_erasure_deletes_the_kept_suggestions() {
     )
     .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(
+        !l1.keys_matching(&pattern).await.unwrap().is_empty(),
+        "the kept list is still in L1 when the erasure answers"
+    );
+    let s = alice
+        .rest("GET", "/suggest?q=Libellous&language=en", None)
+        .await;
+    assert_eq!(s.status, StatusCode::OK, "{}", s.body);
+    assert!(
+        !suggested(&s),
+        "the erased label is suggested from L1 when the erasure answers: {}",
+        s.body
+    );
     drain(&database).await;
     super::l1::purge_l1(&app, &l1).await;
     assert!(
@@ -2252,6 +2270,19 @@ async fn a_mirrored_entity_is_taken_down_and_held() {
     assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
     assert_eq!(r.body["code"], "ts-not-held", "{}", r.body);
 
+    // 0126 A54, A55: what a reader with no account keeps of the entity, by its `ETag`, and
+    // the lists the tenant serves of it.
+    let uri = "/w/api.php?action=wbgetentities&ids=XDQ21&format=json";
+    app.l0().forget_versions(TENANT, &["XDQ21".into()]).await;
+    let (status, etag) = conditional(&alice.router, uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = conditional(&alice.router, uri, Some(&etag)).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_MODIFIED,
+        "current before the takedown"
+    );
+
     // The takedown. 0126 §3; 03 §9.11 step 3: what upstream said is in some column before
     // it, and in none of any table when it answers.
     common::held_first(&database, &["Defamatory label"]).await;
@@ -2260,6 +2291,23 @@ async fn a_mirrored_entity_is_taken_down_and_held() {
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(r.body["erased"]["entity"], "XDQ21", "{}", r.body);
+    let (status, _) = conditional(&alice.router, uri, Some(&etag)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the `ETag` from before the takedown"
+    );
+    let queued: i64 = direct(&database)
+        .await
+        .query_one(
+            "SELECT count(*) FROM ops.purge
+              WHERE reason = 'erase' AND tenant = $1 AND tag = 'tenant:' || $1",
+            &[&TENANT],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(queued, 1, "the takedown queues the tenant's tag");
     common::held_only(
         &database,
         &["Defamatory label"],

@@ -218,14 +218,16 @@ pub trait Partitions: PgClient {
     }
 }
 
-/// Moves the tenant's L0 epoch on (03 §12.2; 0014 A39), in the transaction that changes one
-/// of its ACLs or a set's members, so that every process's L0 stops serving what it holds
-/// of them under the old epoch from the moment that transaction commits.
+/// Moves the tenant's L0 epoch on (03 §12.2; 0014 A39, A52), in the transaction that
+/// changes one of its ACLs or a set's members, or that erases something of the tenant's,
+/// so that from the moment that transaction commits every process's L0 stops serving what
+/// it holds under the old epoch, no version `ETag` hashed under it is current (03 §9.3),
+/// and no L1 entry whose key names it is asked for (03 §9.4).
 ///
 /// The new epoch is the clock in microseconds, or one past the old where that is ahead:
 /// so a tenant dropped and made again under its slug never reaches an epoch the old one
 /// had, whose entries a process may still hold. With no row the epoch is 0, which only a
-/// tenant that never had an ACL or a set is at.
+/// tenant that never had an ACL, a set or an erasure is at.
 ///
 /// # Errors
 ///
@@ -244,7 +246,8 @@ pub async fn bump_l0_epoch<C: PgClient>(client: &C, tenant: &str) -> Result<(), 
     Ok(())
 }
 
-/// The tenant's L0 epoch as it stands (see [`bump_l0_epoch`]); 0 before its first ACL.
+/// The tenant's L0 epoch as it stands (see [`bump_l0_epoch`]); 0 before its first ACL or
+/// erasure.
 ///
 /// # Errors
 ///

@@ -294,7 +294,6 @@ async fn hidden(
 ) -> Reached {
     seen_first(&b.database, markers).await;
     let reached = outputs_gone(b, filled, markers, tags, Act::Hide, tenant_tag, in_l1).await;
-    assert!(reached.from_l1.is_empty(), "{:?}", reached.from_l1);
     match in_l1 {
         InL1::Gone => assert!(
             reached.purged > 0,

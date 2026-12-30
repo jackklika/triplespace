@@ -5,9 +5,9 @@
 //!   is computed for its **visibility set** *V*, the groups the `read` restrictions along
 //!   its enclosure chain name, and served to every reader who satisfies *V*. The segment
 //!   is `-{epoch}` for the empty set on a tenant key and `-` on a shared one, and for any
-//!   other set `v` and a short hash of its sorted group names with the tenant's visibility
-//!   epoch. A target restricted to nobody is not kept: only those who bypass the shared
-//!   layers read it (03 §9.1).
+//!   other set `v` and a short hash of its sorted group names with the epoch. A target
+//!   restricted to nobody is not kept: only those who bypass the shared layers read it
+//!   (03 §9.1).
 //! - **Computed for the set's reader** ([`reader`]): a principal holding `read` and reading
 //!   in *V*'s groups and no other, so that what is kept is what the least of *V*'s readers
 //!   sees. Every reader who satisfies *V* sees at least that, since passing more groups never
@@ -19,8 +19,12 @@
 //! - **A list across many targets** ([`of_index`]), `sug:`, has no one visibility set: what
 //!   it leaves out is what the reader's index hides ([`Hidden`]), so the segment is `-{epoch}`
 //!   for a reader from whom nothing is hidden and otherwise `h` and a short hash of the
-//!   index with the epoch; readers with one index share one entry (0119 A9). The epoch is
-//!   the tenant's L0 epoch, since a deletion is in no index (0126 A52).
+//!   index with the epoch; readers with one index share one entry (0119 A9).
+//!
+//! **Which epoch.** `th:`, `tp:` and `sug:` hold what something their key does not name
+//! hides (the deletion of one page or entity is in no index), or what an erasure of
+//! something it does not name takes, so theirs is the tenant's L0 epoch, which every ACL
+//! and every erasure moves (03 §9.4, §12.2; 0119 A9, A16, A17).
 
 use scatter_actors::acl::Visibility;
 use scatter_actors::evaluate::Effective;
@@ -33,14 +37,14 @@ use triplespace_projections::acl_read::Hidden;
 pub const INEXACT: Value = Value::Null;
 
 /// The `{vis}` segment for a target whose visibility set is `v`, on a tenant key under the
-/// tenant's visibility epoch (`Some`) or on a shared key (`None`); `None` for a target
-/// restricted to nobody, which is not kept.
+/// tenant's `epoch` (`Some`) or on a shared key (`None`); `None` for a target restricted to
+/// nobody, which is not kept.
 #[must_use]
-pub fn segment(v: &Visibility, visibility_epoch: Option<i64>) -> Option<Vis> {
+pub fn segment(v: &Visibility, epoch: Option<i64>) -> Option<Vis> {
     if v.nobody {
         return None;
     }
-    Some(match (v.is_public(), visibility_epoch) {
+    Some(match (v.is_public(), epoch) {
         (true, Some(e)) => Vis::public(e),
         (true, None) => Vis::shared(),
         (false, e) => Vis::set(&v.key(), e),
@@ -64,7 +68,7 @@ pub fn reader(v: &Visibility) -> Option<Effective> {
 }
 
 /// The `{vis}` segment of a list across many targets for a reader whose index is `hidden`,
-/// under the tenant's L0 epoch, which moves with every ACL.
+/// under the tenant's L0 epoch, which moves with every ACL and every erasure.
 #[must_use]
 pub fn of_index(hidden: &Hidden, l0_epoch: i64) -> Vis {
     if *hidden == Hidden::default() {

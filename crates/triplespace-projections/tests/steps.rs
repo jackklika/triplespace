@@ -2519,6 +2519,155 @@ async fn an_erasure_reads_a_links_value_from_its_source() {
     assert!(shared_clusters(store.client()).await.is_empty());
 }
 
+// 03 §9.6, §12.2; 0126 A54, A55; 0014 A52: every tenant serves the shared rows, so a
+// takedown in a mirror's partition queues each tenant's own tag with the entity's, and moves
+// each tenant's L0 epoch, which an `ETag` and a kept suggestion list are held under. An
+// erasure in one tenant's partition does so for that tenant alone, and the empty tenant,
+// which is no one's, is given neither.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_takedown_reaches_every_tenant_and_an_erasure_its_own() {
+    const SECOND: &str = "secondwiki";
+    if skipped() {
+        return;
+    }
+    let (client, backend) = fresh().await;
+    let client = seed(client).await;
+    more_partitions(&client).await;
+    let p = pipeline();
+    let store = PgLog::new(client);
+    for partition in ALL {
+        p.catch_up(&backend, &store, partition, 10).await.unwrap();
+    }
+    let client = append_to(
+        store.into_inner(),
+        &backend,
+        &p,
+        CONFIG_PARTITION,
+        draft(
+            PAYLOAD_CONFIG,
+            &format!("tenant:{SECOND}"),
+            &json!({"kind": "tenant", "slug": SECOND, "base": "https://second.example", "issuer": SECOND}),
+            None,
+            None,
+        ),
+    )
+    .await;
+    let client = append_to(
+        client,
+        &backend,
+        &p,
+        WIKIDATA,
+        mirror_put("WDQ50", &json!({}), 1, 150),
+    )
+    .await;
+    let offsets = |client: Client, partition: u64, key: &'static str| async move {
+        let taken: Vec<u64> = client
+            .query(
+                "SELECT \"offset\" FROM log.record WHERE partition = $1 AND key = $2
+                  ORDER BY \"offset\"",
+                &[&scatter_log_postgres::ids::partition_to_db(partition), &key],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| u64::try_from(r.get::<_, i64>(0)).unwrap())
+            .collect();
+        assert!(!taken.is_empty(), "{key} has a record");
+        (client, taken)
+    };
+    let epochs = |client: Client| async move {
+        let mut out = Vec::new();
+        for tenant in [TENANT, SECOND] {
+            out.push(
+                triplespace_projections::common::l0_epoch(&client, tenant)
+                    .await
+                    .unwrap(),
+            );
+        }
+        (client, out)
+    };
+    let tags = "SELECT DISTINCT tenant || '|' || tag FROM ops.purge
+                 WHERE reason = 'erase' AND tag NOT LIKE 'record:%' AND tag NOT LIKE 'page:%'";
+
+    let (client, taken) = offsets(client, WIKIDATA, "WDQ50").await;
+    let (client, before) = epochs(client).await;
+    let mut store = PgLog::new(client);
+    for &offset in &taken {
+        store
+            .erase_parts(WIKIDATA, offset, &[scatter_log::body::CONTENT])
+            .await
+            .unwrap();
+    }
+    let mut cx = scatter_projection::Backend::begin(&backend).await.unwrap();
+    triplespace_projections::erasure::rederive_mirror(
+        &mut cx,
+        WIKIDATA,
+        &scatter_wikibase_model::id::EntityId::parse("WDQ50").unwrap(),
+        &taken,
+        taken[taken.len() - 1] + 1,
+    )
+    .await
+    .unwrap();
+    scatter_projection::Backend::commit(&backend, cx)
+        .await
+        .unwrap();
+    let (client, after) = epochs(store.into_inner()).await;
+    assert!(
+        before.iter().zip(&after).all(|(b, a)| a > b),
+        "each tenant's L0 epoch moves: {before:?} {after:?}"
+    );
+    assert_eq!(
+        sorted(&client, tags).await,
+        [
+            "librarybase|entity:WDQ50",
+            "librarybase|suggest:librarybase",
+            "librarybase|tenant:librarybase",
+            "secondwiki|entity:WDQ50",
+            "secondwiki|suggest:secondwiki",
+            "secondwiki|tenant:secondwiki",
+            "|entity:WDQ50",
+            "|suggest:",
+        ]
+    );
+
+    // An erasure of the first tenant's own item leaves the second's caches as they are.
+    client.execute("DELETE FROM ops.purge", &[]).await.unwrap();
+    let (client, taken) = offsets(client, LOCAL, "Q6").await;
+    let mut store = PgLog::new(client);
+    for &offset in &taken {
+        store
+            .erase_parts(LOCAL, offset, &[scatter_log::body::CONTENT])
+            .await
+            .unwrap();
+    }
+    let mut cx = scatter_projection::Backend::begin(&backend).await.unwrap();
+    triplespace_projections::erasure::rederive(
+        &mut cx,
+        TENANT,
+        LOCAL,
+        &taken,
+        taken[taken.len() - 1] + 1,
+    )
+    .await
+    .unwrap();
+    scatter_projection::Backend::commit(&backend, cx)
+        .await
+        .unwrap();
+    let (client, last) = epochs(store.into_inner()).await;
+    assert!(last[0] > after[0], "{after:?} {last:?}");
+    assert_eq!(last[1], after[1], "another tenant's epoch stands");
+    let queued = sorted(&client, tags).await;
+    assert!(
+        queued.contains(&"librarybase|tenant:librarybase".to_owned()),
+        "{queued:?}"
+    );
+    assert!(
+        queued.iter().all(|t| t.starts_with("librarybase|")),
+        "{queued:?}"
+    );
+}
+
 /// Every row of the cluster tables, but for a cluster's version, which counts recomputations.
 async fn identity_rows(client: &Client) -> Vec<String> {
     let mut out = Vec::new();
