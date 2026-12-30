@@ -1172,7 +1172,8 @@ impl Viewer {
     /// it hides to the group it names, the deletion group or, for a suppression, the
     /// suppression group, so one who passes the deletion group alone is left nothing of a
     /// suppressed part. A part erased in the log is left to nobody. A record with no hidden
-    /// part is not asked about, so an ordinary read costs nothing.
+    /// part is not asked about, so an ordinary read costs nothing. One named twice, as a
+    /// revision and as the holder of a move's text, is asked for the parts of both.
     ///
     /// Whoever answers with such a part says that it is hidden, and lets no shared cache
     /// keep the answer.
@@ -1189,7 +1190,11 @@ impl Viewer {
         for (partition, offset, visibility) in records {
             let hidden = crate::activity::hidden_parts(visibility);
             if hidden != 0 {
-                asked.entry(partition).or_default().insert(offset, hidden);
+                *asked
+                    .entry(partition)
+                    .or_default()
+                    .entry(offset)
+                    .or_default() |= hidden;
             }
         }
         let mut out = HashMap::new();

@@ -721,8 +721,8 @@ sources = "[0012](../decisions/0012-api-requirements.md) §5; [0022](../decision
 
 [[route]]
 routes = ["GET /record/{partition}/{offset}"]
-purpose = "One record of a partition published to the caller, as an export shows it ([01](01-log-and-records.md) §8): the header decoded, each part with its leaf and state (`present`, `withheld`, `erased`), the canonical CBOR in `record`, the attestation's signature; a confidential target's record is its leaf alone. `Accept: application/cbor` sends the bytes. Partition IDs are decimal strings, hashes base64"
-sources = "[0012](../decisions/0012-api-requirements.md) §5"
+purpose = "One record of a partition published to the caller, as an export shows it ([01](01-log-and-records.md) §8): the header decoded, each part with its leaf and state (`present`, `withheld`, `erased`, or `hidden` for a part given to the group a hiding leaves it to, [09](09-security-and-moderation.md) §6.3), the canonical CBOR in `record`, the attestation's signature; a confidential target's record is its leaf alone. `Accept: application/cbor` sends the bytes, without a hidden part. Partition IDs are decimal strings, hashes base64"
+sources = "[0012](../decisions/0012-api-requirements.md) §5; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A63"
 
 [[route]]
 routes = ["POST /record/{partition}/{offset}/erase"]

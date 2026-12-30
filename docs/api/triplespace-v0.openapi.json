@@ -7210,7 +7210,7 @@
       "get": {
         "operationId": "getRecord",
         "summary": "One record of a published partition",
-        "description": "The record as an export shows it to the caller (architecture 01 §8; ADR 0012 §5): the header decoded, each part with its leaf and its value when it is present, `withheld` naming the parts the caller may not read, which are reduced to their commitments as erased parts are, the canonical CBOR in `record`, and the attestation's signature where there is one. A record of a target a confidential restriction hides answers as a compacted one: its leaf alone, every other field null (ADR 0103 A1). `Accept: application/cbor` sends the record's canonical bytes alone. Served only for a partition published to the caller: the tenant's own, with export policy `public`, of no graph hidden from the caller (architecture 17 §1.1); any other answers `partition-not-found`.",
+        "description": "The record as an export shows it to the caller (architecture 01 §8; ADR 0012 §5): the header decoded, each part with its leaf and its value when it is present, `withheld` naming the parts the caller may not read, which are reduced to their commitments as erased parts are, a part hidden by revision deletion given with the state `hidden` to a member of the group the hiding leaves it to and to nobody else (architecture 09 \u00a76.3; such an answer is private), the canonical CBOR in `record`, and the attestation's signature where there is one. A record of a target a confidential restriction hides answers as a compacted one: its leaf alone, every other field null (ADR 0103 A1). `Accept: application/cbor` sends the record's canonical bytes alone, a hidden part withheld from everyone. Served only for a partition published to the caller: the tenant's own, with export policy `public`, of no graph hidden from the caller (architecture 17 §1.1); any other answers `partition-not-found`.",
         "parameters": [
           {
             "name": "partition",
@@ -7326,6 +7326,7 @@
                           "state": {
                             "enum": [
                               "present",
+                              "hidden",
                               "withheld",
                               "erased"
                             ]

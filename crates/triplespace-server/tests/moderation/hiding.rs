@@ -15,8 +15,7 @@
 //! A51). Where the item is hidden, the item its statement is projected onto and the other
 //! member of that one's cluster no longer name it (0126 A49, A50). A reader the
 //! restriction admits is still answered, which each test holds by a read as the owner;
-//! the test of a record's parts could not, for a part of a live page's revision, and
-//! holds what it tried (0126 Q16).
+//! the test of a record's parts holds it for each part by [`Read`] (0126 A63).
 //!
 //! The kinds of target with a test here are in [`HIDDEN`], and those with none in
 //! [`NOT_HIDDEN`], each with the request that would write one and the refusal it meets,
@@ -937,6 +936,209 @@ fn rows_of<'a>(v: &'a Value, rev: u64, out: &mut Vec<&'a Value>) {
     }
 }
 
+/// A revision with a hidden part, and how it is read: by `prop=revisions` and by its
+/// record (09 §6.2; 0126 A63).
+struct Read {
+    revid: u64,
+    /// The `rvprop` that asks for the part.
+    props: &'static str,
+    /// The flags `prop=revisions` sets for what is hidden.
+    flags: &'static [&'static str],
+    /// The fields it gives to those the part is left to, and to nobody else.
+    fields: &'static [&'static str],
+    /// The words those fields hold.
+    words: Vec<String>,
+    /// `{partition}/{offset}`.
+    record: String,
+    /// The record's hidden parts, by index.
+    parts: &'static [usize],
+}
+
+impl Read {
+    async fn user(owner: &mut Client, revid: u64) -> Self {
+        Self::of(
+            owner,
+            revid,
+            "ids%7Cuser%7Cuserid",
+            &["userhidden"],
+            &["user", "userid"],
+            &[2],
+        )
+        .await
+        .saying(&[&REV_USER.to_lowercase()])
+    }
+
+    async fn text(owner: &mut Client, revid: u64, words: [&str; 2]) -> Self {
+        Self::of(
+            owner,
+            revid,
+            "ids%7Ccomment%7Cparsedcomment%7Ccontent",
+            &["texthidden", "commenthidden"],
+            &["comment", "parsedcomment", "slots"],
+            &[0, 1, 3],
+        )
+        .await
+        .saying(&words)
+    }
+
+    async fn entity(owner: &mut Client, revid: u64, word: &str) -> Self {
+        Self::of(
+            owner,
+            revid,
+            "ids%7Ccontent",
+            &["texthidden"],
+            &["slots"],
+            &[0],
+        )
+        .await
+        .saying(&[word])
+    }
+
+    async fn of(
+        owner: &mut Client,
+        revid: u64,
+        props: &'static str,
+        flags: &'static [&'static str],
+        fields: &'static [&'static str],
+        parts: &'static [usize],
+    ) -> Self {
+        let (partition, offset) = super::erasure::record_of(owner, revid).await;
+        Self {
+            revid,
+            props,
+            flags,
+            fields,
+            words: Vec::new(),
+            record: format!("{partition}/{offset}"),
+            parts,
+        }
+    }
+
+    fn saying(mut self, words: &[&str]) -> Self {
+        self.words = words.iter().map(|w| w.to_lowercase()).collect();
+        self
+    }
+
+    /// The revision's row in `prop=revisions` and the record, as `c` is answered.
+    async fn ask(&self, c: &mut Client) -> (Reply, Value, Reply) {
+        let uri = format!(
+            "/w/api.php?action=query&prop=revisions&revids={}&rvprop={}&rvslots=main&format=json&formatversion=2",
+            self.revid, self.props
+        );
+        let list = c.send("GET", &uri, None, None, &[]).await;
+        let mut rows = Vec::new();
+        rows_of(&list.body, self.revid, &mut rows);
+        assert_eq!(rows.len(), 1, "{}", list.body);
+        let row = rows[0].clone();
+        let record = c
+            .rest("GET", &format!("/record/{}", self.record), None)
+            .await;
+        assert_eq!(record.status, StatusCode::OK, "{}", record.body);
+        (list, row, record)
+    }
+
+    fn state<'a>(record: &'a Reply, part: usize) -> Option<&'a str> {
+        record.body["parts"]
+            .as_array()
+            .and_then(|p| p.get(part))
+            .and_then(|p| p["state"].as_str())
+    }
+
+    /// Fails unless `c` is told that the parts are hidden and nothing of them.
+    async fn withheld(&self, c: &mut Client, who: &str) {
+        let (list, row, record) = self.ask(c).await;
+        for flag in self.flags {
+            assert_eq!(row[*flag], true, "{who}: {row}");
+        }
+        for field in self.fields {
+            assert!(row.get(*field).is_none(), "{who}: `{field}` in {row}");
+        }
+        for said in [list.body.to_string(), record.body.to_string()] {
+            let said = said.to_lowercase();
+            for w in &self.words {
+                assert!(!said.contains(w), "{who}: `{w}` in {said}");
+            }
+        }
+        for part in self.parts {
+            let state = Self::state(&record, *part);
+            assert!(
+                matches!(state, None | Some("withheld" | "erased")),
+                "{who}: part {part} is {state:?}: {}",
+                record.body
+            );
+        }
+    }
+
+    /// Fails unless `c` is given the parts, flagged as hidden, in answers no shared cache
+    /// may keep; and unless the record's bytes alone, which cannot say that a part is
+    /// hidden, still withhold it.
+    async fn left(&self, c: &mut Client, who: &str) {
+        let (list, row, record) = self.ask(c).await;
+        for name in self.flags.iter().chain(self.fields) {
+            assert!(row.get(*name).is_some(), "{who}: no `{name}` in {row}");
+        }
+        let said = row.to_string().to_lowercase();
+        for w in &self.words {
+            assert!(said.contains(w), "{who}: no `{w}` in {said}");
+        }
+        if row.get("slots").is_some() {
+            assert_eq!(row["slots"]["main"]["texthidden"], true, "{who}: {row}");
+        }
+        for part in self.parts.iter().filter(|i| {
+            record.body["parts"]
+                .as_array()
+                .is_some_and(|p| **i < p.len())
+        }) {
+            assert_eq!(
+                Self::state(&record, *part),
+                Some("hidden"),
+                "{who}: {}",
+                record.body
+            );
+            assert!(
+                !record.body["parts"][*part]["value"].is_null(),
+                "{who}: {}",
+                record.body
+            );
+        }
+        for (what, r) in [("prop=revisions", &list), ("the record", &record)] {
+            let cache = r
+                .headers
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default();
+            assert!(
+                cache.contains("private")
+                    && !cache.contains("public")
+                    && !cache.contains("s-maxage"),
+                "{who}: {what} is kept by `{cache}`"
+            );
+        }
+        let bytes = c
+            .send(
+                "GET",
+                &format!("{REST}/record/{}", self.record),
+                None,
+                None,
+                &[(header::ACCEPT, "application/cbor")],
+            )
+            .await;
+        assert_eq!(
+            bytes
+                .headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/cbor"),
+            "{who}: {}",
+            bytes.body
+        );
+        let said = bytes.body.to_string().to_lowercase();
+        for w in &self.words {
+            assert!(!said.contains(w), "{who}: `{w}` in the record's bytes");
+        }
+    }
+}
+
 /// The lists that show a revision among the tenant's others, read with no account. An
 /// answer of one names an account for more than one reason, its own creation among them,
 /// so the whole answer says nothing of one revision: its row is read.
@@ -1160,8 +1362,11 @@ async fn a_hidden_reason_is_told_by_no_read_of_a_block() {
 /// list's row of the revision does, a read of the account's rows does not hold the
 /// revision and a read of every row but its keeps it (0020 §1 (A27)).
 ///
-/// No read was found that answers a hidden part to the group the hiding leaves it to:
-/// the three tried are held as they answer (0126 Q16).
+/// The group the hiding leaves a part to reads it: `prop=revisions` and
+/// `GET /record/{partition}/{offset}` answer the owner with it, flagged as hidden, in an
+/// answer no shared cache may keep, and answer a reader with no account and a logged-in
+/// one without the right as before. A suppressed part is left to the suppression group
+/// and not to an administrator, and an erased one to nobody (09 §6.2; 0023 §5; 0126 A63).
 ///
 /// And the dumps (09 §9.7; 0118 A6): the registry says a hiding withdraws them, with no
 /// more said (`outputs.toml`, `dumps`), and what is built is narrower, which is held here
@@ -1355,49 +1560,41 @@ async fn the_hidden_parts_of_a_record_are_in_no_answer() {
         rows.without, 1,
         "every row but the account's leaves out the revision whose user is hidden"
     );
-    // A reader the hiding leaves the parts to: no read was found that answers one. Three
-    // were tried as the owner, who holds the deletion group's rights and `suppress`, and
-    // each withholds from the owner what it withholds from a reader with no account:
-    // `prop=revisions` of the revision whose user is hidden and of the one whose text
-    // and summary are, and the record itself. 0023 §5 gives that group
-    // `prop=deletedrevisions`, which reads deleted pages by title. Whether a read should
-    // answer them is 0126 Q16, and these assertions fail the day one of the three does.
-    // That each part is hidden and not erased is what `hidden` held, the log still
-    // holding it, and what the end of this test holds: shown again, it is answered
-    // again.
-    let own = b.alice.api(&user_of).await;
-    let mut rows = Vec::new();
-    rows_of(&own, last, &mut rows);
-    assert!(
-        rows.len() == 1 && rows[0]["userhidden"] == true && rows[0].get("user").is_none(),
-        "the owner's read of the revision whose user is hidden: {own}"
-    );
+    // Those the hiding leaves the parts to: the owner, who holds the deletion group's
+    // rights and `suppress`, and an administrator. Neither a reader with no account nor a
+    // logged-in one is given anything (`hidden` above sends every read of the former).
+    let mut reader = account(&b.alice.router, "Hidereader", "hidereader-secret-1234").await;
+    let mut sysop = account(&b.alice.router, "Hidesysop", "hidesysop-secret-1234").await;
+    grant(&b.app, "Hidesysop", "sysop").await;
+    let mut anon = Client {
+        router: b.alice.router.clone(),
+        cookie: None,
+    };
+    let user = Read::user(&mut b.alice, last).await;
+    let text = Read::text(&mut b.alice, p.page_first, [FIRST_BODY, SEALED_SUMMARY]).await;
+    let state = Read::entity(&mut b.alice, p.item_first, ITEM_FIRST_LABEL).await;
+    let reads = [&user, &text, &state];
+    for read in reads {
+        read.withheld(&mut anon, "no account").await;
+        read.withheld(&mut reader, "an account without the right")
+            .await;
+        read.left(&mut sysop, "an administrator").await;
+        read.left(&mut b.alice, "the owner").await;
+        read.withheld(&mut anon, "no account, after the owner read it")
+            .await;
+    }
+    // A page of the history, not the one revision, is the same.
     let own = b
         .alice
         .api(&format!(
-            "action=query&prop=revisions&revids={}&rvprop=ids%7Ccomment%7Ccontent&rvslots=main",
-            p.page_first
+            "action=query&prop=revisions&pageids={}&rvprop=ids%7Cuser%7Ccomment%7Ccontent&rvslots=main&rvlimit=50",
+            p.page
         ))
         .await;
-    let mut rows = Vec::new();
-    rows_of(&own, p.page_first, &mut rows);
+    let own = own.to_string();
     assert!(
-        rows.len() == 1
-            && rows[0]["texthidden"] == true
-            && rows[0]["commenthidden"] == true
-            && !own.to_string().contains(FIRST_BODY)
-            && !own.to_string().contains(SEALED_SUMMARY),
-        "the owner's read of the revision whose text and summary are hidden: {own}"
-    );
-    let (partition, offset) = super::erasure::record_of(&mut b.alice, p.page_first).await;
-    let record = format!("/record/{partition}/{offset}");
-    let own = b.alice.rest("GET", &record, None).await;
-    assert_eq!(own.status, StatusCode::OK, "{}", own.body);
-    assert_eq!(own.body["parts"][0]["state"], "withheld", "{}", own.body);
-    assert!(
-        !own.body.to_string().contains(SEALED_SUMMARY),
-        "{}",
-        own.body
+        own.contains(FIRST_BODY) && own.contains(SEALED_SUMMARY),
+        "{own}"
     );
 
     // 09 §9.7; 0118 A6: a suppression of one of them withdraws the dump, and queues the
@@ -1422,6 +1619,13 @@ async fn the_hidden_parts_of_a_record_are_in_no_answer() {
         queued.contains(&format!("tenant:{TENANT}")) && queued.contains(&page_tag),
         "a suppression queues the tenant's tag beside its subject's: {queued:?}"
     );
+    // A suppressed part is the suppression group's: the deletion right alone is not enough.
+    text.withheld(&mut anon, "suppressed, no account").await;
+    text.withheld(&mut reader, "suppressed, an account").await;
+    text.withheld(&mut sysop, "suppressed, an administrator")
+        .await;
+    text.left(&mut b.alice, "suppressed, the suppression group")
+        .await;
     // A hiding is undone by its opposite: the text and the summary are answered again.
     let r = b
         .alice
@@ -1444,6 +1648,17 @@ async fn the_hidden_parts_of_a_record_are_in_no_answer() {
         "a part shown again is answered again: {}",
         again.text
     );
+    // An erased part is gone for everyone, though the hiding still stands.
+    let r = b
+        .alice
+        .rest(
+            "POST",
+            &format!("/record/{}/erase", user.record),
+            Some(json!({"reason": "privacy", "authority": "ticket:1", "parts": ["attestation"], "token": at})),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    user.withheld(&mut b.alice, "erased, the owner").await;
     let _ = std::fs::remove_dir_all(&dumps);
 }
 

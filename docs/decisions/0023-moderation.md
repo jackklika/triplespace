@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-27
-- **Updated:** 2026-12-29 (A27)
+- **Updated:** 2026-12-29 (A28)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0002](0002-source-graphs-and-mass-ingest.md), [0006](0006-log-integrity-and-erasure.md), [0009](0009-keyed-entity-types-and-domain.md), [0017](0017-entity-id-grammar.md), [0018](0018-tenants.md), [0021](0021-notifications.md), [0022](0022-federation.md), [0028](0028-tenancy-policy.md), [0030](0030-edit-filters.md), [MediaWiki API contract](../api/mediawiki-compat.md)
 
@@ -351,5 +351,14 @@ Replaced text: none.
 - **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-29; unconfirmed
 - **Change:** extends §5
 - **Summary:** A `record` ACL that hides the comment of a `block` or `reblock` event hides the reason wherever the block is told, in `list=blocks` and in the blocked account's own `uiprop=blockinfo`, and one that hides the event's user hides who set the block there. The group the ACL names is still told, with a flag that says it is hidden. The blocked account is no exception. What each answer says is 0126 A62. Chapter text: 09 §6.3.
+
+Replaced text: none.
+
+### A28. The group a hiding names reads a hidden part by `prop=revisions` and by the record
+
+- **Date:** 2026-12-29
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-29; unconfirmed
+- **Change:** amends §5
+- **Summary:** A part of a revision hidden by a `record` ACL is given, flagged as hidden, to a member of the group the ACL names by `prop=revisions`, `prop=deletedrevisions` and `GET /record/{partition}/{offset}`, in an answer that is private. §5 leaves a hidden part to that group, and for a live page's revision no read gave it to them: the group saw what everyone sees, and could read the part only by showing it to everyone. A suppressed part is left to the suppression group and not to the deletion group, and an erased part to nobody. A22 stands for every other route: a hidden text is not parsed, transcluded, searched, compared or added to, whoever asks. What each answer holds is 0126 A63. Chapter text: 09 §6.3.
 
 Replaced text: none.

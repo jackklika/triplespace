@@ -580,7 +580,7 @@ Only local entities can be deleted: the ID must be in the local form of [04](04-
 
 ### 6.3 What hiding does
 
-*Sources: [0006](../decisions/0006-log-integrity-and-erasure.md) A78; [0023](../decisions/0023-moderation.md) §5, A16, A22, A23, A24, A26, A27; [0056](../decisions/0056-security-model.md) A25; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A62; [0128](../decisions/0128-actors-and-credentials-reach-a-response-through-checked-types.md) A6, A10.*
+*Sources: [0006](../decisions/0006-log-integrity-and-erasure.md) A78; [0023](../decisions/0023-moderation.md) §5, A16, A22, A23, A24, A26, A27, A28; [0056](../decisions/0056-security-model.md) A25; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A62, A63; [0128](../decisions/0128-actors-and-credentials-reach-a-response-through-checked-types.md) A6, A10.*
 
 **Hiding one revision's parts.** A `record` ACL with `parts` sets the visibility bits that the API and `view.activity.visibility` carry:
 
@@ -590,12 +590,21 @@ Only local entities can be deleted: the ID must be in the local form of [04](04-
 | `comment` | The summary disappears from history, recent changes, diffs, the metadata graph and notifications | `commenthidden` |
 | `attestation` | The actor is shown as hidden; the row stays attributed to nobody, and the revision carries `scatter:attributionHidden` in RDF | `userhidden` |
 
-**A hidden text reaches no route.** The text or state of the revision stays stored, so every read of it by revision asks the content bit first ([0023](../decisions/0023-moderation.md) A22):
+**The group a hiding names reads what it hides, by two reads** ([0023](../decisions/0023-moderation.md) A28; 0126 A63). `prop=revisions` (and `prop=deletedrevisions`, for a deleted page's) and `GET /record/{partition}/{offset}` give a hidden part to a member of the group the `record` ACL names, the deletion group or, for a suppression, the suppression group, and say that it is hidden:
 
-- A page's text is read through one function, which returns nothing for a revision whose text is hidden. So `action=parse` (by `oldid`, or of a page whose latest revision is the hidden one) answers `permissiondenied`, a transclusion of that page expands as a missing page does, and an edit that adds to it (`appendtext`, `prependtext`) is refused as `missingcontent-pageid` rather than saved without the text or with it.
-- A move keeps its page's text, so a text that is hidden at the revision that wrote it is hidden at every move that kept it, with the same flags, and is shown there again with it ([0006](../decisions/0006-log-integrity-and-erasure.md) A78; [01](01-log-and-records.md) §5.3). The move's log event keeps its titles.
+- `prop=revisions` gives what MediaWiki gives a holder of `deletedtext`, `deletedhistory` or `viewsuppressed`: the flag of the table above and, beside it, the `content`, the `comment` and `parsedcomment`, or the `user` and `userid`. With `rvslots`, the slot carries `texthidden` too.
+- The record's `parts` give the part's value with the state `hidden`. The bytes alone cannot say that a part is hidden, so `Accept: application/cbor` withholds it from everyone.
+- Such an answer is private, whatever else it holds ([03](03-storage-caches-and-search.md) §10.1), and nothing of it is kept in L1.
+- A holder of the deletion group's rights alone is given nothing of a suppressed part, a user whose name is hidden stays hidden from those who may not see the name, and an erased part is gone for everyone (§6.6).
+
+A thread's read gives the group a hidden post on the same terms, and a block its reason (below). Every other read answers the group as it answers anyone: the feeds withhold a hidden user from every viewer ([16](16-logs-feeds-and-notifications.md) §4.1), and an export, a bundle and a dump carry no hidden part, whoever asks.
+
+**A hidden text reaches no other route.** The text or state of the revision stays stored, so every read of it by revision asks the content bit first ([0023](../decisions/0023-moderation.md) A22):
+
+- A page's text is read through one function, which returns nothing for a revision whose text is hidden, but for the read above. So `action=parse` (by `oldid`, or of a page whose latest revision is the hidden one) answers `permissiondenied`, a transclusion of that page expands as a missing page does, and an edit that adds to it (`appendtext`, `prependtext`) is refused as `missingcontent-pageid` rather than saved without the text or with it.
+- A move keeps its page's text, so a text that is hidden at the revision that wrote it is hidden at every move that kept it, with the same flags, and is shown there again with it ([0006](../decisions/0006-log-integrity-and-erasure.md) A78; [01](01-log-and-records.md) §5.3). `prop=revisions` and `prop=deletedrevisions` give it at the move to the group that the hiding of that revision's record names, though the move's own record hides nothing, and to those both leave it to where the move's record is hidden as well (0126 A63); the record of a move holds no text, so `GET /record/{partition}/{offset}` gives it at the record that does. The move's log event keeps its titles.
 - Search finds a page whose latest text is hidden by the words of its title only, and shows no snippet of it.
-- A record is published without it. The content of a record is its core content part and every part after the core three, so a page record's text part is withheld with it from `GET /record/{partition}/{offset}` and from both export formats ([01](01-log-and-records.md) §8; 0023 A23).
+- A record is published without it. The content of a record is its core content part and every part after the core three, so a page record's text part is withheld with it from `GET /record/{partition}/{offset}`, but for the group above, and from both export formats ([01](01-log-and-records.md) §8; 0023 A23).
 - A diff with a hidden content on either side is shown to nobody: `action=compare` answers `missingcontent`, and `GET /entity/{id}/compare` and `GET /entity/{id}/changes/{partition}/{offset}` answer 404 `content-hidden`, the second also when the hidden revision is the one before the record, since the diff shows that state as what was removed. Where only the summary or the actor is hidden, both routes answer with `comment` or `actor` null and `commenthidden` or `userhidden` set.
 
 A suppressed part adds MediaWiki's `suppressed` flag for those who may see that much. This is the projection-level flag of the record format ([01](01-log-and-records.md) §2.3); the erasure of a part is its irreversible form and uses the same bits.

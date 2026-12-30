@@ -15,15 +15,22 @@
 //! page as `list=recentchanges` does. `rvprop=content` at a revision is the local
 //! graph's state after it, read through [`triplespace_projections::revisions`]: the
 //! fold for now, one `view.entity_revision` row once 0083's tier-1 state lands. An
-//! erased part sets `texthidden`, `commenthidden` or `userhidden`, and `erased`.
+//! erased part sets `texthidden`, `commenthidden` or `userhidden`, and `erased`. A hidden
+//! part sets the same flag, and is given beside it to a reader the hiding leaves it to,
+//! as MediaWiki gives it to a holder of `deletedtext` or `deletedhistory` (09 §6.3; 0126
+//! A63): the text, the summary or the user, in an answer that is private.
 //!
 //! Several pages in one request are served in turn; `rvlimit` then applies per page,
 //! as MediaWiki applies it only to a single page, and continuation names the page.
 
+use std::collections::{BTreeMap, HashMap};
+
 use scatter_wikibase_model::entity::PageInfo;
 use serde_json::{Map, Value, json};
+use triplespace_projections::acl_read::Viewer;
 use triplespace_projections::feed::{self, Cursor, Direction, Feed, Flag, TargetSet, target_kind};
-use triplespace_projections::revisions;
+use triplespace_projections::shown::ShownActor;
+use triplespace_projections::{queries, revisions};
 
 use crate::activity::{comment_text, mw_row, viewer, visibility};
 use crate::api::Ctx;
@@ -118,6 +125,75 @@ fn feed_for(ctx: &Ctx, page: &PageAsk) -> Result<Feed, ApiError> {
         f.filters.minor = Flag::Only;
     }
     Ok(f)
+}
+
+/// What of a revision's hidden parts is left to the caller (09 §6.3; 0126 A63).
+#[derive(Default)]
+struct Left {
+    /// The parts, as visibility bits.
+    bits: i16,
+    /// Who made the revision, where that is one of them.
+    user: Option<ShownActor>,
+}
+
+/// What of these rows' hidden parts is left to the caller, by partition and offset: empty
+/// where nothing is hidden, which costs nothing. The feed names no hidden user to anybody
+/// (`feed::withhold`), so the user is read here, and is told as the viewer is told any
+/// account: one whose name is hidden from the caller stays hidden. The text of a move is
+/// that of the record that holds it, so it is left to whom that record's hiding leaves it
+/// (0006 A78), and by the move's own where its event is hidden too.
+async fn left_to_caller(
+    ctx: &Ctx,
+    viewer: &Viewer,
+    rows: &[feed::Row],
+) -> Result<HashMap<(u64, u64), Left>, ApiError> {
+    let own = rows.iter().map(|r| (r.partition, r.offset, r.visibility));
+    let texts = rows
+        .iter()
+        .filter_map(|r| Some((r.partition, r.text_offset?, r.text_visibility)));
+    let left = viewer
+        .left_parts(ctx.db(), own.chain(texts))
+        .await
+        .map_err(ApiError::internal)?;
+    let left_of = |partition: u64, offset: u64| left.get(&(partition, offset)).copied();
+    let mut out: HashMap<(u64, u64), Left> = HashMap::new();
+    let mut users: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    for r in rows {
+        let mut bits = left_of(r.partition, r.offset).unwrap_or(0);
+        if let Some(holder) = r.text_offset
+            && r.text_visibility & visibility::CONTENT != 0
+        {
+            let text = left_of(r.partition, holder).unwrap_or(0) & visibility::CONTENT;
+            if r.visibility & visibility::CONTENT == 0 {
+                bits |= text;
+            } else if text == 0 {
+                bits &= !visibility::CONTENT;
+            }
+        }
+        if bits & visibility::USER != 0 {
+            users.entry(r.partition).or_default().push(r.offset);
+        }
+        if bits != 0 {
+            out.insert((r.partition, r.offset), Left { bits, user: None });
+        }
+    }
+    for (partition, offsets) in users {
+        let made =
+            queries::activity::hiding_of(ctx.db(), &ctx.tenant.slug, partition, &offsets).await?;
+        let keys: Vec<String> = made.iter().filter_map(|(_, _, k)| k.clone()).collect();
+        let shown = viewer
+            .actors(ctx.db(), &keys)
+            .await
+            .map_err(ApiError::internal)?;
+        for (offset, _, key) in made {
+            if let Some(left) = out.get_mut(&(partition, offset)) {
+                left.user = key
+                    .and_then(|k| shown.get(&k).cloned())
+                    .filter(|a| !a.is_hidden());
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The revision before `row` among the page's revisions, whoever made it and whenever:
@@ -229,14 +305,15 @@ pub(crate) async fn content_at(
     )))
 }
 
-/// `prop=revisions`.
+/// `prop=revisions`. Whether it told the caller a hidden part, which makes the answer
+/// private.
 #[allow(clippy::too_many_lines)]
 pub async fn run(
     ctx: &Ctx,
     query: &mut Map<String, Value>,
     body: &mut Map<String, Value>,
     response: &mut ApiResponse,
-) -> Result<(), ApiError> {
+) -> Result<bool, ApiError> {
     ctx.caller.require("read")?;
     let site = crate::pages::Site::load(ctx).await?;
     let mut set = pageset::resolve(ctx, &site).await?;
@@ -248,13 +325,14 @@ pub async fn run(
 /// `prop=deletedrevisions` (0023 §8; 18 §2.4): the revisions of the deleted pages that
 /// had the titles named, for members of their deletion group, with `drv*` parameters as
 /// `prop=revisions` takes `rv*`. For anyone else the page is a title with no deleted
-/// revisions. By title only: a deleted page has no live page ID to ask by.
+/// revisions. By title only: a deleted page has no live page ID to ask by. Answers as
+/// [`run`] does.
 pub async fn deleted(
     ctx: &Ctx,
     query: &mut Map<String, Value>,
     body: &mut Map<String, Value>,
     response: &mut ApiResponse,
-) -> Result<(), ApiError> {
+) -> Result<bool, ApiError> {
     ctx.caller.require("deletedhistory")?;
     let site = crate::pages::Site::load(ctx).await?;
     let mut pages = Vec::new();
@@ -305,7 +383,7 @@ async fn revisions_of(
     response: &mut ApiResponse,
     pages: &[PageAsk],
     field: &str,
-) -> Result<(), ApiError> {
+) -> Result<bool, ApiError> {
     let mut props = ctx.params.list("rvprop");
     if props.is_empty() {
         props = ["ids", "timestamp", "flags", "comment", "user"]
@@ -328,6 +406,7 @@ async fn revisions_of(
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default();
     let viewer = viewer(ctx).await?;
+    let mut told_hidden = false;
     for page in pages {
         let mut feed = feed_for(ctx, page)?;
         if let Some(r) = page.only_revid {
@@ -347,12 +426,16 @@ async fn revisions_of(
         } else {
             vec![0; p.rows.len()]
         };
+        let left = left_to_caller(ctx, &viewer, &p.rows).await?;
+        told_hidden |= !left.is_empty();
+        let nothing = Left::default();
         for (row, parent) in p.rows.iter().zip(parent_ids) {
-            let mut r = revision_row(ctx, page, row, &props, in_slots, v2);
+            let left = left.get(&(row.partition, row.offset)).unwrap_or(&nothing);
+            let mut r = revision_row(ctx, page, row, left, &props, in_slots, v2);
             if want("ids") {
                 r["parentid"] = json!(parent);
             }
-            revs.push(with_content(ctx, page, r, &props, in_slots, v2).await?);
+            revs.push(with_content(ctx, page, r, left, &props, in_slots, v2).await?);
         }
         let mut pg = page_json(page);
         pg[field] = Value::Array(revs);
@@ -366,7 +449,7 @@ async fn revisions_of(
         }
     }
     query.insert("pages".into(), pages_value(out, v2));
-    Ok(())
+    Ok(told_hidden)
 }
 
 /// `pages` as `formatversion` shapes it: an array, or an object keyed by page ID.
@@ -401,11 +484,13 @@ fn page_json(page: &PageAsk) -> Value {
     json!({"pageid": page.page_id, "ns": page.ns, "title": page.title})
 }
 
-/// A revision row, from the activity row: MediaWiki's fields.
+/// A revision row, from the activity row: MediaWiki's fields. A hidden part is its flag,
+/// with the part itself beside it where that is `left` to the caller.
 fn revision_row(
     ctx: &Ctx,
     page: &PageAsk,
     row: &feed::Row,
+    left: &Left,
     props: &[String],
     in_slots: bool,
     v2: bool,
@@ -429,8 +514,8 @@ fn revision_row(
     if want("user") || want("userid") {
         crate::activity::write_user(
             &mut m,
-            row.actor.as_ref(),
-            row.actor_hidden(),
+            left.user.as_ref().or(row.actor.as_ref()),
+            left.user.is_none() && row.actor_hidden(),
             crate::activity::UserFields {
                 user: want("user"),
                 userid: want("userid"),
@@ -439,6 +524,9 @@ fn revision_row(
                 ..Default::default()
             },
         );
+        if left.user.is_some() {
+            flag(&mut m, "userhidden", true);
+        }
     }
     if want("timestamp") {
         m.insert("timestamp".into(), json!(iso8601(row.time)));
@@ -447,9 +535,11 @@ fn revision_row(
         m.insert("size".into(), json!(row.size.unwrap_or(0)));
     }
     if want("comment") || want("parsedcomment") {
-        if row.visibility & visibility::COMMENT != 0 {
+        let hidden = row.visibility & visibility::COMMENT != 0;
+        if hidden {
             flag(&mut m, "commenthidden", true);
-        } else {
+        }
+        if !hidden || left.bits & visibility::COMMENT != 0 {
             let text = comment_text(row);
             if want("comment") {
                 m.insert("comment".into(), json!(text));
@@ -476,8 +566,8 @@ fn revision_row(
     if row.kind == "erased" || row.text_bits() & visibility::ERASED != 0 {
         flag(&mut m, "erased", true);
     }
-    // A `record` ACL that hides the text (0023 §5): the flag in place of the content, for
-    // everyone; members of the group read it through `prop=deletedrevisions`.
+    // A `record` ACL that hides the text (0023 §5): the flag, with the content beside it
+    // for a reader the hiding leaves it to alone (`with_content`; 0126 A63).
     if row.text_bits() & visibility::CONTENT != 0 {
         flag(&mut m, "texthidden", true);
     }
@@ -517,11 +607,13 @@ fn revision_row(
     Value::Object(m)
 }
 
-/// Adds the content to a revision row when asked for, and drops the private `_offset`.
+/// Adds the content to a revision row when asked for, and drops the private `_offset`. A
+/// hidden text is added only where it is `left` to the caller.
 async fn with_content(
     ctx: &Ctx,
     page: &PageAsk,
     mut row: Value,
+    left: &Left,
     props: &[String],
     in_slots: bool,
     v2: bool,
@@ -532,10 +624,21 @@ async fn with_content(
     m.remove("_offset");
     m.remove("_revid");
     let want = |p: &str| props.iter().any(|x| x == p);
-    if !want("content") || m.contains_key("texthidden") {
+    let hidden = m.contains_key("texthidden");
+    let left = left.bits & visibility::CONTENT != 0;
+    if !want("content") || (hidden && !left) {
         return Ok(row);
     }
-    let Some(text) = content_at(ctx, page, offset, revid).await? else {
+    // A thread's and a talk page's bodies are composed for the viewer, whom they give a
+    // post's hidden text on the same terms; a document's stored text is read past its bit.
+    let document = page.id.is_none() && !is_discussion(&page.content_model());
+    let text = match revid {
+        Some(r) if hidden && document => {
+            crate::pages::left_text_at(ctx.db(), &ctx.tenant.slug, page.page_id, r).await?
+        }
+        _ => content_at(ctx, page, offset, revid).await?,
+    };
+    let Some(text) = text else {
         if page.doc.is_some() {
             let v2 = ctx.formatversion == 2;
             m.insert(
@@ -555,6 +658,13 @@ async fn with_content(
             slot.insert("content".into(), json!(text));
         } else {
             slot.insert("*".into(), json!(text));
+        }
+        if hidden {
+            // Where MediaWiki says it of a slot.
+            slot.insert(
+                "texthidden".into(),
+                if v2 { json!(true) } else { json!("") },
+            );
         }
         m.insert("slots".into(), json!({"main": Value::Object(slot)}));
     } else {

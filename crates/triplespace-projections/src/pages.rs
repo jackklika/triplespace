@@ -1101,6 +1101,30 @@ pub async fn text_at<C: PgClient>(
     Ok(row.and_then(|r| stored_text(&r).map(|text| (r.get(1), text))))
 }
 
+/// The text of a page after a revision as it is stored, hidden or not, with the page's ID:
+/// for the answer to a reader the hiding leaves it to, and to no other
+/// ([`crate::acl_read::Viewer::left_parts`]; 0126 A63). At a move it is the text of the
+/// record the move names, whose hiding is asked (0006 A78); `None` where that is erased.
+pub async fn stored_text_at<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    revid: u64,
+) -> Result<Option<(String, String)>, String> {
+    let row = client
+        .query_opt(
+            concat!(
+                "SELECT ",
+                crate::stored_state!("r"),
+                ", r.entity_id FROM view.entity_revision r
+                 WHERE r.tenant = $1 AND r.revid = $2"
+            ),
+            &[&tenant, &i64::try_from(revid).unwrap_or(i64::MAX)],
+        )
+        .await
+        .map_err(|e| sql(&e))?;
+    Ok(row.and_then(|r| stored_text(&r).map(|text| (r.get(1), text))))
+}
+
 /// The most bytes of a page's text whose words are indexed for search (03 §11.6): a
 /// `tsvector` holds at most a megabyte, and a text of this length stays under it
 /// whatever its words. What a longer page says after this point is not found by its

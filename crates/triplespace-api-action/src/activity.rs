@@ -766,6 +766,7 @@ mod tests {
             delta: Some(20),
             visibility: 0,
             text_visibility: 0,
+            text_offset: None,
             patrolled: false,
             log_type: None,
             log_action: None,

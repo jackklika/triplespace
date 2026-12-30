@@ -193,8 +193,18 @@ async fn run_props(
     props.sort_by_key(|p| p != "revisions");
     for p in props {
         match p.as_str() {
-            "revisions" => super::revisions::run(ctx, query, body, response).await?,
-            "deletedrevisions" => super::revisions::deleted(ctx, query, body, response).await?,
+            // An answer that tells its reader a hidden part is that reader's alone,
+            // whatever else the query asks (03 §10.1; 0126 A63).
+            "revisions" => {
+                if super::revisions::run(ctx, query, body, response).await? {
+                    ctx.cache_class = crate::http_cache::Keep::Private;
+                }
+            }
+            "deletedrevisions" => {
+                if super::revisions::deleted(ctx, query, body, response).await? {
+                    ctx.cache_class = crate::http_cache::Keep::Private;
+                }
+            }
             "info" => super::info::info(ctx, query).await?,
             "imageinfo" => super::imageinfo::run(ctx, query).await?,
             "templates" => super::info::templates(ctx, query).await?,

@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-26
-- **Updated:** 2026-12-21 (A101)
+- **Updated:** 2026-12-29 (A102)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0001](0001-revision-metadata-rdf.md), [0004](0004-identity-clusters-and-equivalence.md), [0006](0006-log-integrity-and-erasure.md), [0007](0007-actor-identity.md), [0008](0008-namespaces-and-document-pages.md), [0010](0010-site-ui.md), [0011](0011-logs.md), [MediaWiki API contract](../api/mediawiki-compat.md)
 
@@ -878,3 +878,12 @@ Replaced text: 18 §3.2.
 - **Summary:** The live fetch of upstream edits asks for `maxlag` where the upstream client's rule has a request ask for it, and that rule is stated once, with its exceptions, in 22 §4.5. The section had the fetch always carry it. Chapter text: 05 §2.7.
 
 Replaced text: 05 §2.7.
+
+### A102. The record route gives a hidden part to the group the hiding leaves it to
+
+- **Date:** 2026-12-29
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-29; unconfirmed
+- **Change:** amends A85
+- **Summary:** `GET /record/{partition}/{offset}` gives a part hidden by revision deletion to a member of the group the hiding names, with the part's state `hidden`, in the JSON form alone and in a private answer. A85 (2), which James confirmed, had such a part withheld from every caller, on the ground that the route serves the published form. The rest of A85 stands: everyone else is given the published form, `application/cbor` sends it to every caller, and so do the proof routes and every export. The reason and the rule are 0126 A63. Chapter text: 09 §6.3; 17 §1.1.
+
+Replaced text: 17 §1.1, "or any revision-deleted part".

@@ -278,8 +278,8 @@ pub async fn by_revid(
 
 /// The text of a page after a revision; `None` when the revision's text is not stored
 /// (withheld or erased), is hidden (0023 §5), or the revision is not the page's. Every
-/// read of a page's text by this crate comes through here, so a hidden text reaches no
-/// view, transclusion or edit base.
+/// read of a page's text by this crate comes through here but [`left_text_at`], so a
+/// hidden text reaches no view, transclusion or edit base.
 pub async fn text_at(
     db: &Client,
     tenant: &str,
@@ -287,6 +287,24 @@ pub async fn text_at(
     revid: u64,
 ) -> Result<Option<String>, ApiError> {
     let found = triplespace_projections::pages::text_at(db, tenant, revid)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(found
+        .filter(|(key, _)| *key == page_id.to_string())
+        .map(|(_, text)| text))
+}
+
+/// The text of a page after a revision whose text is hidden, for `prop=revisions` to give
+/// a reader the hiding leaves it to (0126 A63). The caller has asked the viewer that
+/// ([`triplespace_projections::acl_read::Viewer::left_parts`]), says that the text is
+/// hidden, and lets no shared cache keep the answer.
+pub(crate) async fn left_text_at(
+    db: &Client,
+    tenant: &str,
+    page_id: u64,
+    revid: u64,
+) -> Result<Option<String>, ApiError> {
+    let found = triplespace_projections::pages::stored_text_at(db, tenant, revid)
         .await
         .map_err(ApiError::internal)?;
     Ok(found

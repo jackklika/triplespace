@@ -843,3 +843,48 @@ pub async fn is_rename<C: PgClient>(
         .await?
         .is_some())
 }
+
+/// What is hidden of these records of one partition, and who made each, whoever asks: the
+/// offset, the visibility bits (0023 §5) and the actor's key. An activity row answers for
+/// a record that has one, and a file version's row for an upload's record, which has none
+/// (12 §9). For a reader the hiding leaves the parts to
+/// ([`crate::acl_read::Viewer::left_parts`]; 0126 A63).
+///
+/// # Errors
+///
+/// The database's.
+pub async fn hiding_of<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    partition: u64,
+    offsets: &[u64],
+) -> Result<Vec<(u64, i16, Option<String>)>, Error> {
+    let offsets: Vec<i64> = offsets
+        .iter()
+        .map(|o| i64::try_from(*o).unwrap_or(i64::MAX))
+        .collect();
+    let rows = client
+        .query(
+            "SELECT a.\"offset\", a.visibility, a.actor_key FROM view.activity a
+             WHERE a.tenant = $1 AND a.partition = $2 AND a.\"offset\" = ANY($3)
+             UNION ALL
+             SELECT v.\"offset\", v.visibility, v.actor_key FROM view.file_version v
+             WHERE v.tenant = $1 AND v.partition = $2 AND v.\"offset\" = ANY($3)",
+            &[
+                &tenant,
+                &scatter_log_postgres::ids::partition_to_db(partition),
+                &offsets,
+            ],
+        )
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            (
+                u64::try_from(r.get::<_, i64>(0)).unwrap_or_default(),
+                r.get(1),
+                r.get(2),
+            )
+        })
+        .collect())
+}

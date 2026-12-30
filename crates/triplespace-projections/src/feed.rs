@@ -418,6 +418,10 @@ pub struct Row {
     /// otherwise. They are kept apart from the row's own, since the move is a log event
     /// too, whose content is its titles.
     pub text_visibility: i16,
+    /// For a page's move, the offset of the record that holds the text it kept, in the
+    /// row's own partition: the one whose hiding says who may still read that text (0126
+    /// A63).
+    pub text_offset: Option<u64>,
     /// Patrolled.
     pub patrolled: bool,
     /// A log event's type.
@@ -667,10 +671,10 @@ fn build_in(tenant: &str, feed: &Feed, viewer: &Viewer, window: Option<&Window>)
                 e.type, e.page_id, p.ns, p.title, t.lang, t.text, ac.raw AS actor_raw,
                 coalesce(p.latest_offset, e.local_offset) = a.\"offset\" AS top,
                 CASE WHEN a.log_type = 'move' AND a.target_kind = 2 AND a.revid IS NOT NULL THEN
-                  (SELECT x.visibility FROM view.entity_revision r
+                  (SELECT ARRAY[r.text_offset, x.visibility] FROM view.entity_revision r
                    JOIN view.activity x ON x.tenant = r.tenant AND x.partition = r.partition
                                        AND x.\"offset\" = r.text_offset
-                   WHERE r.tenant = a.tenant AND r.revid = a.revid) END AS text_visibility
+                   WHERE r.tenant = a.tenant AND r.revid = a.revid) END AS text_held
          FROM view.activity a
          LEFT JOIN LATERAL (
            SELECT x.name, x.kind, x.iri, x.status, x.raw FROM view.actor x
@@ -939,10 +943,9 @@ fn build_in(tenant: &str, feed: &Feed, viewer: &Viewer, window: Option<&Window>)
 
 /// Of the visibility bits of the record that holds a move's text, those about the text:
 /// none while it can be read.
-fn of_text(bits: Option<i16>) -> i16 {
+fn of_text(of: i16) -> i16 {
     use crate::activity::erased;
     use crate::moderation::bits;
-    let of = bits.unwrap_or(0);
     if of & bits::CONTENT == 0 {
         return 0;
     }
@@ -954,6 +957,12 @@ fn row_of(r: &tokio_postgres::Row) -> Result<Row, String> {
         v.map(|n| from_db(n).map_err(|e| e.to_string())).transpose()
     };
     let status: Option<String> = r.get(32);
+    // A move's: the offset of the record that holds its text, and that record's bits.
+    let (text_offset, text_visibility) = match r.get::<_, Option<Vec<i64>>>("text_held").as_deref()
+    {
+        Some(&[offset, bits]) => (u(Some(offset))?, of_text(i16::try_from(bits).unwrap_or(0))),
+        _ => (None, 0),
+    };
     let target_kind: Option<i16> = r.get(7);
     let page_id: Option<i64> = r.get(34);
     let ns: Option<i32> = r.get(35);
@@ -1019,7 +1028,8 @@ fn row_of(r: &tokio_postgres::Row) -> Result<Row, String> {
         size: r.get(21),
         delta: r.get(22),
         visibility: r.get(23),
-        text_visibility: of_text(r.get("text_visibility")),
+        text_visibility,
+        text_offset,
         patrolled: r.get(24),
         log_type: r.get(25),
         log_action: r.get(26),
