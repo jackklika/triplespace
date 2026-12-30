@@ -666,7 +666,8 @@ fn build_in(tenant: &str, feed: &Feed, viewer: &Viewer, window: Option<&Window>)
                 coalesce(p.latest_offset, e.local_offset) = a.\"offset\" AS top,
                 CASE WHEN a.log_type = 'move' AND a.target_kind = 2 AND a.revid IS NOT NULL THEN
                   (SELECT x.visibility FROM view.entity_revision r
-                   JOIN view.activity x ON x.partition = r.partition AND x.\"offset\" = r.text_offset
+                   JOIN view.activity x ON x.tenant = r.tenant AND x.partition = r.partition
+                                       AND x.\"offset\" = r.text_offset
                    WHERE r.tenant = a.tenant AND r.revid = a.revid) END AS text_visibility
          FROM view.activity a
          LEFT JOIN LATERAL (

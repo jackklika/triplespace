@@ -10,21 +10,37 @@ ALTER TABLE view.entity_revision ADD CONSTRAINT entity_revision_one_text
   CHECK (state IS NULL OR text_offset IS NULL);
 
 -- Every row is brought to what the projection writes now, so that no rebuild is needed.
--- Idempotent.
+-- Idempotent. As for every migration, no server runs: one of an earlier version would
+-- write a copy at a move again, and does not read a row with no state.
 
 -- The revisions of every tenant's pages, each with the newest record at or below it that
--- wrote a text or left it out: a `create` or an `edit`, not a `move`. A page erased whole
--- has no rows, and its records are not `edit` rows.
+-- wrote a text or left it out: a `create` or an `edit`, not a `move`. They are read from
+-- the log, as far as `view.page` and `view.entity_revision` were written, because
+-- `view.activity` is written after them and may be behind: a move it has not reached
+-- would keep its copy. A record whose content is erased, as every record of a page erased
+-- whole is, is no revision here and has no row. The operation is read where the record's
+-- canonical CBOR puts it (01 §2.3): the body's first part is its salt and the content's
+-- bytes, whose map begins with `ns`, where there is one, and `op`, so no title or text is
+-- taken for it.
 CREATE TEMPORARY TABLE page_revision ON COMMIT DROP AS
-SELECT a.tenant, a.partition, a."offset", a.revid, a.target_id AS page_id,
-       a.log_type IS NOT DISTINCT FROM 'move' AS moves,
-       max(a."offset") FILTER (WHERE a.log_type IS DISTINCT FROM 'move')
-         OVER (PARTITION BY a.partition, a.target_id ORDER BY a."offset") AS holder
-  FROM view.activity a
-  JOIN log.partition p USING (partition)
-  JOIN log.record r USING (partition, "offset")
- WHERE p.name = 'pages' AND r.payload_type = 'scatter:v0/page'
-   AND a.kind = 'edit' AND a.revid IS NOT NULL AND a.target_id IS NOT NULL;
+SELECT r.tenant, r.partition, r."offset", r.revid, r.page_id::text AS page_id, r.moves,
+       max(r."offset") FILTER (WHERE NOT r.moves)
+         OVER (PARTITION BY r.partition, r.page_id ORDER BY r."offset") AS holder
+  FROM (SELECT p.tenant, r.partition, r."offset", r.revid, r.page_id,
+               position('\x626f70646d6f7665'::bytea IN substring(r.body FOR 48)) > 0
+               AND encode(substring(r.body FOR 48), 'hex') ~ (
+                 '^(8.|9[0-7]|98..)8250.{32}'                       -- the parts; the salt
+                 '(4.|5[0-7]|58..|59.{4}|5a.{8})(a.|b[0-7])'        -- the content; its map
+                 '(626e73(0.|1[0-7]|18..|19.{4}|1a.{8}'             -- "ns", a whole number,
+                 '|2.|3[0-7]|38..|39.{4}|3a.{8}))?'                 --   below nought or not
+                 '626f70646d6f7665'                                 -- "op": "move"
+               ) AS moves
+          FROM log.record r
+          JOIN log.partition p USING (partition)
+          JOIN ops.projection_state s ON s.partition = r.partition AND s.projection = 'page'
+         WHERE p.name = 'pages' AND r.payload_type = 'scatter:v0/page'
+           AND r."offset" < s.applied_offset AND r.erased & 1 = 0
+           AND r.revid IS NOT NULL AND r.page_id IS NOT NULL) r;
 
 -- A revision whose text is not held had no row, so the text before it was read in its
 -- place.
@@ -41,6 +57,11 @@ ON CONFLICT (tenant, revid) DO UPDATE
    SET state = NULL, text_offset = EXCLUDED.text_offset
  WHERE e.text_offset IS DISTINCT FROM EXCLUDED.text_offset;
 
+-- The statistics still say that no state is empty, and a temporary table has none: with
+-- neither, the next statement compares every move with every revision.
+ANALYZE page_revision;
+ANALYZE view.entity_revision;
+
 -- The pages with a move that showed a text which is not held, and those whose latest text
 -- is not held (`latest`): an erasure took it while a move after it showed the page's text.
 CREATE TEMPORARY TABLE page_untold ON COMMIT DROP AS
@@ -52,6 +73,8 @@ SELECT r.tenant, r.page_id::bigint AS page_id,
   JOIN view.entity_revision h ON h.partition = r.partition AND h."offset" = r.holder
  WHERE h.state IS NULL AND (r.moves OR r."offset" = r.newest)
  GROUP BY r.tenant, r.page_id;
+
+ANALYZE page_untold;
 
 -- What the latest text made of a page goes where that text is not held: the page keeps the
 -- words of its title, and has no length, redirect, links or categories.
@@ -65,10 +88,11 @@ DELETE FROM view.page_link l USING page_untold u
  WHERE u.latest AND l.tenant = u.tenant AND l.from_page = u.page_id;
 DELETE FROM view.page_category c USING page_untold u
  WHERE u.latest AND c.tenant = u.tenant AND c.page_id = u.page_id;
-UPDATE view.page_text t
-   SET tsv = setweight(to_tsvector('simple', p.title), 'A')
+INSERT INTO view.page_text (tenant, page_id, tsv)
+SELECT p.tenant, p.page_id, setweight(to_tsvector('simple', p.title), 'A')
   FROM page_untold u JOIN view.page p USING (tenant, page_id)
- WHERE u.latest AND t.tenant = u.tenant AND t.page_id = u.page_id;
+ WHERE u.latest
+ON CONFLICT (tenant, page_id) DO UPDATE SET tsv = EXCLUDED.tsv;
 
 -- The reports that listed what those pages linked are built again by the worker.
 INSERT INTO ops.projection_work (projection, tenant, partition, "offset", key)

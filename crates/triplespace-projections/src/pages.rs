@@ -1005,7 +1005,8 @@ pub async fn interface_pages<C: crate::common::Partitions>(
 
 /// The user names a page record's text mentions that the page's text before it did not
 /// (16 §5.2): links to a user page itself, as [`crate::threads::mentions`] reads them, in
-/// a page whose model is wikitext or Markdown. Empty for a record with no text, for a
+/// a page whose model is wikitext or Markdown. The text before it is the newest that is
+/// held, so that a rebuild after an erasure does not tell anyone twice (0006 A78). Empty for a record with no text, for a
 /// revision adopted or imported from elsewhere, which addresses nobody as an imported
 /// post does, and for a page of any other model.
 pub async fn mentioned(cx: &PgCx, tenant: &str, record: &Record) -> Result<Vec<String>, String> {
@@ -1044,6 +1045,9 @@ pub async fn mentioned(cx: &PgCx, tenant: &str, record: &Record) -> Result<Vec<S
                 crate::stored_state!("r"),
                 " FROM view.entity_revision r
                  WHERE r.tenant = $1 AND r.entity_id = $2 AND r.\"offset\" < $3
+                   AND ",
+                crate::stored_state!("r"),
+                " IS NOT NULL
                  ORDER BY r.\"offset\" DESC LIMIT 1"
             ),
             &[

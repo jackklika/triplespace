@@ -532,17 +532,26 @@ macro_rules! stored_state {
 /// The SQL that is true of a page's row of `view.entity_revision`, named by the alias
 /// given, whose text is hidden (the content bit of `view.activity.visibility`; 0023 §5):
 /// on the revision itself, or for a move on the record that holds its text (0006 A78).
+/// Each is asked by the whole key of its row, tenant first: every index of
+/// `view.activity` begins with the tenant.
 #[macro_export]
 macro_rules! stored_text_hidden {
     ($alias:literal) => {
         concat!(
-            "EXISTS (SELECT 1 FROM view.activity text_a WHERE text_a.partition = ",
+            "(EXISTS (SELECT 1 FROM view.activity text_a WHERE text_a.tenant = ",
             $alias,
-            ".partition AND text_a.\"offset\" IN (",
+            ".tenant AND text_a.partition = ",
             $alias,
-            ".\"offset\", ",
+            ".partition AND text_a.\"offset\" = ",
             $alias,
-            ".text_offset) AND text_a.visibility & 1 <> 0)"
+            ".\"offset\" AND text_a.visibility & 1 <> 0)",
+            " OR EXISTS (SELECT 1 FROM view.activity text_a WHERE text_a.tenant = ",
+            $alias,
+            ".tenant AND text_a.partition = ",
+            $alias,
+            ".partition AND text_a.\"offset\" = ",
+            $alias,
+            ".text_offset AND text_a.visibility & 1 <> 0))"
         )
     };
 }

@@ -581,15 +581,29 @@ async fn a_moved_page_is_deleted_restored_and_erased_whole() {
 /// in no table, the page they were erased from under shows no text and is found by its
 /// title alone, a text nobody erased is shown as before, and a rebuild derives the same.
 #[tokio::test(flavor = "multi_thread")]
-#[allow(clippy::too_many_lines)]
 async fn a_database_with_copies_at_its_moves_is_repaired() {
+    repaired("movemigrated", false).await;
+}
+
+/// The same, of a database whose feed was behind its log, as one is that stopped between
+/// a commit and what is composed after it, or whose feed stopped at a move of a file's
+/// page. No move is in `view.activity`, and the migration does not need them there. The
+/// page that shows an erased text has no words of its own either, as one had whose only
+/// text its source withheld.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_database_whose_feed_is_behind_is_repaired() {
+    repaired("movebehind", true).await;
+}
+
+#[allow(clippy::too_many_lines)]
+async fn repaired(name: &str, behind: bool) {
     const MIGRATION: &str = "0090_moved_text";
     const STANDS: &str = "zz9stands";
     if admin_config().is_none() {
         eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
         return;
     }
-    let (database, app, mut alice, token, mut anon) = moderated("movemigrated").await;
+    let (database, app, mut alice, token, mut anon) = moderated(name).await;
     let db = direct(&database).await;
     // Three pages, each with a text a move kept: one edited since, one that still shows
     // it, and one whose text nobody erases, edited since too.
@@ -619,6 +633,7 @@ async fn a_database_with_copies_at_its_moves_is_repaired() {
     )
     .await
     .expect("copies");
+    let (partition, first) = record_of(&mut alice, held[0]).await;
     for revid in [held[0], held[1]] {
         let record = record_of(&mut alice, revid).await;
         let r = erase(&mut alice, record, ask(&token)).await;
@@ -637,6 +652,18 @@ async fn a_database_with_copies_at_its_moves_is_repaired() {
     let left = common::held_at(&database, &[LIBEL]).await;
     assert!(left.contains_key("view.entity_revision.state"), "{left:?}");
     assert!(left.contains_key("view.page_text.tsv"), "{left:?}");
+    if behind {
+        // The feed stands at the first page's first text.
+        db.batch_execute(&format!(
+            "DELETE FROM view.activity WHERE partition = {partition} AND \"offset\" >= {first};
+             UPDATE ops.projection_state SET applied_offset = {first}
+              WHERE projection = 'activity' AND partition = {partition};
+             DELETE FROM view.page_text t USING view.page p
+              WHERE p.tenant = t.tenant AND p.page_id = t.page_id AND p.title = 'Two moved'"
+        ))
+        .await
+        .expect("a feed that is behind");
+    }
 
     let mut client = direct(&database).await;
     let applied = triplespace_db::migrator()
@@ -688,9 +715,12 @@ async fn a_database_with_copies_at_its_moves_is_repaired() {
             assert_eq!(shown(&h, r).as_deref(), Some(STANDS), "{when}, r{r}: {h:?}");
         }
     };
-    read(&mut anon, "once it is applied").await;
+    if !behind {
+        read(&mut anon, "once it is applied").await;
+    }
     drain(&database).await;
     common::held_only(&database, &[LIBEL, LINK], &[], "after the worker ran").await;
+    read(&mut anon, "after the worker ran").await;
     rebuilds_alike(&database).await;
     read(&mut anon, "after a rebuild").await;
 
@@ -699,4 +729,47 @@ async fn a_database_with_copies_at_its_moves_is_repaired() {
     let r = erase(&mut alice, record, ask(&token)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     common::held_only(&database, &[STANDS], &[], "when its erasure answers").await;
+}
+
+/// 16 §5.2; 0006 A78: whom a page's text mentions is told once. The text of a revision
+/// between two that mention them is erased, and a rebuild, which reads the page's texts
+/// again, compares the last with the newest text that is held, not with none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mention_is_told_once_across_an_erased_text() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice, token, anon) = moderated("movemention").await;
+    account(&anon.router, "Bob", "bob-secret-1234").await;
+    save(&mut alice, &token, "Project:Roster", "Ask [[User:Bob]].").await;
+    let between = format!("Ask [[User:Bob]]. {}", libel());
+    let between = save(&mut alice, &token, "Project:Roster", &between).await;
+    save(
+        &mut alice,
+        &token,
+        "Project:Roster",
+        "Ask [[User:Bob]] now.",
+    )
+    .await;
+    app.catch_up_async().await.expect("addressing");
+    let db = direct(&database).await;
+    let told = async || -> i64 {
+        db.query_one(
+            "SELECT count(*) FROM private.inbox WHERE reason = 'mention'",
+            &[],
+        )
+        .await
+        .expect("the inboxes")
+        .get(0)
+    };
+    assert_eq!(told().await, 1, "told of the first text that names them");
+
+    let record = record_of(&mut alice, between).await;
+    let r = erase(&mut alice, record, ask(&token)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    drain(&database).await;
+    rebuilds_alike(&database).await;
+    app.catch_up_async().await.expect("addressing");
+    assert_eq!(told().await, 1, "and of no other, after a rebuild");
 }
