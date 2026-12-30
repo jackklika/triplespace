@@ -674,7 +674,7 @@ Replaced text: 10 §1.3.
 ### A62. Project talk follows Project's name, and a move's stored titles are renamed as they are read
 
 - **Date:** 2026-12-29
-- **Source:** Direct: Claude, while building the tenant's namespace names on every surface, 2026-12-29; unconfirmed
+- **Source:** Direct: Claude, while building the tenant's namespace names on every surface, 2026-12-29; confirmed by James, 2026-12-30
 - **Change:** amends §7; extends §4
 - **Summary:** Three calls made while building A61. (1) Where no record fixes a name for Project talk, it is Project's local name followed by ` talk`, the fixed one included; before, a tenant that fixed `Project` for namespace 4 kept `<site name> talk` for namespace 5 unless a second record said otherwise. (2) A move's activity row keeps the two titles under the registry's names, and an answer rewrites their prefixes to the tenant's names as it is read (`logparams`, the row's title, the REST activity feed). Stored that way the row is found by `letitle=` and by a page's history whatever the tenant has since named the namespace; storing the local name would orphan every earlier move when a site is renamed, and a migration would have to run at each rename. (3) `namespace_names` always lists Project and Project talk, so the site takes their names from the server and falls back to the site's name only on a wiki that reports none. Not changed: the census of an import (`existing`) still lists titles under the registry's names (10 §3.5, §1.3, §2.5).
 
