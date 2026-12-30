@@ -2,7 +2,7 @@
 
 - **Status:** Accepted with proposed amendment (A2, A3)
 - **Date:** 2026-12-05
-- **Updated:** 2026-12-19 (A6)
+- **Updated:** 2026-12-30 (A7)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0010](0010-site-ui.md), [0012](0012-api-requirements.md), [0030](0030-edit-filters.md), [0104](0104-batches-and-the-job-runner.md), [MediaWiki API contract](../api/mediawiki-compat.md)
 
@@ -118,3 +118,12 @@ Replaced text: 09 §6.7, the paragraph on threads; 18 §2.3, the row for `action
 - **Source:** Direct: Claude, while fixing rollback's hidden-name leak (Dec 19 review), 2026-12-19; unconfirmed
 - **Change:** extends §4
 - **Summary:** The default summary names the author reverted and the author restored to only where the name is hidden from no one, whoever rolls back, since the log keeps the summary for every reader: a hidden author reverted is "a hidden user", MediaWiki's `revertpage-nouser`, and a hidden author restored to is not named, as where there is nobody to name. An error names an actor, or gives "a hidden user", by what the caller may see. Before this the summary and the errors named the account, or its key, whatever its name's ACL said (09 §6.3). Chapter text: 09 §6.7.
+
+### A7. A rollback to a hidden text or state is refused
+
+- **Date:** 2026-12-30
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-30; unconfirmed
+- **Change:** amends §1
+- **Summary:** A rollback whose earlier text or state is hidden from anyone is refused with MediaWiki's `notvisiblerev`, whoever asks, as MediaWiki refuses one to a revision-deleted text; one that is erased is refused as not stored, as before. Until now it wrote the hidden text as a public edit. The earlier state is read under the lock the write takes, where it was read before it, so an erasure or a hiding that commits while the rollback waits is seen. The reasons, and the other acts, are 0126 A67. Chapter text: 09 §6.7.
+
+Replaced text: 09 §6.7.

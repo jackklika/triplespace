@@ -306,7 +306,7 @@ The current ACL per target is projected to `view.acl`, whose shape is `(target, 
 
 ### 4.3 The ACL record and its log events
 
-*Sources: [0023](../decisions/0023-moderation.md) §3; [0016](../decisions/0016-permissions-and-access-control.md) §4.*
+*Sources: [0023](../decisions/0023-moderation.md) §3, A29; [0016](../decisions/0016-permissions-and-access-control.md) §4.*
 
 | | |
 |---|---|
@@ -316,6 +316,8 @@ The current ACL per target is projected to `view.acl`, whose shape is `(target, 
 | Attestation | Who acted, as for every record |
 
 **Undelete, unhide and unprotect are retirements.** A record with null content, same key. **Partial undeletion**, MediaWiki's restoring of some revisions but not others, is a retirement of the page ACL followed by `record` ACLs on the revisions that stay hidden; both are written in one request. **Expiry** applies to protection as MediaWiki's does; a deletion is written without one.
+
+**A record replaces the ACL its writer read** ([0023](../decisions/0023-moderation.md) A29). The latest record per key is the whole ACL, so what changes one part of it, hides a second part, deletes a page that is confidential or protected, or lifts one restriction of two writes the rest again. The writer takes the lock of the target's partition, which an erasure of the target takes too, and looks at the ACL again: where another record was written since it was read, nothing is written and the request answers `editconflict`, 409 from `/acl`. A hiding is read and written again instead, since to hide one more part of a record contradicts no change to the others.
 
 **Log events**, projected from these records ([16](16-logs-feeds-and-notifications.md)):
 
@@ -580,7 +582,7 @@ Only local entities can be deleted: the ID must be in the local form of [04](04-
 
 ### 6.3 What hiding does
 
-*Sources: [0006](../decisions/0006-log-integrity-and-erasure.md) A78; [0023](../decisions/0023-moderation.md) §5, A16, A22, A23, A24, A26, A27, A28; [0056](../decisions/0056-security-model.md) A25; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A62, A63; [0128](../decisions/0128-actors-and-credentials-reach-a-response-through-checked-types.md) A6, A10.*
+*Sources: [0006](../decisions/0006-log-integrity-and-erasure.md) A78; [0023](../decisions/0023-moderation.md) §5, A16, A22, A23, A24, A26, A27, A28; [0056](../decisions/0056-security-model.md) A25; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A62, A63, A67; [0128](../decisions/0128-actors-and-credentials-reach-a-response-through-checked-types.md) A6, A10.*
 
 **Hiding one revision's parts.** A `record` ACL with `parts` sets the visibility bits that the API and `view.activity.visibility` carry:
 
@@ -606,6 +608,18 @@ A thread's read gives the group a hidden post on the same terms, and a block its
 - Search finds a page whose latest text is hidden by the words of its title only, and shows no snippet of it.
 - A record is published without it. The content of a record is its core content part and every part after the core three, so a page record's text part is withheld with it from `GET /record/{partition}/{offset}`, but for the group above, and from both export formats ([01](01-log-and-records.md) §8; 0023 A23).
 - A diff with a hidden content on either side is shown to nobody: `action=compare` answers `missingcontent`, and `GET /entity/{id}/compare` and `GET /entity/{id}/changes/{partition}/{offset}` answer 404 `content-hidden`, the second also when the hidden revision is the one before the record, since the diff shows that state as what was removed. Where only the summary or the actor is hidden, both routes answer with `comment` or `actor` null and `commenthidden` or `userhidden` set.
+
+**No act puts a hidden text back** (0126 A67). A new record is public, so an act that writes an earlier text or state again would undo a hiding, and whoever is in the group may do that only by showing the text. It is so whoever asks:
+
+| The act | Where the text it would write again is hidden |
+|---|---|
+| A rollback (§6.7), of a page or an entity | Refused with MediaWiki's `notvisiblerev` |
+| A job's revert ([05](05-providers-and-ingest.md) §3.3) | The record is listed, not taken back |
+| An edit with `appendtext` or `prependtext` | Refused with `missingcontent-pageid` |
+| An import that would put the page's current text back in front of older revisions ([10](10-pages-and-content-models.md) §6.4) | The page is left out and listed among the job's rejects |
+| `action=filerevert` to a hidden version ([12](12-files-and-media.md) §1.3) | Refused as a version that is not there |
+
+A text that is erased is refused in the same places, as not stored. The text is judged at the record that holds it, which a move names, and at the record of the state itself. Each act takes the lock of the partition it writes to before it reads the text, and holds the row that says the text is hidden until it has written: an erasure takes the same lock and a hiding changes that row, so one that commits while the act waits is seen, and one that comes after it finds the new record. An undeletion, a move and a thread's edit copy no earlier text.
 
 A suppressed part adds MediaWiki's `suppressed` flag for those who may see that much. This is the projection-level flag of the record format ([01](01-log-and-records.md) §2.3); the erasure of a part is its irreversible form and uses the same bits.
 
@@ -658,7 +672,7 @@ That a record was erased is public: the gap row in a history and the `erased` fl
 
 ### 6.7 Rollback
 
-*Sources: [0117](../decisions/0117-rollback.md) §1, §2, §3, A1, A2, A3, A6.*
+*Sources: [0117](../decisions/0117-rollback.md) §1, §2, §3, A1, A2, A3, A6, A7; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A67.*
 
 **A rollback undoes the latest actor's run** ([0117](../decisions/0117-rollback.md) §1). On a document page or a local entity, it takes the target back to the state its latest record by another actor left, undoing every consecutive record the latest actor wrote since. It names that actor, and is refused when the latest record is someone else's: a rollback asked for one person's edits never undoes another's.
 
@@ -667,10 +681,10 @@ That a record was erased is public: the gap row in a history and the `erased` fl
 | A document page | One `edit` carrying the earlier text, marked minor |
 | A local entity | The operations that take its local graph from the current state to the earlier one, one record each, as a job revert computes an inverse ([0104](../decisions/0104-batches-and-the-job-runner.md) §3; 05 §3.3) |
 
-- **One unit of work.** The records are written together or not at all, against the newest record under the key as their base, so an edit that lands while the rollback is computed refuses it (`alreadyrolled`) and is not undone unseen.
+- **One unit of work.** The records are written together or not at all, against the newest record under the key as their base, so an edit that lands while the rollback is computed refuses it (`alreadyrolled`) and is not undone unseen. The earlier state is read under the lock the write takes, so one erased or hidden meanwhile is not written back.
 - **Only the tenant's own records.** A mirror's records are upstream's and are never rolled back: only the `local` and `pages` partitions are read, and a foreign entity's local assertions roll back as any local entity's do.
 - **A move in the run stays.** The title is not part of the state a rollback returns to; a page's text is.
-- **Refusals.** The latest record is not the named actor's (`alreadyrolled`); the named actor wrote every record, so there is nobody to go back to (`onlyauthor`); the earlier state is not stored, or the run changed the page's content model, which is changed back first (`ts-rollback-nostate`). A record whose actor is hidden or erased is nobody's run and ends one.
+- **Refusals.** The latest record is not the named actor's (`alreadyrolled`); the named actor wrote every record, so there is nobody to go back to (`onlyauthor`); the earlier state is hidden from anyone, whoever asks (`notvisiblerev`, MediaWiki's code; [0117](../decisions/0117-rollback.md) A7; §6.3); it is not stored, or the run changed the page's content model, which is changed back first (`ts-rollback-nostate`). A record whose actor is hidden or erased is nobody's run and ends one.
 - **Nothing to write.** Where the state is already the earlier one, nothing is written and the rollback succeeds.
 - **It is an edit like any other:** attributed to whoever rolled back, patrolled, filtered (§7) and fed as one, and it can be rolled back in turn.
 - **A hidden name is not written** ([0117](../decisions/0117-rollback.md) A6). The default summary, MediaWiki's `revertpage`, is kept in the log and shown to every reader, so it names the author reverted and the author restored to only where neither name is hidden from anyone (§6.3), whoever rolls back: a hidden author reverted is "a hidden user", MediaWiki's `revertpage-nouser`, and a hidden author restored to is not named, as where there is nobody to name. An error names an actor only to a caller who may see the name.

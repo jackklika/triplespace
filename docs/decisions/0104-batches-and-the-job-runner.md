@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-11-08
-- **Updated:** 2026-12-07 (A20)
+- **Updated:** 2026-12-30 (A21)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0007](0007-actor-identity.md), [0024](0024-subsidiary-accounts.md), [0030](0030-edit-filters.md), [0047](0047-special-pages.md)
 
@@ -251,3 +251,12 @@ Replaced text: 16 §2.2.
 - **Source:** Direct: Claude, while testing the job routes against restricted pages, 2026-12-07; confirmed by James, 2026-12-07
 - **Change:** extends §3; extends §6
 - **Summary:** Two calls made while attacking the job routes. A revert reaches no further than its actor reads: a record whose target a confidential restriction keeps from the person reverting is listed and left as it is, whatever its inverse would be, as §3 already had it for an undeletion; before, a holder of `ts-revertjob` outside a page's group could put back text on that page, or take it away, by reverting a job. And a queued job's parameters are shown to its submitter alone: `GET /jobs` and `GET /jobs/{id}` answer `params: null` for a job that waits or runs under the runner to everyone else, since the parameters are the request as it was made and may name what only the submitter reads; before, a queued export listed its pages, restricted ones among them, to every reader. Chapter text: 05 §3.3; 18 §3.2.
+
+### A21. A revert puts back no hidden text or state
+
+- **Date:** 2026-12-30
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-30; unconfirmed
+- **Change:** amends §3
+- **Summary:** A job's revert skips a record whose previous text or state is hidden from anyone and lists it with that reason, as it does where the previous text is erased. It wrote the hidden text as a new, public edit. The previous state is read under the lock of the write, and a deletion it lifts or a post it hides is written over the restrictions that stand then (0023 A29). The reasons are 0126 A67. Chapter text: 05 §3.3.
+
+Replaced text: none.

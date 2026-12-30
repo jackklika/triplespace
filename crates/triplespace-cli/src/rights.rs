@@ -20,7 +20,7 @@ use scatter_actors::acl::{Acl, ReadKind, Restriction, Target};
 use scatter_actors::evaluate::Effective;
 use scatter_actors::group::Group;
 use scatter_projection::Backend as _;
-use triplespace_api_ingest::acl::{AclWrite, write as write_acl};
+use triplespace_api_ingest::acl::{AclWrite, Over, write as write_acl};
 use triplespace_api_ingest::groups::write as write_group;
 use triplespace_api_ingest::membership::{Change, Writer, change};
 
@@ -414,6 +414,7 @@ pub async fn run_acl(cmd: AclCommand) -> Result<()> {
         AclWrite {
             target: t.clone(),
             acl,
+            over: Over::Read(existing.map(Box::new)),
             reason: at.reason.clone(),
             suppress_group: suppress,
             reserve: None,

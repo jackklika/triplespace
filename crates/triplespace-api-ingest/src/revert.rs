@@ -11,7 +11,9 @@
 //! still free (A18). A record someone has
 //! changed since, whose key has a newer record that neither the reverted job nor this
 //! revert wrote, is skipped and listed, as is a record that has no inverse yet (a
-//! protection, a restore, a thread's rename). A
+//! protection, a restore, a thread's rename) and one whose previous text or state is erased
+//! or hidden from anyone, read under the lock the write takes, since the inverse would
+//! publish it (A21; 0126 §2, A67). A
 //! post in a thread has no inverse and is hidden instead, its text part put under a
 //! `record` ACL to the deletion group, whatever was posted after it; where the person
 //! reverting may not hide a post it is listed (A14). A thread the job began is deleted,
@@ -21,7 +23,7 @@
 //! Reverting a job again writes nothing: every key's newest record is then the revert's
 //! own, so each record is skipped as changed since.
 //!
-//! implements 0104 §3 (A20)
+//! implements 0104 §3 (A21)
 
 use scatter_actors::acl::{Acl, READ, ReadKind, Target};
 use scatter_ingest::IngestError;
@@ -41,10 +43,11 @@ use triplespace_projections::common::Partitions;
 use triplespace_projections::common::{attested, content, target_kind, to_jsonb};
 use triplespace_projections::pages::PAYLOAD as PAYLOAD_PAGE;
 use triplespace_projections::queries;
+use triplespace_projections::queries::entities::{Earlier, PutBack};
 use triplespace_projections::revision_state;
 
 use crate::PgIngest;
-use crate::acl::{AclWrite, AclWriteError, write as write_acl};
+use crate::acl::{AclWrite, AclWriteError, Over, write as write_acl};
 use crate::diff::operations_from;
 
 /// The part of a thread record that is a post's text (0019 §4).
@@ -117,35 +120,44 @@ async fn records_of<C: GenericClient>(
         .collect())
 }
 
-/// The state a key held before a record: the newest `view.entity_revision` row of the
-/// key below the record's offset.
-async fn state_before<C: GenericClient>(
-    client: &C,
+/// The state a record's key held before it, as the inverse may write it again
+/// ([`queries::entities::to_put_back`]). It is read under the partition's lock, which the
+/// unit of work then holds until the inverse is written, so that no erasure or hiding
+/// comes between (01 §5.1; 0126 A67); a key first written by the record is told without
+/// it, since the inverse is then a deletion, which another partition takes.
+async fn state_before(
+    store: &PgIngest,
+    cx: &mut triplespace_projections::PgCx,
     tenant: &str,
     key: &str,
-    offset: u64,
-) -> Result<Option<Vec<u8>>, IngestError> {
-    queries::entities::state_before(
-        client,
-        tenant,
-        key,
-        i64::try_from(offset).map_err(store_err)?,
-    )
-    .await
-    .map_err(store_err)
+    r: &JobRecord,
+) -> Result<PutBack, IngestError> {
+    let partition = scatter_log_postgres::ids::partition_to_db(r.partition);
+    let offset = i64::try_from(r.offset).map_err(store_err)?;
+    if !queries::entities::has_earlier(cx, tenant, key, partition, offset)
+        .await
+        .map_err(store_err)?
+    {
+        return Ok(PutBack::Absent);
+    }
+    store.lock_partition(cx, r.partition).await?;
+    queries::entities::to_put_back(cx, tenant, key, partition, Earlier::Before(offset))
+        .await
+        .map_err(store_err)
 }
 
 /// The operations that take an entity's local graph from its current state back to an
 /// earlier one, `before`, as `view.entity_revision` holds it; `None` where neither state
-/// names the entity. Shared with rollback ([`crate::rollback`]).
-pub(crate) async fn operations_back_to<C: GenericClient + Partitions>(
-    client: &C,
+/// names the entity. Both are read in the unit of work that writes the operations, under
+/// the partition's lock. Shared with rollback ([`crate::rollback`]).
+pub(crate) async fn operations_back_to(
+    cx: &triplespace_projections::PgCx,
     tenant: &str,
     key: &str,
     before: &[u8],
 ) -> Result<Option<Vec<scatter_wikibase_changeset::Operation>>, IngestError> {
     let before = revision_state::decode(before).map_err(store_err)?;
-    let current = revision_state::graph_state(client, tenant, key, "local")
+    let current = revision_state::graph_state(cx, tenant, key, "local")
         .await
         .map_err(store_err)?
         .map_or_else(LocalState::new, |(s, _, _)| s);
@@ -248,7 +260,7 @@ pub(crate) async fn hide_part(
     now: u64,
 ) -> Result<Moderated, IngestError> {
     let target = Target::Record { partition, offset };
-    let existing = crate::acl::current(cx, tenant, &target)
+    let existing = crate::acl::current_to_write(store, cx, tenant, &target)
         .await
         .map_err(store_err)?;
     let whole = existing.as_ref().is_some_and(|a| a.parts.is_empty());
@@ -278,6 +290,7 @@ pub(crate) async fn hide_part(
         AclWrite {
             target,
             acl: Some(acl),
+            over: Over::Any,
             reason: reason.to_string(),
             suppress_group: groups.1.clone(),
             reserve: None,
@@ -315,7 +328,7 @@ pub(crate) async fn delete_target(
     job: u64,
     now: u64,
 ) -> Result<Moderated, IngestError> {
-    let current = crate::acl::current(cx, tenant, &target)
+    let current = crate::acl::current_to_write(store, cx, tenant, &target)
         .await
         .map_err(store_err)?;
     if current
@@ -349,6 +362,7 @@ pub(crate) async fn delete_target(
         AclWrite {
             target,
             acl: Some(acl),
+            over: Over::Any,
             reason: reason.to_string(),
             suppress_group: groups.1.clone(),
             reserve: None,
@@ -586,6 +600,8 @@ pub async fn run_revert<C: GenericClient + Partitions>(
                 AclWrite {
                     target,
                     acl: acl.map(|a| *a),
+                    // Made from the ACL read under the partition's lock.
+                    over: Over::Any,
                     reason: comment.clone(),
                     suppress_group: groups.1.clone(),
                     reserve: None,
@@ -810,12 +826,18 @@ async fn inverse_of<C: GenericClient + Partitions>(
             Err(_) => Ok(Inverse::Skip("the thread's ID could not be read".into())),
         },
         ("local", Some(target_kind::ENTITY)) => {
-            let before = state_before(client, tenant, &key, r.offset).await?;
-            let Some(before) = before else {
+            let before = match state_before(store, cx, tenant, &key, r).await? {
+                PutBack::Shown(state) => state,
+                PutBack::Hidden => {
+                    return Ok(Inverse::Skip("the previous state is hidden".into()));
+                }
                 // The job created the entity: the inverse is its deletion.
-                return Ok(Inverse::Delete(Target::Entity(key), false));
+                PutBack::Absent => return Ok(Inverse::Delete(Target::Entity(key), false)),
+                PutBack::NotHeld => {
+                    return Ok(Inverse::Skip("the previous state could not be read".into()));
+                }
             };
-            let Some(ops) = operations_back_to(client, tenant, &key, &before).await? else {
+            let Some(ops) = operations_back_to(cx, tenant, &key, &before).await? else {
                 return Ok(Inverse::Skip(
                     "the entity's states could not be read".into(),
                 ));
@@ -862,8 +884,16 @@ async fn inverse_of<C: GenericClient + Partitions>(
                         },
                         None => None,
                     };
-                    let Some(text) = state_before(client, tenant, &key, r.offset).await? else {
-                        return Ok(Inverse::Skip("the previous text could not be read".into()));
+                    // Neither hidden nor erased, and not while this waits to write it
+                    // (0126 A67).
+                    let text = match state_before(store, cx, tenant, &key, r).await? {
+                        PutBack::Shown(text) => text,
+                        PutBack::Hidden => {
+                            return Ok(Inverse::Skip("the previous text is hidden".into()));
+                        }
+                        PutBack::Absent | PutBack::NotHeld => {
+                            return Ok(Inverse::Skip("the previous text could not be read".into()));
+                        }
                     };
                     Ok(Inverse::PageText(
                         page_id,
@@ -1082,6 +1112,8 @@ async fn undeletion_of<C: GenericClient + Partitions>(
             "no inverse for this deletion's target yet".into(),
         ));
     };
+    // The undeletion is made from the ACL as it stands and written over it.
+    store.lock_partition(cx, r.partition).await?;
     let Some((latest_offset, _)) = store.latest_for_key(cx, r.partition, &target.key()).await?
     else {
         return Ok(Inverse::Skip("the key has no record".into()));

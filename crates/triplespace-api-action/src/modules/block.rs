@@ -61,6 +61,7 @@ use scatter_actors::membership::{Block, BlockScope};
 use scatter_projection::Backend as _;
 use serde_json::{Value, json};
 use triplespace_accounts::ip_block::{Range, RangeError};
+use triplespace_api_ingest::acl::Over;
 use triplespace_api_ingest::blocks::{BlockError, write};
 use triplespace_projections::queries;
 use triplespace_projections::shown::ShownActor;
@@ -227,11 +228,7 @@ pub async fn block(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
     )
     .await?;
     if hidename {
-        let key = ActorKey::parse(&account).map_err(|e| ApiError::internal(e.to_string()))?;
-        let (_, suppress_group) = super::moderation::groups(ctx).await?;
-        let target = Target::Actor(key);
-        let acl = Acl::read(target.clone(), ReadKind::Moderation, &suppress_group, None);
-        super::moderation::save(ctx, target, Some(acl), &reason, &suppress_group, None).await?;
+        hide_name(ctx, &account, &reason).await?;
     } else if ctx.params.flag("reblock") {
         unhide(ctx, &account, &reason).await?;
     }
@@ -259,6 +256,16 @@ pub async fn block(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
     Ok(response)
 }
 
+/// Hides `account`'s name from all but the suppression group (09 §4.3).
+async fn hide_name(ctx: &Ctx, account: &str, reason: &str) -> Result<(), ApiError> {
+    let key = ActorKey::parse(account).map_err(|e| ApiError::internal(e.to_string()))?;
+    let (_, group) = super::moderation::groups(ctx).await?;
+    let target = Target::Actor(key);
+    let acl = Acl::read(target.clone(), ReadKind::Moderation, &group, None);
+    super::moderation::save(ctx, target, Some(acl), Over::Any, reason, &group, None).await?;
+    Ok(())
+}
+
 /// Lifts the hide on `account`'s name, when there is one and the caller holds `hideuser`
 /// (09 §4.3: an unhide is a retirement of the `actor` ACL). A caller without it leaves the
 /// name hidden; nothing tells them it was.
@@ -279,7 +286,7 @@ async fn unhide(ctx: &Ctx, account: &str, reason: &str) -> Result<(), ApiError> 
         return Ok(());
     }
     let (_, suppress_group) = super::moderation::groups(ctx).await?;
-    super::moderation::save(ctx, target, None, reason, &suppress_group, None).await?;
+    super::moderation::save(ctx, target, None, Over::Any, reason, &suppress_group, None).await?;
     Ok(())
 }
 

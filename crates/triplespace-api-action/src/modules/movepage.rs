@@ -44,7 +44,7 @@ use scatter_pages::{PAYLOAD_PAGE, PageOp, validate};
 use scatter_projection::Backend as _;
 use scatter_titles::Namespaces;
 use serde_json::{Value, json};
-use triplespace_api_ingest::acl::{AclWrite, write as write_acl};
+use triplespace_api_ingest::acl::{AclWrite, AclWriteError, write as write_acl};
 
 use crate::api::Ctx;
 use crate::edit::now_micros;
@@ -421,7 +421,9 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
     for step in &steps {
         if let Some(id) = step.displace {
             let target = Target::Page(id);
-            let mut acl = moderation::current(ctx, &target).await?.unwrap_or_else(|| {
+            let existing = moderation::current(ctx, &target).await?;
+            let read = moderation::over(existing.as_ref());
+            let mut acl = existing.unwrap_or_else(|| {
                 Acl::read(target.clone(), ReadKind::Moderation, &delete_group, None)
             });
             if acl.read_kind == Some(ReadKind::Confidential) {
@@ -431,7 +433,8 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
             acl.restrictions
                 .insert(READ.into(), Restriction::to_group(&delete_group, None));
             acl.read_kind = Some(ReadKind::Moderation);
-            displaced.push((id, acl, moderation::enclosing(ctx, &target, None).await?));
+            let enclosing = moderation::enclosing(ctx, &target, None).await?;
+            displaced.push((id, acl, read, enclosing));
         }
     }
     // Refused before the unit of work opens (09 §7.6).
@@ -453,10 +456,10 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
         let now = now_micros();
         let old_prefixed = site.prefixed(step.page.ns, &step.page.title);
         let new_prefixed = site.prefixed(step.ns, &step.title);
-        if let Some((id, acl, enclosing)) = step
+        if let Some((id, acl, over, enclosing)) = step
             .displace
-            .and_then(|id| displaced.iter().find(|(d, _, _)| *d == id))
-            .map(|(id, acl, e)| (*id, acl.clone(), e.clone()))
+            .and_then(|id| displaced.iter().find(|(d, ..)| *d == id))
+            .cloned()
         {
             let out = write_acl(
                 store,
@@ -470,6 +473,7 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
                 AclWrite {
                     target: Target::Page(id),
                     acl: Some(acl),
+                    over,
                     reason: format!("Moved over redirect: {old_prefixed} to {new_prefixed}"),
                     suppress_group: suppress_group.clone(),
                     reserve: None,
@@ -481,7 +485,11 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
             .await;
             if let Err(e) = out {
                 let _ = store.rollback(cx).await;
-                return Err(ApiError::new("failed-save", e.to_string()));
+                let code = match e {
+                    AclWriteError::Changed(_) => "editconflict",
+                    _ => "failed-save",
+                };
+                return Err(ApiError::new(code, e.to_string()));
             }
         }
         let leaves_redirect =

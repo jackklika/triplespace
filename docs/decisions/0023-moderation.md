@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-27
-- **Updated:** 2026-12-29 (A28)
+- **Updated:** 2026-12-30 (A29)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0002](0002-source-graphs-and-mass-ingest.md), [0006](0006-log-integrity-and-erasure.md), [0009](0009-keyed-entity-types-and-domain.md), [0017](0017-entity-id-grammar.md), [0018](0018-tenants.md), [0021](0021-notifications.md), [0022](0022-federation.md), [0028](0028-tenancy-policy.md), [0030](0030-edit-filters.md), [MediaWiki API contract](../api/mediawiki-compat.md)
 
@@ -360,5 +360,14 @@ Replaced text: none.
 - **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-29; unconfirmed
 - **Change:** amends §5
 - **Summary:** A part of a revision hidden by a `record` ACL is given, flagged as hidden, to a member of the group the ACL names by `prop=revisions`, `prop=deletedrevisions` and `GET /record/{partition}/{offset}`, in an answer that is private. §5 leaves a hidden part to that group, and for a live page's revision no read gave it to them: the group saw what everyone sees, and could read the part only by showing it to everyone. A suppressed part is left to the suppression group and not to the deletion group, and an erased part to nobody. A22 stands for every other route: a hidden text is not parsed, transcluded, searched, compared or added to, whoever asks. What each answer holds is 0126 A63. Chapter text: 09 §6.3.
+
+Replaced text: none.
+
+### A29. An ACL is written over the one its writer read
+
+- **Date:** 2026-12-30
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-30; unconfirmed
+- **Change:** amends §3
+- **Summary:** Every writer that changes a part of a target's ACL writes it over the ACL it read: the writer takes the lock of the target's partition, reads again, and answers `editconflict` (409 from `/acl`) and writes nothing where another record came in between. The latest record is the whole ACL (09 §4.3), so without this the later of two writes took the earlier away: of two requests that each hid a part of one revision, one part stayed public, and a page made confidential while a deletion or a protection of it was being answered was no longer confidential once it was undeleted, or at once. `action=revisiondelete` reads and writes again instead of answering, up to eight times, since hiding one more part contradicts nothing. A block's `hideuser`, a new set and the restrictions a partial undeletion leaves on the revisions that stay hidden say the whole ACL and are written as they were. Found while closing the window of 0126 A67. Chapter text: 09 §4.3.
 
 Replaced text: none.

@@ -25,7 +25,7 @@ pub(crate) fn status_of(e: &ApiError) -> StatusCode {
         "ts-no-target" | "ts-no-group" | "ts-no-file" | "ts-no-credential" => StatusCode::NOT_FOUND,
         "permissiondenied" | "readapidenied" | "ts-locked-out" | "ts-policy" | "badtoken"
         | "protectedpage" | "protectednamespace" => StatusCode::FORBIDDEN,
-        "ts-deleted" | "ts-no-acl" | "ts-no-group-record" => StatusCode::CONFLICT,
+        "ts-deleted" | "ts-no-acl" | "ts-no-group-record" | "editconflict" => StatusCode::CONFLICT,
         "internal" => StatusCode::INTERNAL_SERVER_ERROR,
         _ => StatusCode::BAD_REQUEST,
     }

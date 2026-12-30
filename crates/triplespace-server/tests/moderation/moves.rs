@@ -17,7 +17,7 @@ fn libel() -> String {
 
 /// An instance of its own with Alice, who may erase, her token, and a reader with no
 /// account.
-async fn moderated(name: &str) -> (String, App, Client, String, Client) {
+pub(super) async fn moderated(name: &str) -> (String, App, Client, String, Client) {
     let (database, app, mut alice) = instance(name).await;
     grant(&app, "Alice", "suppress").await;
     let token = alice.csrf().await;
@@ -29,7 +29,7 @@ async fn moderated(name: &str) -> (String, App, Client, String, Client) {
 }
 
 /// Saves `text` as the page's, and gives the revision.
-async fn save(c: &mut Client, token: &str, title: &str, text: &str) -> u64 {
+pub(super) async fn save(c: &mut Client, token: &str, title: &str, text: &str) -> u64 {
     let r = c
         .api_post(&format!(
             "action=edit&title={}&text={}&token={}",
@@ -44,7 +44,7 @@ async fn save(c: &mut Client, token: &str, title: &str, text: &str) -> u64 {
 }
 
 /// Moves the page without a redirect, and gives the move's revision.
-async fn move_page(c: &mut Client, token: &str, from: &str, to: &str) -> u64 {
+pub(super) async fn move_page(c: &mut Client, token: &str, from: &str, to: &str) -> u64 {
     let r = c
         .api_post(&format!(
             "action=move&from={}&to={}&noredirect=1&token={}",
@@ -66,7 +66,7 @@ async fn move_page(c: &mut Client, token: &str, from: &str, to: &str) -> u64 {
 }
 
 /// `action=revisiondelete` of one revision's text, `how` being `hide` or `show`.
-async fn text_of_revision(c: &mut Client, token: &str, how: &str, revid: u64) {
+pub(super) async fn text_of_revision(c: &mut Client, token: &str, how: &str, revid: u64) {
     let r = c
         .api_post(&format!(
             "action=revisiondelete&type=revision&ids={revid}&{how}=content&token={}",
@@ -77,7 +77,7 @@ async fn text_of_revision(c: &mut Client, token: &str, how: &str, revid: u64) {
 }
 
 /// The page's revisions with their texts, oldest first.
-async fn history(c: &mut Client, title: &str) -> Vec<Value> {
+pub(super) async fn history(c: &mut Client, title: &str) -> Vec<Value> {
     let r = c
         .api(&format!(
             "action=query&prop=revisions&titles={}&rvprop=ids|content|flags&rvslots=main\
@@ -92,7 +92,7 @@ async fn history(c: &mut Client, title: &str) -> Vec<Value> {
 }
 
 /// The text `prop=revisions` shows at a revision, if any.
-fn shown(history: &[Value], revid: u64) -> Option<String> {
+pub(super) fn shown(history: &[Value], revid: u64) -> Option<String> {
     history
         .iter()
         .find(|r| r["revid"] == revid)
@@ -102,7 +102,7 @@ fn shown(history: &[Value], revid: u64) -> Option<String> {
 }
 
 /// The flags of a revision's hidden text: `texthidden`, `erased`, `suppressed`.
-fn flags(history: &[Value], revid: u64) -> (bool, bool, bool) {
+pub(super) fn flags(history: &[Value], revid: u64) -> (bool, bool, bool) {
     let r = history
         .iter()
         .find(|r| r["revid"] == revid)
@@ -112,7 +112,7 @@ fn flags(history: &[Value], revid: u64) -> (bool, bool, bool) {
 }
 
 /// The page with its whole history as `POST /export` writes it for the caller.
-async fn exported(c: &mut Client, title: &str) -> String {
+pub(super) async fn exported(c: &mut Client, title: &str) -> String {
     let r = c
         .rest(
             "POST",
@@ -133,7 +133,7 @@ fn exported_revision(xml: &str, revid: u64) -> &str {
         .unwrap_or_else(|| panic!("r{revid} in {xml}"))
 }
 
-fn ask(token: &str) -> Value {
+pub(super) fn ask(token: &str) -> Value {
     json!({"reason": "privacy", "authority": "ticket:1", "token": token})
 }
 

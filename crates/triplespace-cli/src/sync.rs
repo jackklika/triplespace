@@ -768,7 +768,7 @@ async fn load(
     bootstrap: bool,
 ) -> Result<(scatter_ingest::SyncOutcome, u64, Option<u64>)> {
     if bootstrap {
-        load_bootstrapped(
+        Box::pin(load_bootstrapped(
             store,
             pipeline,
             args,
@@ -777,7 +777,7 @@ async fn load(
             header,
             attestation,
             watch,
-        )
+        ))
         .await
     } else if parses_apart(provider, args.dump()?)? {
         load_parsed_apart(
@@ -793,7 +793,7 @@ async fn load(
         )
         .await
     } else {
-        load_in_order(
+        Box::pin(load_in_order(
             store,
             pipeline,
             args,
@@ -803,7 +803,7 @@ async fn load(
             header,
             attestation,
             watch,
-        )
+        ))
         .await
     }
 }

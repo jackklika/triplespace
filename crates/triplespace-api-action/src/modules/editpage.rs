@@ -8,8 +8,8 @@
 //! current revision, and the text is not saved.
 //!
 //! The text is `text`, or `appendtext`/`prependtext` around the current text, refused
-//! with MediaWiki's `missingcontent-pageid` where the latest text is not stored; the
-//! pre-save transform runs on `wikitext` (`~~~~`). Saving the text the page already has
+//! with MediaWiki's `missingcontent-pageid` where the latest text is not stored or is
+//! hidden from anyone, by the time of the write too (0126 A67); the pre-save transform runs on `wikitext` (`~~~~`). Saving the text the page already has
 //! is `nochange`, as in MediaWiki, and writes nothing. `createonly` and `nocreate` are
 //! MediaWiki's; `section` is not supported yet. A User page may be created only for a
 //! user who exists (namespaces.toml `creation_rule = "owner-exists"`); a Module page not
@@ -21,8 +21,8 @@
 //! the editor does not satisfy, a reservation or a confidential page alike, is
 //! `ts-restricted-title`; a protected page is `protectedpage`.
 
-use scatter_ingest::IngestError;
 use scatter_ingest::write::{Attestation, RawRecord, Request, write_raw};
+use scatter_ingest::{IngestError, IngestStore as _};
 use scatter_log::cbor::Value as Cbor;
 use scatter_pages::{PAYLOAD_PAGE, PageOp, validate};
 use scatter_projection::Backend as _;
@@ -42,6 +42,41 @@ fn no_direct_editing(title: &str) -> ApiError {
         "no-direct-editing",
         format!("Direct editing via API is not supported for content model of \"{title}\"."),
     )
+}
+
+/// MediaWiki's refusal of an addition to a page whose latest text cannot be loaded.
+fn missing_content(page_id: u64) -> ApiError {
+    ApiError::new(
+        "missingcontent-pageid",
+        format!("Missing content for page ID {page_id}."),
+    )
+}
+
+/// Whether the text a page shows may be written again with something added to it: it is
+/// held and hidden from nobody. Takes the lock on the `pages` partition, which the write
+/// then keeps; that it is the text read before is the write's own base check.
+async fn may_add_to(
+    ctx: &Ctx,
+    cx: &mut triplespace_projections::PgCx,
+    page_id: u64,
+) -> Result<bool, ApiError> {
+    use queries::entities::{Earlier, PutBack, to_put_back};
+    let store = ctx.app.store();
+    let tenant = &ctx.tenant.slug;
+    let failed = |e: IngestError| ApiError::new("failed-save", e.to_string());
+    let Some(partition) = store.partition(cx, tenant, "pages").await.map_err(failed)? else {
+        return Ok(false);
+    };
+    store.lock_partition(cx, partition).await.map_err(failed)?;
+    let latest = to_put_back(
+        cx,
+        tenant,
+        &page_id.to_string(),
+        scatter_log_postgres::ids::partition_to_db(partition),
+        Earlier::Newest,
+    )
+    .await?;
+    Ok(matches!(latest, PutBack::Shown(_)))
 }
 
 /// The offset of a page's revision, for `baserevid`.
@@ -232,6 +267,8 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
         Some(p) => pages::latest_text(ctx.db(), &tenant, p).await?,
         None => None,
     };
+    // Whether the text is made from the page's own.
+    let adds = ctx.params.get("text").is_none();
     let mut text = if let Some(t) = ctx.params.get("text") {
         t.to_string()
     } else if ctx.params.get("appendtext").is_some() || ctx.params.get("prependtext").is_some() {
@@ -239,10 +276,7 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
         // to: refused as MediaWiki refuses content it cannot load, rather than saving the
         // fragment alone in place of the page.
         if let (Some(p), None) = (&existing, &current_text) {
-            return Err(ApiError::new(
-                "missingcontent-pageid",
-                format!("Missing content for page ID {}.", p.page_id),
-            ));
+            return Err(missing_content(p.page_id));
         }
         format!(
             "{}{}{}",
@@ -369,6 +403,16 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
     if let Err(e) = crate::batch::attach(ctx, &mut cx, &mut request.attestation).await {
         let _ = store.rollback(cx).await;
         return Err(e);
+    }
+    // Nor once it is hidden or erased between the reading above and the write (0126 A67).
+    if adds && let Some(p) = &existing {
+        match may_add_to(ctx, &mut cx, p.page_id).await {
+            Ok(true) => {}
+            other => {
+                let _ = store.rollback(cx).await;
+                return Err(other.err().unwrap_or_else(|| missing_content(p.page_id)));
+            }
+        }
     }
     let raw = RawRecord {
         graph: "pages".into(),

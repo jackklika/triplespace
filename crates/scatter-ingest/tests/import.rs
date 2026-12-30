@@ -4,12 +4,13 @@
 //! that writes nothing twice.
 
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 
 use mwdump::sha1_base36;
 use scatter_ingest::IngestError;
 use scatter_ingest::adopt::Author;
 use scatter_ingest::import::{
-    HeldPage, HeldRevision, Import, ImportHost, ImportPage, ImportRevision, PAYLOAD_PAGE,
+    AtWrite, HeldPage, HeldRevision, Import, ImportHost, ImportPage, ImportRevision, PAYLOAD_PAGE,
     RESTORE_COMMENT, run_import, run_import_then,
 };
 use scatter_ingest::memory::{MemoryCx, MemoryIngest};
@@ -131,10 +132,62 @@ impl ImportHost<MemoryIngest> for Host {
                     model,
                     revisions,
                     current_text,
+                    newest: recs.last().map(|r| r.header().offset).unwrap_or_default(),
                 }));
             }
         }
         Ok(None)
+    }
+
+    async fn at_write(
+        &self,
+        _store: &MemoryIngest,
+        cx: &mut MemoryCx,
+        _tenant: &str,
+        page: &HeldPage,
+    ) -> Result<AtWrite, IngestError> {
+        let key = page.page_id.to_string();
+        let newest = cx.state.partitions[&PAGES]
+            .records
+            .iter()
+            .rev()
+            .find(|r| r.header().key.as_deref() == Some(key.as_str()))
+            .map(|r| r.header().offset);
+        Ok(if newest == Some(page.newest) {
+            AtWrite::Unchanged
+        } else {
+            AtWrite::Changed
+        })
+    }
+}
+
+/// [`Host`], a page standing as it is told to, the first answer first, and then as it is.
+struct Told(Mutex<Vec<AtWrite>>);
+
+impl ImportHost<MemoryIngest> for Told {
+    async fn existing(
+        &self,
+        store: &MemoryIngest,
+        cx: &mut MemoryCx,
+        tenant: &str,
+        ns: i32,
+        title: &str,
+    ) -> Result<Option<HeldPage>, IngestError> {
+        Host.existing(store, cx, tenant, ns, title).await
+    }
+
+    async fn at_write(
+        &self,
+        store: &MemoryIngest,
+        cx: &mut MemoryCx,
+        tenant: &str,
+        page: &HeldPage,
+    ) -> Result<AtWrite, IngestError> {
+        let told = self.0.lock().unwrap().pop();
+        match told {
+            Some(s) => Ok(s),
+            None => Host.at_write(store, cx, tenant, page).await,
+        }
     }
 }
 
@@ -335,6 +388,82 @@ fn an_import_mints_ids_keeps_timestamps_and_attributes_authors() {
         assert_eq!(ev[2].1["import"]["created"], 2);
         assert_eq!(ev[2].1["counts"]["rejected"], 1);
         assert!(ev[2].1.get("rejects").is_none());
+    });
+}
+
+/// 0008 §9.4 (0126 A67): a page whose current text is hidden is left out where the
+/// restoring edit would write that text again, and is taken where the file's own revision
+/// becomes the current one; a page that changed while it was being imported is imported
+/// from the start, the authors minted with it too, and is left out when it never stands
+/// still. Nothing of a page left out is written.
+#[test]
+fn a_page_is_written_as_it_stands_and_no_hidden_text_twice() {
+    pollster::block_on(async {
+        let (store, pipeline) = setup();
+        let run = |day: u64, told: Vec<AtWrite>| {
+            let host = Told(Mutex::new(told));
+            let page = ImportPage {
+                ns: 0,
+                title: "Alpha".into(),
+                revisions: vec![revision(
+                    day,
+                    day,
+                    &format!("day {day}"),
+                    Author::Surrogate {
+                        kind: "imported".into(),
+                        raw: format!("wp>Day {day}"),
+                    },
+                )],
+            };
+            let (store, pipeline) = (&store, &pipeline);
+            async move {
+                run_import(
+                    store,
+                    pipeline,
+                    &host,
+                    TENANT,
+                    Attestation::by("lb:1"),
+                    import(),
+                    vec![page],
+                    NOW,
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let id = run(5, Vec::new()).await.pages[0].page_id;
+
+        let out = run(3, vec![AtWrite::Hidden]).await;
+        assert_eq!((out.counts.rejected, out.counts.merged), (1, 0));
+        assert!(
+            out.rejects[0].reason.contains("hidden"),
+            "{:?}",
+            out.rejects
+        );
+        assert_eq!(history(&store, id).len(), 1);
+
+        let out = run(7, vec![AtWrite::Hidden]).await;
+        assert_eq!((out.counts.rejected, out.counts.restored), (0, 0));
+        assert_eq!(history(&store, id)[1].2.as_deref(), Some("day 7"));
+
+        let minted = store.records(ACTORS).len();
+        let out = run(3, vec![AtWrite::Changed; 2]).await;
+        assert_eq!((out.counts.rejected, out.counts.restored), (0, 1));
+        let h = history(&store, id);
+        assert_eq!(h.len(), 4);
+        assert_eq!(h[3].2.as_deref(), Some("day 7"));
+        let actors = store.records(ACTORS);
+        assert_eq!(
+            actors.len(),
+            minted + 1,
+            "what was rolled back is not there"
+        );
+        assert_eq!(h[2].3, actors.last().unwrap().header().key, "minted again");
+
+        let out = run(2, vec![AtWrite::Changed; 100]).await;
+        assert_eq!((out.counts.rejected, out.counts.merged), (1, 0));
+        assert_eq!(history(&store, id).len(), 4);
+        assert_eq!(store.records(ACTORS).len(), minted + 1);
     });
 }
 

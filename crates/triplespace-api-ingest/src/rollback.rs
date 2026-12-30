@@ -6,7 +6,10 @@
 //! Every record written carries the `mw-rollback` tag (0117 §3) and the summary.
 //!
 //! The write is checked against the newest record under the key, so an edit that lands
-//! while the rollback is computed refuses it rather than being rolled back unseen. A
+//! while the rollback is computed refuses it rather than being rolled back unseen. The
+//! state to go back to is read under the partition's lock, which is held until it is
+//! written: one that is erased, or hidden from anyone, is not put back, whoever asks and
+//! whenever it went (0126 §2, A67). A
 //! mirror's records are upstream's and are never rolled back: only the tenant's `local`
 //! and `pages` partitions are read. A thread has no rollback and is refused (0117 §2): a
 //! post has no inverse, and hiding one is its own action.
@@ -14,7 +17,7 @@
 //! The first record names the run it reverts ([`REVERTS`]), from which the activity view
 //! marks those rows `mw-reverted`, and bot edits where the rollback is one (`markbot`).
 //!
-//! implements 0117 §1 (A1)
+//! implements 0117 §1 (A7)
 //! implements 0117 §2 (A1)
 
 use scatter_ingest::IngestError;
@@ -29,7 +32,7 @@ use triplespace_projections::common::Partitions;
 use triplespace_projections::common::{content, target_kind, to_jsonb};
 use triplespace_projections::pages::PAYLOAD as PAYLOAD_PAGE;
 use triplespace_projections::queries::activity::{self, SubjectRevision};
-use triplespace_projections::queries::entities;
+use triplespace_projections::queries::entities::{self, Earlier, PutBack};
 
 use crate::PgIngest;
 
@@ -120,6 +123,10 @@ pub enum RollbackError {
     /// The subject is a thread (0117 §2).
     #[error("a thread cannot be rolled back")]
     Thread,
+    /// The earlier state is hidden (09 §6.3): written again it would be public under the
+    /// rollback's own revision (0126 A67).
+    #[error("the revision to go back to is hidden")]
+    Hidden,
     /// The earlier state cannot be restored, for the reason given.
     #[error("{0}")]
     NoState(String),
@@ -240,14 +247,20 @@ async fn run<C: GenericClient + Partitions>(
         .into_iter()
         .map(|r| row(r).offset)
         .collect();
-    // The state that revision left: the newest stored state at or below it.
-    let state = entities::state_at(client, tenant, key, db_partition, Some(last_offset))
+    // The state that revision left, under the lock the write needs anyway: an erasure or a
+    // hiding that was first is seen, and one that comes after finds what was written.
+    store.lock_partition(cx, partition).await?;
+    let state = match entities::to_put_back(cx, tenant, key, db_partition, Earlier::At(last_offset))
         .await
-        .map_err(store_err)?;
-    let Some(state) = state else {
-        return Err(RollbackError::NoState(
-            "the earlier revision's content is not stored".into(),
-        ));
+        .map_err(store_err)?
+    {
+        PutBack::Shown(state) => state,
+        PutBack::Hidden => return Err(RollbackError::Hidden),
+        PutBack::Absent | PutBack::NotHeld => {
+            return Err(RollbackError::NoState(
+                "the earlier revision's content is not stored".into(),
+            ));
+        }
     };
 
     let mut attestation = request
@@ -279,7 +292,7 @@ async fn run<C: GenericClient + Partitions>(
     let mut records = 0u64;
     match &request.subject {
         Subject::Entity(_) => {
-            let Some(ops) = crate::revert::operations_back_to(client, tenant, key, &state).await?
+            let Some(ops) = crate::revert::operations_back_to(cx, tenant, key, &state).await?
             else {
                 return Err(RollbackError::NoState(
                     "the entity's states could not be read".into(),
@@ -312,10 +325,12 @@ async fn run<C: GenericClient + Partitions>(
                 }
             }
             let text = String::from_utf8_lossy(&state).into_owned();
-            let current = entities::state_at(client, tenant, key, db_partition, None)
+            // A latest text that is hidden is written over even where it is the same: the
+            // page shows none.
+            let current = entities::to_put_back(cx, tenant, key, db_partition, Earlier::Newest)
                 .await
                 .map_err(store_err)?;
-            if current.as_deref() != Some(text.as_bytes()) {
+            if current != PutBack::Shown(state) {
                 let op = PageOp::Edit {
                     model: None,
                     minor: true,

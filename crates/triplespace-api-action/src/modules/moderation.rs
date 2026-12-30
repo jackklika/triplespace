@@ -32,6 +32,10 @@
 //!   thread posts, whose text is the `text` part, and of entities, whose change set is the
 //!   `content` part. `oldimage` and `filearchive` wait on files.
 //!
+//! An ACL written to the target between a module's reading it and its writing is not
+//! written over (0126 A67): a revision's parts are merged again with it, and any other act
+//! is `editconflict`.
+//!
 //! The deletion and suppression groups are the tenant's `moderation.delete_group` and
 //! `moderation.suppress_group`.
 //!
@@ -43,7 +47,7 @@ use scatter_actors::acl::{Acl, Denied, READ, ReadKind, ReservedTitle, Restrictio
 use scatter_actors::evaluate::Effective;
 use scatter_projection::Backend as _;
 use serde_json::{Value, json};
-use triplespace_api_ingest::acl::{AclWrite, AclWriteError, write};
+use triplespace_api_ingest::acl::{AclWrite, AclWriteError, Over, write};
 use triplespace_projections::queries::{self, activity::PageRevision};
 
 use crate::api::Ctx;
@@ -80,8 +84,18 @@ fn refused(e: AclWriteError) -> ApiError {
         AclWriteError::NothingToRetire(t) => {
             ApiError::new("cantundelete", format!("{t} is not restricted."))
         }
+        AclWriteError::Changed(t) => ApiError::new(
+            "editconflict",
+            format!("The restrictions of {t} were changed while this was being written."),
+        ),
         AclWriteError::Store(m) => ApiError::internal(m),
     }
+}
+
+/// What an ACL made from the one [`current`] read is written over: that one, so that a
+/// restriction written since is not lifted unseen (0126 A67).
+pub(crate) fn over(read: Option<&Acl>) -> Over {
+    Over::Read(read.cloned().map(Box::new))
 }
 
 /// The namespaces and sets enclosing a target, for a caller whose rights some scoped group
@@ -184,11 +198,14 @@ pub(crate) async fn current(ctx: &Ctx, target: &Target) -> Result<Option<Acl>, A
 }
 
 /// Writes one ACL in its own unit of work and returns the record's log ID and its
-/// target, which for a reservation names the page ID reserved.
+/// target, which for a reservation names the page ID reserved. Where `acl` was made from
+/// the target's current one, `written_over` is that one ([`over`]), and another by the
+/// time of the write is `editconflict`.
 pub(crate) async fn save(
     ctx: &Ctx,
     target: Target,
     acl: Option<Acl>,
+    written_over: Over,
     reason: &str,
     suppress_group: &str,
     reserve: Option<ReservedTitle>,
@@ -219,6 +236,7 @@ pub(crate) async fn save(
         AclWrite {
             target,
             acl,
+            over: written_over,
             reason: reason.to_string(),
             suppress_group: suppress_group.to_string(),
             reserve,
@@ -398,8 +416,9 @@ pub async fn delete(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
     };
     let (delete_group, suppress_group) = groups(ctx).await?;
     let reason = ctx.params.get("reason").unwrap_or_default().to_string();
-    let mut acl = current(ctx, &target)
-        .await?
+    let existing = current(ctx, &target).await?;
+    let read = over(existing.as_ref());
+    let mut acl = existing
         .unwrap_or_else(|| Acl::read(target.clone(), ReadKind::Moderation, &delete_group, None));
     // A confidential page keeps its group beside the deletion group, so that the deleted
     // page is seen by members of both and stays absent for everyone else (09 §5.2).
@@ -414,7 +433,7 @@ pub async fn delete(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
         Target::Page(page) if ctx.params.flag("deletetalk") => takes_talk(ctx, *page).await?,
         _ => ctx.params.flag("deletetalk"),
     };
-    let (logid, _) = save(ctx, target, Some(acl), &reason, &suppress_group, None).await?;
+    let (logid, _) = save(ctx, target, Some(acl), read, &reason, &suppress_group, None).await?;
     Ok(ApiResponse::ok(json!({"delete": {
         "title": title,
         "reason": reason,
@@ -517,7 +536,9 @@ pub async fn undelete(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
     // Undeleting a confidential page restores its confidential restriction (09 §5.2),
     // with the talk page under it where the restriction took it (`talk`, kept in the
     // ACL's `confidential_talk` while deleted).
-    let acl = current(ctx, &target).await?.and_then(|mut a| {
+    let existing = current(ctx, &target).await?;
+    let read = over(existing.as_ref());
+    let acl = existing.and_then(|mut a| {
         a.restrictions.remove(READ);
         a.read_kind = None;
         a.talk = false;
@@ -566,7 +587,7 @@ pub async fn undelete(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
     restore(
         ctx,
         target,
-        acl,
+        (acl, read),
         &records,
         &reason,
         (&delete_group, &suppress_group),
@@ -585,11 +606,11 @@ pub async fn undelete(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
 
 /// Writes an undeletion in one transaction: a `record` ACL to the deletion group on each
 /// of `kept` (the revision's content part named beside it), then the page ACL `acl`
-/// (its remaining restrictions, or `None` to retire it).
+/// (its remaining restrictions, or `None` to retire it) over the one it was made from.
 async fn restore(
     ctx: &Ctx,
     target: Target,
-    acl: Option<Acl>,
+    (acl, over): (Option<Acl>, Over),
     kept: &[(Target, &str)],
     reason: &str,
     (delete_group, suppress_group): (&str, &str),
@@ -616,6 +637,7 @@ async fn restore(
             AclWrite {
                 target: record.clone(),
                 acl: Some(a),
+                over: Over::Any,
                 reason: reason.to_string(),
                 suppress_group: suppress_group.to_string(),
                 reserve: None,
@@ -627,6 +649,7 @@ async fn restore(
     writes.push(AclWrite {
         target,
         acl,
+        over,
         reason: reason.to_string(),
         suppress_group: suppress_group.to_string(),
         reserve: None,
@@ -747,6 +770,7 @@ async fn undelete_entity(ctx: &Ctx, id: &str, title: &str) -> Result<ApiResponse
     .map_err(|e| denied(&e))?;
     let (_, suppress_group) = groups(ctx).await?;
     let reason = ctx.params.get("reason").unwrap_or_default().to_string();
+    let read = over(existing.as_ref());
     let acl = existing.and_then(|mut a| {
         a.restrictions.remove(READ);
         a.read_kind = None;
@@ -756,7 +780,7 @@ async fn undelete_entity(ctx: &Ctx, id: &str, title: &str) -> Result<ApiResponse
         }
         (!a.restrictions.is_empty()).then_some(a)
     });
-    save(ctx, target, acl, &reason, &suppress_group, None).await?;
+    save(ctx, target, acl, read, &reason, &suppress_group, None).await?;
     Ok(ApiResponse::ok(json!({"undelete": {
         "title": title,
         "revisions": 0,
@@ -1049,7 +1073,12 @@ pub async fn protect(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
             "protections": shown,
         }})));
     }
-    let (_, written) = save(ctx, target, acl, &reason, &suppress_group, reserve).await?;
+    let read = match &reserve {
+        // The reservation's own record is new.
+        Some(_) => Over::Any,
+        None => over(existing.as_ref()),
+    };
+    let (_, written) = save(ctx, target, acl, read, &reason, &suppress_group, reserve).await?;
     let mut out = json!({"protect": {
         "title": title,
         "reason": reason,
@@ -1129,6 +1158,10 @@ async fn record_of_event(ctx: &Ctx, logid: u64) -> Result<Option<(u64, u64, Stri
     Ok(Some((row.partition, row.offset, row.source)))
 }
 
+/// How often `action=revisiondelete` merges the parts it hides with those hidden meanwhile
+/// before it gives up with `editconflict`.
+const MERGE_TRIES: u32 = 8;
+
 /// `action=revisiondelete`.
 #[allow(clippy::too_many_lines)]
 pub async fn revisiondelete(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
@@ -1181,7 +1214,7 @@ pub async fn revisiondelete(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
     let mut items = Vec::new();
     // Whether any item's visibility was written.
     let mut wrote = false;
-    for revid in ids {
+    'ids: for revid in ids {
         let found = if logging {
             record_of_event(ctx, revid).await?
         } else {
@@ -1204,41 +1237,61 @@ pub async fn revisiondelete(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
             _ => "attestation".to_string(),
         };
         let target = Target::Record { partition, offset };
-        let existing = current(ctx, &target).await?;
-        let mut parts: Vec<String> = match &existing {
-            Some(a) if a.parts.is_empty() => {
-                vec![content_part.into(), "comment".into(), "attestation".into()]
+        let mut tries = 0;
+        let (parts, group) = loop {
+            let existing = current(ctx, &target).await?;
+            let mut parts: Vec<String> = match &existing {
+                Some(a) if a.parts.is_empty() => {
+                    vec![content_part.into(), "comment".into(), "attestation".into()]
+                }
+                Some(a) => a.parts.clone(),
+                None => Vec::new(),
+            };
+            for h in &hide {
+                let p = part(h);
+                if !parts.contains(&p) {
+                    parts.push(p);
+                }
             }
-            Some(a) => a.parts.clone(),
-            None => Vec::new(),
-        };
-        for h in &hide {
-            let p = part(h);
-            if !parts.contains(&p) {
-                parts.push(p);
+            parts.retain(|p| !show.iter().any(|s| part(s) == *p));
+            parts.sort();
+            let group = match suppress.as_str() {
+                "yes" => suppress_group.clone(),
+                "no" => delete_group.clone(),
+                _ => existing
+                    .as_ref()
+                    .and_then(|a| a.restrictions.get(READ))
+                    .and_then(|r| r.group.clone())
+                    .unwrap_or_else(|| delete_group.clone()),
+            };
+            let acl = (!parts.is_empty()).then(|| {
+                let mut a = Acl::read(target.clone(), ReadKind::Moderation, &group, None);
+                a.parts.clone_from(&parts);
+                a
+            });
+            if acl.is_none() && existing.is_none() {
+                items.push(json!({"id": revid, "status": "Success"}));
+                continue 'ids;
             }
-        }
-        parts.retain(|p| !show.iter().any(|s| part(s) == *p));
-        parts.sort();
-        let group = match suppress.as_str() {
-            "yes" => suppress_group.clone(),
-            "no" => delete_group.clone(),
-            _ => existing
-                .as_ref()
-                .and_then(|a| a.restrictions.get(READ))
-                .and_then(|r| r.group.clone())
-                .unwrap_or_else(|| delete_group.clone()),
+            let read = over(existing.as_ref());
+            match save(
+                ctx,
+                target.clone(),
+                acl,
+                read,
+                &reason,
+                &suppress_group,
+                None,
+            )
+            .await
+            {
+                Ok(_) => break (parts, group),
+                // Another part was hidden or shown since: the merge is made again with it,
+                // so that both stand.
+                Err(e) if e.code == "editconflict" && tries < MERGE_TRIES => tries += 1,
+                Err(e) => return Err(e),
+            }
         };
-        let acl = (!parts.is_empty()).then(|| {
-            let mut a = Acl::read(target.clone(), ReadKind::Moderation, &group, None);
-            a.parts.clone_from(&parts);
-            a
-        });
-        if acl.is_none() && existing.is_none() {
-            items.push(json!({"id": revid, "status": "Success"}));
-            continue;
-        }
-        save(ctx, target, acl, &reason, &suppress_group, None).await?;
         wrote = true;
         let mut item = json!({"id": revid, "status": "Success"});
         for (flag, p) in [

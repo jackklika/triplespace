@@ -24,14 +24,22 @@
 //! makes the job idempotent: an import that is interrupted and run again writes nothing
 //! twice.
 //!
+//! **A hidden text is not appended again** (0008 §9.4; 0126 §2, A67). A page whose current
+//! text is hidden is left out where the restoring edit would write that text once more,
+//! with a line among the rejects: the copy would be public, or, hidden beside the first,
+//! a second place that shows it once either is shown and that keeps it once either is
+//! erased. Nothing the page holds changes, and the same file is taken once the text is
+//! shown or no longer the current one. The page is looked at again under the lock the
+//! write takes: one that changed since it was read is imported from the start.
+//!
 //! What the job needs of the surface beyond the [`IngestStore`] is an [`ImportHost`]:
 //! the page a title already names, with its revisions' timestamps and text hashes, which
-//! only the surface's title index can answer. Entity pages never reach the job: the
+//! only the surface's title index can answer, and how that page stands when it is written. Entity pages never reach the job: the
 //! census refuses them (`census`), since an entity's identifier is assigned by the load
 //! path that creates it, never copied from a file (0008 A48).
 //!
 //! implements 0008 §9.1 (A50)
-//! implements 0008 §9.4 (A56)
+//! implements 0008 §9.4 (A59)
 
 pub mod census;
 
@@ -117,6 +125,19 @@ pub struct HeldPage {
     pub revisions: Vec<HeldRevision>,
     /// The current revision's text, for the restoring edit; `None` where it has none.
     pub current_text: Option<String>,
+    /// The offset of the newest record under the page's key.
+    pub newest: u64,
+}
+
+/// How a page the job merges into stands when its revisions are about to be written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AtWrite {
+    /// As it was read, its current text readable by whoever may read the page, or not held.
+    Unchanged,
+    /// As it was read, its current text hidden (09 §6.3).
+    Hidden,
+    /// Not as it was read: a record was written under its key since.
+    Changed,
 }
 
 /// What the job needs of the surface: the page a title already names.
@@ -130,6 +151,17 @@ pub trait ImportHost<S: IngestStore> {
         ns: i32,
         title: &str,
     ) -> impl Future<Output = Result<Option<HeldPage>, IngestError>> + Send;
+
+    /// How `page` stands now. It takes the lock that the write of the page's records takes,
+    /// so that nothing is written under the page's key, nor its text erased or hidden,
+    /// between the answer and the write.
+    fn at_write(
+        &self,
+        store: &S,
+        cx: &mut S::Cx,
+        tenant: &str,
+        page: &HeldPage,
+    ) -> impl Future<Output = Result<AtWrite, IngestError>> + Send;
 }
 
 /// An import.
@@ -323,19 +355,29 @@ pub async fn run_import_then<S: IngestStore, H: ImportHost<S>>(
     let mut reports = Vec::new();
     let mut surrogates: BTreeMap<(String, String), String> = BTreeMap::new();
     for (i, page) in pages.into_iter().enumerate() {
-        let mut cx = store.begin().await?;
-        let outcome = import_page(
-            store,
-            pipeline,
-            host,
-            &mut cx,
-            tenant,
-            &job_attestation,
-            &page,
-            &mut surrogates,
-            now,
-        )
-        .await;
+        let mut tries = 0;
+        let (cx, outcome) = loop {
+            let mut cx = store.begin().await?;
+            let outcome = import_page(
+                store,
+                pipeline,
+                host,
+                &mut cx,
+                tenant,
+                &job_attestation,
+                &page,
+                &mut surrogates,
+                now,
+            )
+            .await;
+            if !matches!(outcome, Ok(PageOutcome::Changed)) || tries == CHANGED_TRIES {
+                break (cx, outcome);
+            }
+            store.rollback(cx).await?;
+            // Those minted in the unit of work went with it.
+            surrogates.clear();
+            tries += 1;
+        };
         match outcome {
             Ok(PageOutcome::Created {
                 page_id,
@@ -377,8 +419,16 @@ pub async fn run_import_then<S: IngestStore, H: ImportHost<S>>(
                     restored,
                 });
             }
-            Ok(PageOutcome::Rejected(reason)) => {
+            Ok(left @ (PageOutcome::Rejected(_) | PageOutcome::Changed)) => {
                 store.rollback(cx).await?;
+                let reason = if let PageOutcome::Rejected(reason) = left {
+                    reason
+                } else {
+                    format!(
+                        "`{}` (ns {}) was changed each time its revisions were to be written",
+                        page.title, page.ns
+                    )
+                };
                 counts.rejected += 1;
                 let r = Reject {
                     line: i + 1,
@@ -450,7 +500,13 @@ enum PageOutcome {
         restored: bool,
     },
     Rejected(String),
+    /// The page changed between its reading and its writing; nothing is written.
+    Changed,
 }
+
+/// How often a page that changed while it was being imported is imported from the start
+/// before it is left out.
+const CHANGED_TRIES: u32 = 8;
 
 /// Writes one page's revisions, in timestamp order, creating the page or merging into
 /// the one its title names. The revisions are decided one after another, from what the
@@ -578,6 +634,20 @@ async fn import_page<S: IngestStore, H: ImportHost<S>>(
             present,
         });
     };
+    if !block.is_empty() {
+        match host.at_write(store, cx, tenant, &h).await? {
+            AtWrite::Unchanged => {}
+            AtWrite::Changed => return Ok(PageOutcome::Changed),
+            AtWrite::Hidden if newest_held.is_none() => {}
+            AtWrite::Hidden => {
+                return Ok(PageOutcome::Rejected(format!(
+                    "`{}` (ns {}): its current text is hidden, and these older revisions \
+                     would have it written again",
+                    page.title, page.ns
+                )));
+            }
+        }
+    }
     // The newest revision by timestamp becomes the current one (0008 A48): when the
     // file's revisions all went behind the one the page already had, that one is appended
     // again, by the job.

@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-26
-- **Updated:** 2026-12-27 (A58)
+- **Updated:** 2026-12-30 (A59)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0000](0000-init.md), [0001](0001-revision-metadata-rdf.md), [0002](0002-source-graphs-and-mass-ingest.md), [0004](0004-identity-clusters-and-equivalence.md), [0006](0006-log-integrity-and-erasure.md), [0007](0007-actor-identity.md), [0009](0009-keyed-entity-types-and-domain.md), [MediaWiki API contract](../api/mediawiki-compat.md)
 
@@ -641,5 +641,14 @@ Replaced text: 10 §6.4, "Nothing is refused and nothing is renamed."
 - **Source:** Direct: James, design discussion of 2026-12-27
 - **Change:** extends §9.4
 - **Summary:** The pages `action=import` leaves out because their importer may not write them (A56) are recorded on the job: each is one of its rejected lines, in its `job/rejected-lines` record, and is counted in the `rejected` of its finish record. Until now they were added to the answer after the job had finished, so the job's record and page showed an import with none rejected, and which pages were skipped was lost with the answer. The other choices were to leave that, or to record the count alone and no title. The lines are read as any job's are, by the job's actor and holders of `ts-viewrejects` (0118 A5), and an erasure may take their record (0126 A32). The reason is the same whatever kept the page from the importer, so a reader of the lines learns no more than the importer did. Claude, while building it: a page the import could not read (a content model or format it does not take) was added to the answer the same way and is recorded the same way now; the lines left out before the job began come first among its rejected lines. Chapter text: 10 §6.4.
+
+Replaced text: none.
+
+### A59. An import leaves out a page whose hidden text it would write again, and passes over a file's uploads
+
+- **Date:** 2026-12-30
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-30; unconfirmed
+- **Change:** amends §9.4, A49
+- **Summary:** A page whose current text is hidden is left out of an import whose revisions all go behind that text, and is one of the job's rejected lines; the restoring edit of A49 would have written the text again, as a public revision. An import whose newest revision becomes the page's current one is written as before, since it restores nothing. Why the page is left out and the restriction not carried to the copy is 0126 A67. The page is read again under the lock the write takes, and one that was written to, or lost its text, since the job read it is imported from the start, up to eight times, and then left out: an edit that landed in between went behind the restoring edit unseen. And an import onto a `File:` page that has an upload failed whole, because the upload, which is under the page's key, was read as one of its text revisions; it is passed over. Chapter text: 10 §6.4.
 
 Replaced text: none.

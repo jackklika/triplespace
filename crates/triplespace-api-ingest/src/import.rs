@@ -23,7 +23,7 @@ use scatter_actors::time::Timestamp;
 use scatter_ingest::adopt::Author;
 use scatter_ingest::import::census::{Census, PageClass, Status, TextUses};
 use scatter_ingest::import::{
-    HeldPage, HeldRevision, Import, ImportHost, ImportOutcome, ImportPage, ImportRevision,
+    AtWrite, HeldPage, HeldRevision, Import, ImportHost, ImportOutcome, ImportPage, ImportRevision,
     run_import_then,
 };
 use scatter_ingest::write::Attestation;
@@ -35,7 +35,8 @@ use scatter_wikitext_expand::census as scanner;
 use triplespace_projections::PgCx;
 use triplespace_projections::acl_read;
 use triplespace_projections::common::Partitions;
-use triplespace_projections::pages::{PageRecord, shown_time};
+use triplespace_projections::pages::{PAYLOAD as PAYLOAD_PAGE, PageRecord, shown_time};
+use triplespace_projections::queries::entities::{Earlier, PutBack, to_put_back};
 
 use crate::PgIngest;
 use crate::talk_import::Authors;
@@ -569,6 +570,41 @@ impl ImportHost<PgIngest> for PgImportHost {
         }
         Ok(held)
     }
+
+    async fn at_write(
+        &self,
+        store: &PgIngest,
+        cx: &mut PgCx,
+        tenant: &str,
+        page: &HeldPage,
+    ) -> Result<AtWrite, IngestError> {
+        let Some(partition) = store.partition(cx, tenant, "pages").await? else {
+            return Ok(AtWrite::Changed);
+        };
+        // An erasure takes this lock and appends no record under the page's key: a page
+        // whose text went is told by the text, which the newest record alone does not say.
+        store.lock_partition(cx, partition).await?;
+        let key = page.page_id.to_string();
+        let newest = store.latest_for_key(cx, partition, &key).await?;
+        if newest.map(|(offset, _)| offset) != Some(page.newest) {
+            return Ok(AtWrite::Changed);
+        }
+        let latest = to_put_back(
+            cx,
+            tenant,
+            &key,
+            scatter_log_postgres::ids::partition_to_db(partition),
+            Earlier::Newest,
+        )
+        .await
+        .map_err(|e| IngestError::Store(e.to_string()))?;
+        Ok(match (latest, &page.current_text) {
+            (PutBack::Hidden, _) => AtWrite::Hidden,
+            (PutBack::Shown(text), Some(read)) if text == read.as_bytes() => AtWrite::Unchanged,
+            (PutBack::NotHeld | PutBack::Absent, None) => AtWrite::Unchanged,
+            _ => AtWrite::Changed,
+        })
+    }
 }
 
 /// The page `title` names, with its revisions.
@@ -596,7 +632,12 @@ async fn held(
         scatter_log_postgres::log::read_by_key(cx, partition, &page_id.to_string()).await?;
     let mut revisions = Vec::new();
     let mut current_text = None;
-    for (_, record) in &records {
+    // A File: page's uploads are under its key too, and are neither revisions of its text
+    // nor page records (12 §1.3).
+    for (_, record) in records
+        .iter()
+        .filter(|(_, r)| r.header().payload_type == PAYLOAD_PAGE)
+    {
         let page = PageRecord::read(record).map_err(IngestError::Store)?;
         let Some(op) = page.op else { continue };
         match &op {
@@ -617,6 +658,10 @@ async fn held(
         model,
         revisions,
         current_text,
+        newest: records
+            .last()
+            .map(|(offset, _)| *offset)
+            .unwrap_or_default(),
     }))
 }
 
