@@ -39,6 +39,33 @@ impl Reason {
     }
 }
 
+/// Reaches the answers that say an interface message of `tenant`'s that was taken from its
+/// readers or given back (03 §9.6; 0126 A68, A76), which carry their wiki's tag alone:
+/// queues that tag, and where `tenant` is the instance's primary wiki, whose messages are
+/// every wiki's, each other wiki's as its own, and moves that wiki's L0 epoch, under which
+/// its L1 keeps the posts it drew. The tenant's own epoch is the caller's to move.
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn message(
+    cx: &PgCx,
+    tenant: &str,
+    reason: Reason,
+    cause: (u64, u64),
+) -> Result<(), String> {
+    let tag = |slug: &str| [Tag::Tenant(slug.to_owned())];
+    queue(cx, tenant, &tag(tenant), reason, Some(cause)).await?;
+    let others = crate::tenants::sharing_messages_of(cx.conn(), tenant)
+        .await
+        .map_err(|e| describe(&e))?;
+    for other in &others {
+        crate::common::bump_l0_epoch(cx, other).await?;
+        queue(cx, other, &tag(other), reason, Some(cause)).await?;
+    }
+    Ok(())
+}
+
 /// Queues `tags` on `tenant` for the purge consumers (the purge hook and L1; 03 §9.6
 /// steps 2 and 3), each once, as the purge the record at `cause` (its partition and
 /// offset) made, or a reader's with no record.

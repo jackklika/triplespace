@@ -848,7 +848,7 @@ async fn a_page_erased_by_key_is_gone() {
 /// A page to talk on, a thread on it whose opening post links `Project:Target`, a reply
 /// that links `Project:Libelled`, and a reply to that: the thread, its three posts'
 /// revision IDs, and its talk page.
-async fn a_thread(alice: &mut Client, at: &str) -> (u64, [u64; 3], u64) {
+pub(super) async fn a_thread(alice: &mut Client, at: &str) -> (u64, [u64; 3], u64) {
     let e = alice
         .api_post(&format!(
             "action=edit&title=Project:Porch&text=Open.&token={}",
@@ -891,7 +891,7 @@ async fn a_thread(alice: &mut Client, at: &str) -> (u64, [u64; 3], u64) {
 }
 
 /// The titles a thread's posts link, from `view.page_link`.
-async fn thread_links(database: &str, thread: u64) -> Vec<String> {
+pub(super) async fn thread_links(database: &str, thread: u64) -> Vec<String> {
     direct(database)
         .await
         .query(

@@ -338,6 +338,7 @@ async fn stale(
                 .extend(crate::purges::subjects_of_record(cx, tenant, *partition, *offset).await?);
         }
         Target::Namespace(n) => {
+            shown.messages |= *n == i64::from(scatter_titles::INTERFACE);
             shown.tags.push(Tag::Ns(*n));
             shown.tags.push(Tag::Tenant(tenant.to_owned()));
             shown.epoch = true;
@@ -351,6 +352,7 @@ async fn stale(
             shown.epoch = true;
         }
         Target::Graph(g) => {
+            shown.messages |= g == "pages";
             shown.tags.push(Tag::Graph(g.clone()));
             shown.tags.push(Tag::Tenant(tenant.to_owned()));
             shown.epoch = true;

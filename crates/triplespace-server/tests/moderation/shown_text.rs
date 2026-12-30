@@ -2,6 +2,7 @@
 //! derives from the text is left for a reader to find, wherever it is listed, followed or
 //! used, and all of it is there again once the text is shown.
 
+use super::battery::purge_mark;
 use super::erasure::{drain, erase, rebuilds_alike, record_of, second_tenant};
 use super::moves::{ask, exported, history, moderated, move_page, save, shown, text_of_revision};
 use super::*;
@@ -524,6 +525,170 @@ const DERIVED: [&str; 5] = [
     "page_text",
     "page",
 ];
+
+/// 0126 §2 (A76); 03 §9.6: a message of the instance's primary wiki is every wiki's, so
+/// what takes the page of one away, or gives it back, is told to every wiki, as hiding its
+/// text is (A68): a deletion, a restriction of the page or of the namespace and the end of
+/// each, a suppression of a text it had, and an erasure of one or of the page. Each queues
+/// every wiki's own tag and moves the L0 epoch the other wikis' L1 keeps posts under. The
+/// deletion of a page that is no message is told to no wiki, and that of a message of a
+/// wiki that is not the primary one to its own alone.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn a_message_taken_away_is_taken_from_every_wiki() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice, token, _) = moderated("messagegone").await;
+    grant(&app, "Alice", "board").await;
+    let db = direct(&database).await;
+    let held = save(&mut alice, &token, "Interface:Ts-new", LIBEL).await;
+    save(&mut alice, &token, "Project:Plain", "Plain.").await;
+    let mut berta = second_tenant(&database, "messagegone").await;
+    let bertas = berta.csrf().await;
+    save(&mut berta, &bertas, "Interface:Ts-login", "Berta's.").await;
+    drain(&database).await;
+    let theirs = async |c: &mut Client| -> bool {
+        c.api("action=query&meta=siteinfo&siprop=triplespace")
+            .await
+            .to_string()
+            .contains(LIBEL)
+    };
+    assert!(theirs(&mut berta).await, "the primary wiki's message");
+    let both = ["tenant:beta".to_owned(), format!("tenant:{TENANT}")];
+    let told = async |since: i64| -> Vec<String> {
+        db.query(
+            "SELECT DISTINCT tag FROM ops.purge WHERE id > $1 AND tag LIKE 'tenant:%' ORDER BY 1",
+            &[&since],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
+    };
+    let epoch = async || -> i64 {
+        db.query_opt(
+            "SELECT l0_epoch FROM ops.visibility_epoch WHERE tenant = 'beta'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .map_or(0, |r| r.get(0))
+    };
+    let act = async |c: &mut Client, form: String| {
+        let r = c.api_post(&form).await;
+        assert!(r.get("error").is_none(), "{form}: {r}");
+    };
+    let t = enc(&token);
+    let message = "title=Interface:Ts-new";
+
+    for (what, form, says) in [
+        (
+            "deleted",
+            format!("action=delete&{message}&token={t}"),
+            false,
+        ),
+        ("back", format!("action=undelete&{message}&token={t}"), true),
+        (
+            "restricted",
+            format!("action=protect&{message}&protections=read%3Dboard&token={t}"),
+            false,
+        ),
+        (
+            "open again",
+            format!("action=protect&{message}&protections=read%3Dall&token={t}"),
+            true,
+        ),
+    ] {
+        let (since, kept) = (purge_mark(&db).await, epoch().await);
+        act(&mut alice, form).await;
+        assert_eq!(theirs(&mut berta).await, says, "{what}");
+        assert_eq!(told(since).await, both, "{what}");
+        assert!(
+            epoch().await > kept,
+            "{what}: what the other wiki's L1 holds"
+        );
+    }
+    for (what, method, body, says) in [
+        (
+            "the namespace restricted",
+            "PUT",
+            json!({"restrictions": {"read": {"group": "board"}}, "token": token}),
+            false,
+        ),
+        (
+            "the namespace open again",
+            "DELETE",
+            json!({"token": token}),
+            true,
+        ),
+    ] {
+        let (since, kept) = (purge_mark(&db).await, epoch().await);
+        let r = alice.rest(method, "/acl/namespace/8", Some(body)).await;
+        assert_eq!(r.status, StatusCode::OK, "{what}: {}", r.body);
+        assert_eq!(theirs(&mut berta).await, says, "{what}");
+        assert_eq!(told(since).await, both, "{what}");
+        assert!(epoch().await > kept, "{what}");
+    }
+    // An edit takes the libel from the message. An answer from before it can say it still:
+    // an ordinary hiding of the older text leaves that, and one for privacy does not.
+    let none: [String; 0] = [];
+    save(&mut alice, &token, "Interface:Ts-new", "Kind.").await;
+    let since = purge_mark(&db).await;
+    text_of_revision(&mut alice, &token, "hide", held).await;
+    assert_eq!(told(since).await, none, "an older text hidden");
+    let (since, kept) = (purge_mark(&db).await, epoch().await);
+    act(
+        &mut alice,
+        format!(
+            "action=revisiondelete&type=revision&ids={held}&hide=content&suppress=yes&token={t}"
+        ),
+    )
+    .await;
+    assert_eq!(told(since).await, both, "an older text suppressed");
+    assert!(epoch().await > kept, "an older text suppressed");
+    // Its erasure takes it from the log, and then the page goes with all it holds.
+    let mut body = ask(&token);
+    body["parts"] = json!(["text"]);
+    let (since, kept) = (purge_mark(&db).await, epoch().await);
+    let record = record_of(&mut alice, held).await;
+    let r = erase(&mut alice, record, body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(told(since).await, both, "an older text erased");
+    assert!(epoch().await > kept, "an older text erased");
+    let page: i64 = db
+        .query_one(
+            "SELECT page_id FROM view.page WHERE tenant = $1 AND title = 'Ts-new'",
+            &[&TENANT],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let (since, kept) = (purge_mark(&db).await, epoch().await);
+    let r = alice
+        .rest("POST", &format!("/page/{page}/erase"), Some(ask(&token)))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(told(since).await, both, "the page erased");
+    assert!(epoch().await > kept, "the page erased");
+
+    let (since, kept) = (purge_mark(&db).await, epoch().await);
+    act(
+        &mut alice,
+        format!("action=delete&title=Project:Plain&token={t}"),
+    )
+    .await;
+    assert_eq!(told(since).await, none, "a page that is no message");
+    assert_eq!(epoch().await, kept);
+    let form = format!(
+        "action=delete&title=Interface:Ts-login&token={}",
+        enc(&bertas)
+    );
+    act(&mut berta, form).await;
+    assert_eq!(told(since).await, both[..1], "a message of its own alone");
+}
 
 /// 0126 §2 (A69): the rows of the pages whose text was hidden before the hiding took them
 /// are repaired by migration `0096_hidden_text`, without a rebuild and with the feed

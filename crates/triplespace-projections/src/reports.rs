@@ -1027,6 +1027,12 @@ pub async fn ensure_built(pool: &Pool, tenant: &str) -> Result<bool, String> {
     Ok(true)
 }
 
+/// The key of a thread whose links are to be written again before the reports that count
+/// them ([`crate::threads`]). Migration `0099_hidden_posts` alone queues one: it can take the
+/// links of a thread with a hidden post, and cannot tell those of its other posts, whose
+/// texts are in the log (0126 A76).
+const THREAD_KEY: &str = "thread:";
+
 /// The `report` consumer for the worker (03 §6.1): a tenant's queued keys, recomputed in
 /// one unit of work; a `tenant` key rebuilds the tenant instead, and the other keys of
 /// the batch are then already covered.
@@ -1044,13 +1050,21 @@ impl<B: Backend<Cx = PgCx>> Consumer<B> for ReportConsumer {
         keys: &'a [String],
     ) -> BoxFuture<'a, Result<usize, String>> {
         Box::pin(async move {
+            let mut all = BTreeSet::new();
+            for id in keys.iter().filter_map(|k| k.strip_prefix(THREAD_KEY)) {
+                let thread: u64 = id.parse().map_err(|e| format!("`{THREAD_KEY}{id}`: {e}"))?;
+                all.extend(crate::threads::link_again(&*cx, tenant, thread).await?);
+            }
+            // Where the reports are off, none has an entry to compute.
+            if !is_on(cx.conn(), tenant).await? {
+                return Ok(keys.len());
+            }
             if keys.iter().any(|k| k == TENANT_KEY) {
                 let n = rebuild_in(&*cx, tenant).await?;
                 return Ok(usize::try_from(n).unwrap_or(usize::MAX));
             }
             let public = Public::of(&*cx, tenant).await?;
-            let mut all = BTreeSet::new();
-            for k in keys {
+            for k in keys.iter().filter(|k| !k.starts_with(THREAD_KEY)) {
                 if let Some(id) = k.strip_prefix("page:").and_then(|i| i.parse::<i64>().ok()) {
                     all.extend(expand_page(&*cx, tenant, id).await?);
                 } else {

@@ -622,14 +622,14 @@ macro_rules! handlers {
 // tables, before the entities they joined are folded, their cursors set back and their
 // rows composed; a page's rows; and the stored reports last, from the keys the others
 // left. A hiding calls the handlers of one step at a time, in this order too: at the
-// registry step what the ACL's targets project, then the reports; at the sources step the
-// flags, then the rows of a page, which ask them.
+// registry step what the ACL's targets project, then the reports; at the sources step a
+// thread's links, which ask the ACLs, the flags, then the rows of a page, which ask those.
 handlers! {
     activity: true, false;
     actors: true, false;
     registry: true, false;
     jobs: true, false;
-    threads: true, false;
+    threads: true, Sources;
     files: true, false;
     identity: true, Clusters;
     revision_state: true, false;
@@ -1205,6 +1205,7 @@ pub async fn dispatch(
         }
     }
     crate::purges::listed(cx, tenant, &mut changed.subjects).await?;
+    let message = took_a_message(cx, tenant, &erasure.targets, &changed.subjects).await?;
     let mut above = Vec::new();
     for handler in due(&erasure)? {
         match handler.rederive {
@@ -1254,6 +1255,10 @@ pub async fn dispatch(
         reach_the_tenant(cx, tenant, &mut tags).await?;
     }
     queue(cx, tenant, &tags, partition, erase_offset).await?;
+    if message {
+        let cause = (partition, erase_offset);
+        crate::purges::message(cx, tenant, crate::purges::Reason::Erase, cause).await?;
+    }
     // An export job's kept file is rewritten by none of the above: the erasure takes the
     // tenant's kept files with it, here, in its unit of work (03 §9.9; 0126 A20, A25).
     if reach.exports {
@@ -1282,6 +1287,19 @@ pub async fn dispatch(
             .map(|r| (r.header().offset, r.header().payload_type.clone()))
             .collect(),
     })
+}
+
+/// Whether `targets` took an interface message, or a text one had, which an answer from
+/// before the edit that replaced it can still say (03 §9.6; 0126 A76); asked while the page,
+/// one of `subjects`, has its row.
+async fn took_a_message(
+    cx: &PgCx,
+    tenant: &str,
+    targets: &[Record],
+    subjects: &[Subject],
+) -> Result<bool, String> {
+    let text = |r: &Record| r.header().payload_type == crate::pages::PAYLOAD && text_erased(r);
+    Ok(targets.iter().any(text) && crate::pages::any_message(cx, tenant, subjects).await?)
 }
 
 /// Reaches what `tenant` serves and keeps that an erasure's subjects do not name:

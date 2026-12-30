@@ -27,6 +27,8 @@ mod common;
 mod battery;
 #[path = "moderation/erasure.rs"]
 mod erasure;
+#[path = "moderation/hidden_posts.rs"]
+mod hidden_posts;
 #[path = "moderation/hiding.rs"]
 mod hiding;
 #[path = "moderation/integrity.rs"]

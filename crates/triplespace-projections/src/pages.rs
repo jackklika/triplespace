@@ -35,6 +35,7 @@ use scatter_pages::{PAYLOAD_PAGE, PageOp, TEXT_PART};
 use scatter_projection::{Applied, Backend, BoxFuture, Projection, Step};
 use scatter_titles::Namespaces;
 use scatter_wikitext::{Config, ConfigSource, Namespace, Title};
+use triplespace_cache_control::Subject;
 
 use crate::backend::PgCx;
 use crate::common::{content, partition_info, time_of, to_jsonb};
@@ -923,8 +924,6 @@ pub async fn latest_text<C: PgClient>(
 pub(crate) struct Reshown {
     /// The page.
     pub page_id: i64,
-    /// Its namespace.
-    pub ns: i32,
     /// Whether the page shows a text where it showed none, or the other way.
     pub turned: bool,
     /// The rows written.
@@ -1029,7 +1028,6 @@ pub(crate) async fn hide_text(
         .map_err(|e| sql(&e))?;
     Ok(Some(Reshown {
         page_id,
-        ns,
         turned: showed != text.is_some(),
         rows,
         touched,
@@ -1131,6 +1129,38 @@ pub async fn interface_pages<C: crate::common::Partitions>(
         })
         .filter(|(_, text)| text.chars().count() <= INTERFACE_MAX_CHARS)
         .collect())
+}
+
+/// Whether a page among `subjects` is an interface message of `tenant`'s (0095 §2). The
+/// answers that say one carry no tag of its page, so what takes it from its readers, or
+/// gives it back, tells the wiki, and the wikis that share it ([`crate::purges::message`];
+/// 0126 A76).
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn any_message(
+    cx: &PgCx,
+    tenant: &str,
+    subjects: &[Subject],
+) -> Result<bool, String> {
+    let pages: Vec<i64> = subjects
+        .iter()
+        .filter_map(|s| match s {
+            Subject::Page(id) => i64::try_from(*id).ok(),
+            _ => None,
+        })
+        .collect();
+    if pages.is_empty() {
+        return Ok(false);
+    }
+    cx.query_opt(
+        "SELECT 1 FROM view.page WHERE tenant = $1 AND page_id = ANY($2) AND ns = $3 LIMIT 1",
+        &[&tenant, &pages, &scatter_titles::INTERFACE],
+    )
+    .await
+    .map(|r| r.is_some())
+    .map_err(|e| sql(&e))
 }
 
 /// The user names a page record's text mentions that the page's text before it did not

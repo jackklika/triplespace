@@ -63,14 +63,14 @@ use scatter_log::record::{Record, global_id};
 use scatter_log::store::Draft;
 use scatter_log::tree::Frontier;
 use scatter_projection::{Budget, Pipeline};
-use scatter_providers::{Provider, Registry};
+use scatter_providers::Registry;
 use scatter_wikibase_changeset::{Changes, Graph, JobHeader, Mode, Operation};
 use scatter_wikibase_ids::IdForm;
 use scatter_wikibase_model::hash::{HashMismatches, Hasher};
 use scatter_wikibase_model::id::EntityId;
 
 use crate::IngestError;
-use crate::job::{Counts, Job, REJECTS_KEPT, Reject};
+use crate::job::{Counts, Job};
 use crate::store::IngestStore;
 use crate::sync::{SyncItem, SyncOutcome};
 use crate::write::{Attestation, PAYLOAD_CHANGESET};
@@ -437,12 +437,13 @@ where
     // The last unit waits for the disk, and with it every block committed before it.
     let mut cx = cx;
     store.commit_waits_for_disk(&mut cx, true).await?;
-    // A refusal is about a key as well: why it was refused can quote what upstream says of
-    // it (0126 §2).
-    let refused = tally.refused_keys(registry, provider);
-    let keys: Vec<String> = refused.iter().flatten().cloned().collect();
-    let held = store.held(&mut cx, partition, &keys).await?;
-    tally.forget(&mut job, &refused, &held);
+    // What it refused is in no block, and so is asked for here.
+    let key_of = |upstream: &str| {
+        let id = registry.from_upstream(provider, upstream).ok()?;
+        EntityId::parse(&id.to_string()).ok()
+    };
+    job.forget_held(store, &mut cx, partition, key_of, &mut tally.counts)
+        .await?;
     job.finish(
         store,
         pipeline,
@@ -466,8 +467,6 @@ where
 struct Tally {
     counts: Counts,
     rejected_line: usize,
-    /// The upstream IDs of the rejects the job keeps, in their order.
-    refused: Vec<String>,
     others: BTreeSet<String>,
 }
 
@@ -499,14 +498,7 @@ impl Tally {
             } => {
                 self.counts.rejected += 1;
                 self.rejected_line += 1;
-                job.reject(Reject {
-                    line: self.rejected_line,
-                    match_key: None,
-                    reason: format!("{upstream_id}: {reason}"),
-                });
-                if self.refused.len() < REJECTS_KEPT {
-                    self.refused.push(upstream_id);
-                }
+                job.refuse(self.rejected_line, &upstream_id, &reason);
                 Ok(None)
             }
             Prepared::Unchanged => {
@@ -541,34 +533,6 @@ impl Tally {
             self.counts.unchanged += 1;
         }
         kept
-    }
-
-    /// The key each reject the job keeps is about, where its upstream ID gives one.
-    fn refused_keys(&self, registry: &Registry, provider: &Provider) -> Vec<Option<String>> {
-        self.refused
-            .iter()
-            .map(|upstream| {
-                let id = registry.from_upstream(provider, upstream).ok()?;
-                let id = EntityId::parse(&id.to_string()).ok()?;
-                Some(id.as_str().to_string())
-            })
-            .collect()
-    }
-
-    /// Takes the rejects about held keys back from the job, `about` being the key of each;
-    /// they are counted unchanged, as a sync counts them (0126 A58).
-    fn forget(&mut self, job: &mut Job, about: &[Option<String>], held: &BTreeSet<String>) {
-        let before = job.rejects.len();
-        let mut about = about.iter();
-        job.rejects.retain(|_| {
-            !about
-                .next()
-                .is_some_and(|k| k.as_ref().is_some_and(|k| held.contains(k)))
-        });
-        let gone = (before - job.rejects.len()) as u64;
-        job.rejected_total -= gone;
-        self.counts.rejected -= gone;
-        self.counts.unchanged += gone;
     }
 }
 

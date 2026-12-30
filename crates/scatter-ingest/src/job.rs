@@ -11,6 +11,7 @@ use scatter_log::body::Body;
 use scatter_log::cbor::Value;
 use scatter_log::store::Draft;
 use scatter_wikibase_changeset::{JobHeader, MatchKey, Mode};
+use scatter_wikibase_model::id::EntityId;
 use serde::{Deserialize, Serialize};
 
 use crate::IngestError;
@@ -127,6 +128,9 @@ pub struct Job {
     pub rejects: Vec<Reject>,
     /// How many were rejected in all.
     pub rejected_total: u64,
+    /// What upstream calls the item each of them that an adapter refused is about, by its
+    /// line ([`Self::refuse`]).
+    refused: BTreeMap<usize, String>,
     /// The partitions the job wrote, with their graph names, whose heads its finish
     /// record names (0006 A24, A36): its graph's, and any a caller adds with [`Self::wrote`].
     pub written: BTreeMap<u64, String>,
@@ -211,6 +215,7 @@ impl Job {
             hash_mismatches: BTreeMap::new(),
             rejects: Vec::new(),
             rejected_total: 0,
+            refused: BTreeMap::new(),
             written: BTreeMap::new(),
         };
         if let Some(p) = store.partition(cx, tenant, &job.header.graph).await? {
@@ -287,6 +292,53 @@ impl Job {
         if self.rejects.len() < REJECTS_KEPT {
             self.rejects.push(reject);
         }
+    }
+
+    /// Records that the adapter refused, for `reason`, the item upstream calls
+    /// `upstream_id`, which the job remembers for [`Self::forget_held`].
+    pub fn refuse(&mut self, line: usize, upstream_id: &str, reason: &str) {
+        if self.rejects.len() < REJECTS_KEPT {
+            self.refused.insert(line, upstream_id.to_owned());
+        }
+        self.reject(Reject {
+            line,
+            match_key: None,
+            reason: format!("{upstream_id}: {reason}"),
+        });
+    }
+
+    /// Takes back the refusals about keys that are held in `partition` by now, `key_of`
+    /// being the key of what upstream calls an item, and moves them in `counts` to the
+    /// unchanged, as a held key's items are counted. A refusal is about a key as well: why
+    /// it was refused can quote what upstream says of it, and a takedown made while the job
+    /// ran is not to be followed by a record that does (0126 §2, A71, A76). Asked in the
+    /// unit of work that finishes the job.
+    pub async fn forget_held<S: IngestStore>(
+        &mut self,
+        store: &S,
+        cx: &mut S::Cx,
+        partition: u64,
+        key_of: impl Fn(&str) -> Option<EntityId>,
+        counts: &mut Counts,
+    ) -> Result<(), IngestError> {
+        let about: BTreeMap<usize, String> = self
+            .refused
+            .iter()
+            .filter_map(|(line, id)| Some((*line, key_of(id)?.as_str().to_owned())))
+            .collect();
+        if about.is_empty() {
+            return Ok(());
+        }
+        let keys: Vec<String> = about.values().cloned().collect();
+        let held = store.held(cx, partition, &keys).await?;
+        let before = self.rejects.len();
+        self.rejects
+            .retain(|r| about.get(&r.line).is_none_or(|key| !held.contains(key)));
+        let gone = (before - self.rejects.len()) as u64;
+        self.rejected_total -= gone;
+        counts.rejected -= gone;
+        counts.unchanged += gone;
+        Ok(())
     }
 
     /// Counts a hash mismatch by value type.
@@ -533,6 +585,7 @@ impl Job {
             hash_mismatches: BTreeMap::new(),
             rejects: Vec::new(),
             rejected_total: 0,
+            refused: BTreeMap::new(),
             written: BTreeMap::new(),
         })
     }

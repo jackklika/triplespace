@@ -513,12 +513,12 @@ mod tests {
     }
 
     // 0129 §1 (A6); 22 §1.2 rule 13: a table's erasure and hiding handler is its owner's
-    // module, but for nine tables whose handler is the module that does one act for
+    // module, but for eight tables whose handler is the module that does one act for
     // several owners and writes each table through its owner's functions: `moderation`,
     // which sets the stored flag of a hiding, and `entities`, whose composition an
-    // erasure runs. A tenth is a decision, not an entry: this list is the whole of it.
+    // erasure runs. A ninth is a decision, not an entry: this list is the whole of it.
     #[test]
-    fn a_handler_is_the_owners_module_but_for_nine() {
+    fn a_handler_is_the_owners_module_but_for_eight() {
         let [view, private, _] = declared().unwrap();
         let mut elsewhere = Vec::new();
         let mut own = 0;
@@ -555,7 +555,6 @@ mod tests {
         let pinned = [
             ("view.activity", p("activity"), "hide", "moderation"),
             ("view.page", p("pages"), "hide", "moderation"),
-            ("view.post", p("threads"), "hide", "moderation"),
             ("view.entity", p("entities"), "hide", "moderation"),
             ("view.entity_ref", p("refs"), "erase", "entities"),
             ("view.entity_ref_delta", p("refs"), "erase", "entities"),

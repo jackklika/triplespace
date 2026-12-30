@@ -72,7 +72,7 @@ owner = "triplespace-projections::pages"
 holds = ["content"]
 erase = { rederive = "pages" }
 hide = { flag = "pages" }
-why = "The links a page's latest text makes. They go with the page (`pages::clear`), and while the text the page shows is hidden there is none (`pages::hide_text`; 0126 A69). A restriction on the page is filtered at the read: a list of links filters the page they are from by the viewer. A thread's row here is written by its posts' records, and stays while a post is hidden."
+why = "The links a page's latest text makes. They go with the page (`pages::clear`), and while the text the page shows is hidden there is none (`pages::hide_text`; 0126 A69). A restriction on the page is filtered at the read: a list of links filters the page they are from by the viewer. A thread's rows here are written from the texts its posts show, and a hidden one's are taken and written again likewise (`threads::hide_text`; 0126 A76)."
 
 [[table]]
 name = "page_category"
@@ -103,8 +103,8 @@ name = "post"
 owner = "triplespace-projections::threads"
 holds = ["content", "attestation", "name"]
 erase = { rederive = "threads" }
-hide = { flag = "moderation" }
-why = "A post's author, times and where its current text is, and an imported post's DiscussionTools name, which is made of its author's. An erasure clears the author of a post whose attestation went and writes its links again (`threads::unauthor`, `threads::relink`), and the row goes with the thread (`threads::clear`); a `read` ACL on a post's record sets `hidden`."
+hide = { flag = "threads" }
+why = "A post's author, times and where its current text is, and an imported post's DiscussionTools name, which is made of its author's. An erasure clears the author of a post whose attestation went and writes its links again (`threads::unauthor`, `threads::relink`), and the row goes with the thread (`threads::clear`). While the text a post shows is hidden the links it made are taken, and written again once it is shown (`threads::hide_text`; 0126 A76). The row itself has no text, and stays: who wrote a post, and the name an imported one has of its author, are filtered at the read, by the ACLs on its record and on the account (09 §6.3)."
 
 [[table]]
 name = "thread_attachment"

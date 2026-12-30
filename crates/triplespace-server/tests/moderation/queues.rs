@@ -1061,7 +1061,7 @@ async fn break_the_reports(db: &tokio_postgres::Client, broken: Broken) {
 }
 
 /// The titles `Special:WantedPages` gives a reader with no account.
-async fn wanted(c: &mut Client) -> Vec<String> {
+pub(super) async fn wanted(c: &mut Client) -> Vec<String> {
     let r = c
         .api("action=query&list=querypage&qppage=Wantedpages&qplimit=max")
         .await;

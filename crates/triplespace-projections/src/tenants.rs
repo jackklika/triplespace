@@ -208,6 +208,23 @@ pub async fn primary<C: GenericClient>(
     Ok(row.and_then(|r| r.get(0)))
 }
 
+/// The slugs of the wikis whose interface messages are `tenant`'s under their own (0095
+/// §2): every other one, where `tenant` is the instance's primary wiki, and none otherwise.
+pub async fn sharing_messages_of<C: GenericClient>(
+    client: &C,
+    tenant: &str,
+) -> Result<Vec<String>, tokio_postgres::Error> {
+    if primary(client).await?.is_none_or(|p| p != tenant) {
+        return Ok(Vec::new());
+    }
+    let all = tenants(client).await?;
+    Ok(all
+        .into_iter()
+        .map(|t| t.slug)
+        .filter(|slug| slug != tenant)
+        .collect())
+}
+
 /// The farm (0046 §6; 0079 §4): the instance `config`'s `farm` record.
 pub async fn farm<C: GenericClient>(client: &C) -> Result<Option<Farm>, tokio_postgres::Error> {
     let row = client

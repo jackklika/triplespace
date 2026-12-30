@@ -429,6 +429,10 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0097_rebuild_mark",
         sql: include_str!("../migrations/0097_rebuild_mark.sql"),
     },
+    Migration {
+        name: "0099_hidden_posts",
+        sql: include_str!("../migrations/0099_hidden_posts.sql"),
+    },
 ];
 
 /// The crate name migrations are recorded under.

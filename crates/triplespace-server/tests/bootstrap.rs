@@ -726,3 +726,68 @@ async fn a_takedown_during_a_load_is_answered_and_holds() {
         }
     }
 }
+
+/// A takedown made while an ordinary sync runs (01 §5.4; 0126 A76) holds in the sync's job
+/// record too: what the adapter said of the entity in a unit of work before the takedown is
+/// in no record after it, and the other refusal stands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_takedown_during_a_sync_holds_in_its_job_record() {
+    const LATER: u32 = Interrupted::LATER;
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let database = created("tsbootstrap_heldsync").await;
+    let (store, pipeline, operator) = store_of(&database).await;
+    let refused = |q: u32, reason: &str| SyncItem::Rejected {
+        upstream_id: format!("Q{q}"),
+        reason: reason.into(),
+    };
+    // Both refusals are in the first unit, which is written before the takedown, and
+    // items come until it is answered.
+    let (mut read, mut beside, mut answered) = (0, None, None);
+    let from = database.clone();
+    let items = std::iter::from_fn(move || {
+        read += 1;
+        match read {
+            1 => return Some(refused(LATER, "`site900001.example` is no name")),
+            2 => return Some(refused(5, "not a name")),
+            40 => {
+                let database = from.clone();
+                beside = Some(tokio::spawn(async move {
+                    assert_eq!(taken_down(&database, LATER).await, Ok(false));
+                }));
+            }
+            _ => {}
+        }
+        if let Some(task) = beside.take_if(|t| t.is_finished()) {
+            assert!(matches!(task.now_or_never(), Some(Ok(()))), "taken down");
+            answered = Some(read);
+        }
+        let over = answered.is_some_and(|at| read > at + 10);
+        assert!(
+            read < Interrupted::MOST,
+            "it is answered while the sync runs"
+        );
+        (!over).then(|| state(1000 + read))
+    });
+    let outcome = Box::pin(scatter_ingest::run_sync(
+        &store,
+        &pipeline,
+        JobHeader::mirror("librarybase", "20261001", Mode::Upsert),
+        Attestation::by(&operator),
+        items,
+        1000,
+        Registry::default_registry(),
+        NOW,
+        7,
+    ))
+    .await
+    .unwrap();
+    let said = |what: &str| {
+        format!("SELECT count(*) FROM log.record WHERE position('{what}'::bytea IN body) > 0")
+    };
+    assert_eq!(rows(&database, &said("site900001")).await, ["0"]);
+    assert_eq!(rows(&database, &said("Q5: not a name")).await, ["1"]);
+    assert_eq!((outcome.counts.rejected, outcome.counts.unchanged), (1, 1));
+}

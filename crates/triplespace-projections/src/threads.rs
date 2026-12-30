@@ -253,11 +253,35 @@ pub fn post_links(
         .collect()
 }
 
-/// What the current text of every post of a thread links to: each post's own text, or
-/// its latest `edit`'s, among the thread's records up to `upto` where one is given, and
-/// nothing for text that was erased.
+/// Which of these records' texts an ACL hides: a `record` ACL on the text or on the whole
+/// record (0023 §5). It is asked of the ACLs, which commit with their records, and not of
+/// the feed's bits, which are written after them.
+async fn hidden_texts(
+    cx: &PgCx,
+    tenant: &str,
+    partition: u64,
+    offsets: &[u64],
+) -> Result<std::collections::HashSet<u64>, String> {
+    use crate::moderation::{bits, visibility_bits};
+    if offsets.is_empty() {
+        return Ok(std::collections::HashSet::new());
+    }
+    Ok(
+        crate::acl_read::record_acls(cx.conn(), tenant, partition, offsets)
+            .await?
+            .into_iter()
+            .filter(|(_, acl)| visibility_bits(acl, false) & bits::CONTENT != 0)
+            .map(|(offset, _)| offset)
+            .collect(),
+    )
+}
+
+/// What the text every post of a thread shows links to: each post's own text, or its
+/// latest `edit`'s, among the thread's records up to `upto` where one is given, and
+/// nothing for a text that was erased or is hidden (0126 A76).
 async fn current_links(
     cx: &PgCx,
+    tenant: &str,
     partition: u64,
     thread: u64,
     upto: Option<u64>,
@@ -268,7 +292,8 @@ async fn current_links(
     let records = scatter_log_postgres::log::read_by_key(cx, partition, &thread.to_string())
         .await
         .map_err(|e| e.to_string())?;
-    let mut current: HashMap<u64, (String, Option<String>)> = HashMap::new();
+    // Each post's text, with the offset of the record that holds it and its media type.
+    let mut current: HashMap<u64, (u64, String, Option<String>)> = HashMap::new();
     for (o, r) in &records {
         if upto.is_some_and(|u| *o > u) {
             break;
@@ -286,17 +311,23 @@ async fn current_links(
             .to_string();
         match &prior.op {
             ThreadOp::Create { .. } | ThreadOp::Post { .. } => {
-                current.insert(prior.revid, (media, text(r)));
+                current.insert(prior.revid, (*o, media, text(r)));
             }
             ThreadOp::Edit { object, .. } => {
-                current.insert(*object, (media, text(r)));
+                current.insert(*object, (*o, media, text(r)));
             }
             _ => {}
         }
     }
+    // Only a text with a link in it is asked about: most posts have none.
+    current.retain(|_, (_, _, t)| t.as_ref().is_some_and(|t| t.contains("[[")));
+    let holders: Vec<u64> = current.values().map(|(o, _, _)| *o).collect();
+    let hidden = hidden_texts(cx, tenant, partition, &holders).await?;
     let mut links = BTreeSet::new();
-    for (media, t) in current.values() {
-        if let Some(t) = t {
+    for (offset, media, t) in current.values() {
+        if let Some(t) = t
+            && !hidden.contains(offset)
+        {
             links.extend(post_links(t, media, config, page));
         }
     }
@@ -420,10 +451,107 @@ pub(crate) async fn talks(cx: &PgCx, tenant: &str, thread: u64) -> Result<Vec<i6
         .collect())
 }
 
-/// Writes a thread's links again from the text its posts still hold, after an erasure
-/// took some of it, as a rebuild derives them (01 §5.3; 0019 A43). Returns the keys of the
-/// reports that list the titles it named, which the erasure's `reports` handler
-/// recomputes in the same unit of work, not a worker later (03 §9.6, §9.10; 0126 A7).
+/// What a hiding, or its end, made of the links of a thread ([`hide_text`]).
+#[derive(Debug)]
+pub(crate) struct Relinked {
+    /// The thread.
+    pub thread: i64,
+    /// The report keys of the titles its posts named and name (0047 §4.3).
+    pub touched: std::collections::BTreeSet<String>,
+}
+
+/// Derives a thread's links again, once an ACL on the record at `offset` hid the text of
+/// one of its posts or showed it again (0126 A76; 09 §6.3). `None` where they are as they
+/// were: no thread's record is there, or its text has no link that no other post makes, or
+/// its post shows a later one.
+///
+/// The thread's row is locked first, as for a page's text ([`crate::pages`]): an ACL is
+/// written under the lock of another partition than the thread's, so a post may be applied
+/// at the same time, and the one that comes second sees what the first wrote.
+pub(crate) async fn hide_text(
+    cx: &PgCx,
+    tenant: &str,
+    partition: u64,
+    offset: u64,
+) -> Result<Option<Relinked>, String> {
+    let slot = match scatter_log_postgres::log::read(cx, partition, offset).await {
+        Ok(s) => s,
+        Err(scatter_log::store::StoreError::NoOffset { .. }) => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    let Some(h) = slot.record().map(Record::header) else {
+        return Ok(None);
+    };
+    let (true, Some(thread)) = (h.payload_type == PAYLOAD_THREAD, h.page_id) else {
+        return Ok(None);
+    };
+    if crate::common::partition_info(cx, partition).await?.tenant != tenant {
+        return Ok(None);
+    }
+    let id = i64_of(thread)?;
+    if !lock(cx, tenant, id).await? {
+        return Ok(None);
+    }
+    let before = linked(cx, tenant, id).await?;
+    let touched = relink(cx, tenant, partition, thread).await?;
+    let changed = before != linked(cx, tenant, id).await?;
+    Ok(changed.then_some(Relinked {
+        thread: id,
+        touched,
+    }))
+}
+
+/// Writes a thread's links again for the worker, under the lock [`hide_text`] takes, and
+/// gives the keys of the reports that count them: what a migration that took them queues
+/// (0126 A76).
+pub(crate) async fn link_again(
+    cx: &PgCx,
+    tenant: &str,
+    thread: u64,
+) -> Result<std::collections::BTreeSet<String>, String> {
+    let partition = crate::common::partition_of(cx.conn(), tenant, "pages").await?;
+    let (Some(partition), true) = (partition, lock(cx, tenant, i64_of(thread)?).await?) else {
+        return Ok(std::collections::BTreeSet::new());
+    };
+    relink(cx, tenant, partition, thread).await
+}
+
+/// Locks a thread's row of `view.page`, and says whether it has one.
+async fn lock(cx: &PgCx, tenant: &str, thread: i64) -> Result<bool, String> {
+    Ok(cx
+        .query_opt(
+            "SELECT 1 FROM view.page WHERE tenant = $1 AND page_id = $2 FOR UPDATE",
+            &[&tenant, &thread],
+        )
+        .await
+        .map_err(|e| sql(&e))?
+        .is_some())
+}
+
+/// The links a thread's posts made, as `view.page_link` holds them.
+async fn linked(
+    cx: &PgCx,
+    tenant: &str,
+    thread: i64,
+) -> Result<std::collections::BTreeSet<(i16, String)>, String> {
+    Ok(cx
+        .query(
+            "SELECT target_kind, target_id FROM view.page_link
+              WHERE tenant = $1 AND from_page = $2 AND NOT from_render",
+            &[&tenant, &thread],
+        )
+        .await
+        .map_err(|e| sql(&e))?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect())
+}
+
+/// Writes a thread's links again from the text its posts still show, after an erasure took
+/// some of it or a hiding hid some, as a rebuild derives them (01 §5.3; 0019 A43; 0126
+/// A76). Returns the keys of the reports that list the titles it named, which the
+/// erasure's `reports` handler recomputes in the same unit of work, not a worker later (03
+/// §9.6, §9.10; 0126 A7), and which a hiding queues.
 pub(crate) async fn relink(
     cx: &PgCx,
     tenant: &str,
@@ -445,7 +573,7 @@ pub(crate) async fn relink(
     let config = crate::pages::TenantNames::load(cx.conn(), tenant)
         .await?
         .config();
-    let links = current_links(cx, partition, thread, None, &config, &page).await?;
+    let links = current_links(cx, tenant, partition, thread, None, &config, &page).await?;
     let mut touched = unlink(cx, tenant, id).await?;
     for (kind, target) in &links {
         crate::pages::link(cx, tenant, id, *kind, target).await?;
@@ -459,7 +587,8 @@ pub(crate) async fn relink(
 /// Writes the `view.page_link` rows a record's text makes, from the thread's page (14
 /// §1.6). A `create` or `post` adds its links. An `edit` may have removed some, so the
 /// thread's rows are rewritten from the current text of every post: the text a post's
-/// latest `edit` holds, and nothing for text that was erased.
+/// latest `edit` holds, and nothing for text that was erased or is hidden. The record's own
+/// text may be hidden already where the views are derived again.
 async fn link(
     cx: &PgCx,
     at: &At<'_>,
@@ -496,9 +625,14 @@ async fn link(
     let mut touched: BTreeSet<String> = BTreeSet::new();
     if editing {
         let thread = u64::try_from(at.thread).unwrap_or(0);
-        links = current_links(cx, partition, thread, Some(offset), &config, &page).await?;
+        let upto = Some(offset);
+        links = current_links(cx, at.tenant, partition, thread, upto, &config, &page).await?;
         touched = unlink(cx, at.tenant, at.thread).await?;
-    } else if let Some(t) = &own {
+    } else if let Some(t) = &own
+        && !hidden_texts(cx, at.tenant, partition, &[offset])
+            .await?
+            .contains(&offset)
+    {
         links = post_links(t, &markup(rec.op.media_type()), &config, &page);
     }
     let mut rows = 0;

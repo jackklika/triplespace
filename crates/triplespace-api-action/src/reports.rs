@@ -10,7 +10,7 @@
 //!   shows it.
 //! - **While a restriction's work waits, a report is computed as it is read** (0126 A51),
 //!   from every page of the tenant. The readers that ask for one report at once share one
-//!   computation of it ([`live`]; 0126 A75).
+//!   computation of it (`live`; 0126 A75).
 
 use std::sync::Arc;
 

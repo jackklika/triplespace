@@ -35,7 +35,7 @@ use scatter_wikibase_model::hash::{HashMismatches, Hasher};
 use scatter_wikibase_model::id::EntityId;
 
 use crate::IngestError;
-use crate::job::{Counts, Job, Reject};
+use crate::job::{Counts, Job};
 use crate::store::IngestStore;
 use crate::write::{Attestation, Request, write_to};
 use scatter_wikibase_ids::TriplespaceId as _;
@@ -964,11 +964,7 @@ async fn sync_job<S: IngestStore, H: BeforeCommit<S> + Send>(
                                 reason,
                             } => {
                                 counts.rejected += 1;
-                                job.reject(Reject {
-                                    line: rejected_line,
-                                    match_key: None,
-                                    reason: format!("{upstream_id}: {reason}"),
-                                });
+                                job.refuse(rejected_line, &upstream_id, &reason);
                                 rejected_line += 1;
                             }
                         }
@@ -1190,11 +1186,7 @@ async fn sync_job<S: IngestStore, H: BeforeCommit<S> + Send>(
                     reason,
                 } => {
                     counts.rejected += 1;
-                    job.reject(Reject {
-                        line: rejected_line,
-                        match_key: None,
-                        reason: format!("{upstream_id}: {reason}"),
-                    });
+                    job.refuse(rejected_line, &upstream_id, &reason);
                     rejected_line += 1;
                 }
             }
@@ -1314,6 +1306,13 @@ async fn sync_job<S: IngestStore, H: BeforeCommit<S> + Send>(
         );
     }
     if finish {
+        // A key can have been taken down since the unit that met its refusal: this one
+        // holds the partition, so a takedown is either seen here or comes after the job.
+        // A follower's lines are taken from its row, as it saves (0126 A58).
+        if graph.is_mirror() {
+            job.forget_held(store, &mut cx, partition, foreign_of, &mut counts)
+                .await?;
+        }
         job.finish(store, pipeline, &mut cx, &counts, extra, now)
             .await?;
     }
