@@ -822,6 +822,11 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for AclProjection {
         Box::pin(async move {
             let h = record.header();
             let tenant = tenant_of(cx, h.partition).await?;
+            // Every process's L0 stops serving this tenant's ACLs and sets as of the old
+            // epoch when this commits (03 §12.2; 0014 A39). Before any row of the views is
+            // written, as an erasure does, so that the two wait for each other in one order
+            // (03 §9.10; 0126 A74).
+            crate::common::bump_l0_epoch(&*cx, &tenant).await?;
             let target = h
                 .key
                 .as_deref()
@@ -891,9 +896,6 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for AclProjection {
                 }
                 crate::hiding::dispatch(cx, Step::Registry, &hiding).await?;
             }
-            // Every process's L0 stops serving this tenant's ACLs and sets as of the old
-            // epoch when this commits (03 §12.2; 0014 A39).
-            crate::common::bump_l0_epoch(&*cx, &tenant).await?;
             Ok(Applied::rows(usize::try_from(rows).unwrap_or(0)))
         })
     }

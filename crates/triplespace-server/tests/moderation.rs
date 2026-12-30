@@ -53,6 +53,8 @@ mod shown_text;
 mod undeletion;
 #[path = "moderation/viewer.rs"]
 mod viewer;
+#[path = "moderation/waits.rs"]
+mod waits;
 #[path = "moderation/who_reads.rs"]
 mod who_reads;
 

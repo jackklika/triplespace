@@ -208,6 +208,24 @@ pub async fn primary<C: GenericClient>(
     Ok(row.and_then(|r| r.get(0)))
 }
 
+/// The slugs of the tenants in the order a unit of work that moves the L0 epoch of each takes
+/// their rows (03 §9.10; 0126 A74): the primary wiki's, then the others' by code, which is
+/// the order in which a change of one of its interface messages moves them too
+/// ([`sharing_messages_of`]).
+///
+/// # Errors
+///
+/// The database's.
+pub async fn primary_first<C: GenericClient>(
+    client: &C,
+) -> Result<Vec<String>, tokio_postgres::Error> {
+    let primary = primary(client).await?;
+    let mut all: Vec<String> = tenants(client).await?.into_iter().map(|t| t.slug).collect();
+    // A stable sort: the others stay in their order.
+    all.sort_by_key(|slug| primary.as_ref() != Some(slug));
+    Ok(all)
+}
+
 /// The slugs of the wikis whose interface messages are `tenant`'s under their own (0095
 /// §2): every other one, where `tenant` is the instance's primary wiki, and none otherwise.
 pub async fn sharing_messages_of<C: GenericClient>(

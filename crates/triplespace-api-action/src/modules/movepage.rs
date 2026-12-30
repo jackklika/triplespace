@@ -45,6 +45,7 @@ use scatter_projection::Backend as _;
 use scatter_titles::Namespaces;
 use serde_json::{Value, json};
 use triplespace_api_ingest::acl::{AclWrite, AclWriteError, write as write_acl};
+use triplespace_projections::PgCx;
 
 use crate::api::Ctx;
 use crate::edit::now_micros;
@@ -322,6 +323,15 @@ fn moderation_missing(ctx: &Ctx) -> ApiError {
     }
 }
 
+/// Takes the lock of the partition the tenant's pages are written to.
+async fn lock_pages(ctx: &Ctx, cx: &mut PgCx) -> Result<(), IngestError> {
+    let store = ctx.app.store();
+    match store.partition(cx, &ctx.tenant.slug, "pages").await? {
+        Some(partition) => store.lock_partition(cx, partition).await,
+        None => Ok(()),
+    }
+}
+
 /// `action=move`.
 #[allow(clippy::too_many_lines)]
 pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
@@ -449,6 +459,14 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
             return Err(e);
         }
     };
+    // The pages' partition before the redirect's deletion, which takes the `log`'s and the
+    // tenant's epochs, as an erasure of a page's record takes them (03 §9.10; 0126 A74).
+    if !displaced.is_empty()
+        && let Err(e) = lock_pages(ctx, &mut cx).await
+    {
+        let _ = store.rollback(cx).await;
+        return Err(ApiError::new("failed-save", e.to_string()));
+    }
     let mut moved: Vec<Value> = Vec::new();
     let mut first_redirect: Option<u64> = None;
     let mut redirect_count = 0;
