@@ -55,7 +55,7 @@ const pages = [
 	{ path: '/wiki/Special:BlockList', heading: 'Blocked accounts' },
 	{ path: '/wiki/Special:Undelete', heading: 'Undelete' },
 	{ path: '/wiki/Special:MovePage', heading: 'Move a page' },
-	{ path: '/wiki/Special:MovePage/Project:Home', heading: 'Move Project:Home' },
+	{ path: '/wiki/Special:MovePage/Project:Home', heading: 'Move librarybase:Home' },
 	{ path: '/wiki/Special:Preferences', heading: 'Preferences' },
 	{ path: '/wiki/Special:BlankPage', heading: 'Blank page' },
 	{ path: '/wiki/Special:EditPage', heading: 'Edit a page' },
@@ -138,11 +138,12 @@ test( 'the header box goes to an ID and searches words without JavaScript', asyn
 	await expect( page.locator( '.ts-hit__title' ).first() ).toHaveText( 'Six & more' );
 } );
 
-test( 'the main page is Project:Home, and unbuilt features are not linked', async ( { page } ) => {
+test( 'the main page is Home in the project namespace, and unbuilt features are not linked', async ( { page } ) => {
+	// Under the wiki's name for the namespace, as the API names it (chapter 10 §3.5).
 	await page.goto( '/' );
-	await expect( page ).toHaveURL( /\/wiki\/Project:Home$/ );
+	await expect( page ).toHaveURL( /\/wiki\/librarybase:Home$/ );
 	await page.goto( '/wiki/Main_Page' );
-	await expect( page ).toHaveURL( /\/wiki\/Project:Home$/ );
+	await expect( page ).toHaveURL( /\/wiki\/librarybase:Home$/ );
 	await expect( page.locator( 'a[href="/wiki/Special:NewItem"]' ) ).toHaveCount( 1 );
 	await expect( page.locator( 'a[href="/wiki/Special:RecentChanges"]' ) ).toHaveCount( 1 );
 	for ( const absent of [ 'Special:Jobs' ] ) {
@@ -371,13 +372,13 @@ test.describe.serial( 'a document page', () => {
 		await page.goto( '/wiki/Project:Tab_target' );
 		await page.getByRole( 'link', { name: 'Links here' } ).click();
 		await expect( page ).toHaveURL( /\/wiki\/Special:WhatLinksHere\/Project:Tab_target$/ );
-		await expect( page.getByRole( 'heading', { level: 1 } ) ).toHaveText( 'Pages that link to "Project:Tab target"' );
+		await expect( page.getByRole( 'heading', { level: 1 } ) ).toHaveText( 'Pages that link to "librarybase:Tab target"' );
 		await expect( page.locator( 'ul.ts-whatlinkshere' ).getByRole( 'link', { name: /^(Project|librarybase):Tabs test$/ } ) ).toBeVisible();
 		await page.goto( '/wiki/Item:Q6' );
 		await page.getByRole( 'link', { name: 'Links here' } ).click();
 		await expect( page.locator( 'ul.ts-whatlinkshere' ).getByRole( 'link', { name: /^(Project|librarybase):Tabs test$/ } ) ).toBeVisible();
 		await page.goto( '/wiki/Special:WhatLinksHere/Project:Nothing_links_here' );
-		await expect( page.getByText( 'No pages link to Project:Nothing links here.' ) ).toBeVisible();
+		await expect( page.getByText( 'No pages link to librarybase:Nothing links here.' ) ).toBeVisible();
 	} );
 
 	test( 'is created in the format chosen, and edited in it', async ( { page } ) => {

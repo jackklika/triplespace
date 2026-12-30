@@ -4,11 +4,12 @@
     "path_and_query": "/w/api.php?action=query&meta=siteinfo&siprop=general%7Ctriplespace%7Cproviders&format=json&formatversion=2",
     "status": 200,
     "headers": {
-      "cache-control": "public, max-age=60, s-maxage=60, stale-while-revalidate=300",
-      "content-length": "79839",
+      "cache-control": "public, max-age=0, s-maxage=60, stale-while-revalidate=300",
+      "cache-tag": "tenant:librarybase",
+      "content-length": "79843",
       "content-type": "application/json; charset=utf-8",
-      "date": "Sun, 06 Dec 2026 05:50:32 GMT",
-      "etag": "\"362b4882c5403c1b3e0c944477263ae5\"",
+      "date": "Wed, 30 Dec 2026 05:47:03 GMT",
+      "etag": "\"9a6f040a588e1687048b4e01e2504a23\"",
       "vary": "Accept, Accept-Language"
     },
     "json": {
@@ -16,7 +17,7 @@
       "query": {
         "general": {
           "lang": "en",
-          "mainpage": "Project:Home",
+          "mainpage": "librarybase:Home",
           "private": true,
           "server": "https://librarybase.org",
           "sitename": "librarybase"
@@ -2561,10 +2562,10 @@
     "status": 404,
     "headers": {
       "cache-control": "public, max-age=0, s-maxage=60, stale-while-revalidate=300",
-      "cache-tag": "entity:Q6",
+      "cache-tag": "entity:Q6, tenant:librarybase",
       "content-length": "52",
       "content-type": "application/json; charset=utf-8",
-      "date": "Sun, 06 Dec 2026 05:50:32 GMT",
+      "date": "Wed, 30 Dec 2026 05:47:03 GMT",
       "etag": "\"ee54dc6b1d179c30f9663e1a0e8ce3af\"",
       "vary": "Accept, Accept-Language"
     },

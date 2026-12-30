@@ -319,9 +319,7 @@ pub(crate) async fn prepare(
     let base = format!(
         "{}/wiki/{}",
         who.base.trim_end_matches('/'),
-        triplespace_api_action::pages::underscored(
-            triplespace_api_action::modules::query::MAIN_PAGE
-        )
+        triplespace_api_action::pages::underscored(&names.main_page())
     );
     let site_info = xml::site_info(
         &names,

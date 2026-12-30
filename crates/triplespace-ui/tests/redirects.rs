@@ -199,7 +199,7 @@ async fn actions_on_a_page() {
     goes(
         "/wiki/Special:History/librarybase:home",
         false,
-        "/wiki/Project:Home?action=history",
+        "/wiki/Librarybase:Home?action=history",
     )
     .await;
     goes(
@@ -249,13 +249,13 @@ async fn talk_pages_and_new_topics() {
     goes(
         "/wiki/Special:TalkPage/Librarybase:Home",
         false,
-        "/wiki/Project_talk:Home",
+        "/wiki/Librarybase_talk:Home",
     )
     .await;
     goes(
         "/wiki/Special:TalkPage/Interface:Sidebar",
         false,
-        "/wiki/MediaWiki_talk:Sidebar",
+        "/wiki/Interface_talk:Sidebar",
     )
     .await;
     goes("/wiki/Special:TalkPage/Talk:Foo", false, "/wiki/Talk:Foo").await;

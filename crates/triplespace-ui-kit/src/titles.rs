@@ -15,32 +15,58 @@ use triplespace_client::{NamespaceName, OwnNamespace, SiteInfo};
 
 /// The wiki's namespaces as the site knows them: the registry's, each under the names the
 /// wiki gives it (`namespace_names`; 0008 A55), and the wiki's own (`own_namespaces`; 10
-/// §1.3 rule 4). A title's prefix is read against it, so the site reads a namespace as
-/// the API does. The site's name reads as Project where no namespace has it, as on a
-/// wiki whose API reports no names (a stock Wikibase).
+/// §1.3 rule 4). A title's prefix is read against it and a title is written from it, so
+/// the site reads and writes a namespace as the API does (10 §3.5; 0008 A61). Project
+/// and its talk namespace are under the site's name on a wiki whose API reports no name
+/// for Project (a stock Wikibase), unless another namespace has that name.
 #[must_use]
 pub fn table(site: &SiteInfo) -> Namespaces {
-    let table = table_of(&site.own_namespaces, &site.namespace_names);
-    let name = site.sitename.trim();
-    if name.is_empty() || name.contains(':') || table.by_any_name(name).is_some() {
-        return table;
-    }
-    table.with_names([(4, None, vec![name.to_string()])])
+    table_from(&site.own_namespaces, &site.namespace_names, &site.sitename)
 }
 
-/// [`table`] from its parts. The wiki's names for a registry namespace are added as
-/// aliases, so a title is written with the registry's name, which every wiki reads. One
-/// of the wiki's own that the registry's rules refuse is left out, as the server leaves
-/// it out.
+/// [`table`] from its parts, for where no [`SiteInfo`] is at hand (the page's frame).
+#[must_use]
+pub fn table_from(own: &[OwnNamespace], names: &[NamespaceName], sitename: &str) -> Namespaces {
+    let table = table_of(own, names);
+    let name = sitename.trim();
+    if name.is_empty()
+        || name.contains(':')
+        || names.iter().any(|n| n.id == 4)
+        || table.by_any_name(name).is_some()
+    {
+        return table;
+    }
+    // A wiki whose API reports no names: Project and its talk namespace are under the
+    // site's name, as the server and MediaWiki write them (10 §3.5).
+    table.with_names([
+        (4, Some(name.to_string()), Vec::new()),
+        (5, Some(format!("{name} talk")), Vec::new()),
+    ])
+}
+
+/// The name a namespace's titles are written under on this wiki: its local name, else
+/// its canonical one.
+fn written(ns: &Namespace) -> &str {
+    ns.name.as_deref().unwrap_or(&ns.canonical)
+}
+
+/// [`table`] from its parts, without the site's name. The wiki's name for a registry
+/// namespace is its local name here, which a title is written under; its canonical name
+/// and its aliases are read. One of the wiki's own that the registry's rules refuse is
+/// left out, as the server leaves it out.
 #[must_use]
 pub fn table_of(own: &[OwnNamespace], names: &[NamespaceName]) -> Namespaces {
     let mut table = Namespaces::embedded().with_names(names.iter().map(|n| {
-        let all = std::iter::once(&n.name)
-            .chain(&n.aliases)
+        // The wiki's name for the namespace is the one its titles are written under, on
+        // every surface (10 §3.5; 0008 A61); the canonical name and the aliases are read.
+        let local = (!n.name.is_empty()).then(|| n.name.clone());
+        let aliases = n
+            .aliases
+            .iter()
             .filter(|a| !a.is_empty())
             .cloned()
             .collect();
-        (n.id, None, all)
+        (n.id, local, aliases)
     }));
     for n in own {
         let row = Namespace {
@@ -99,18 +125,19 @@ pub fn title(raw: &str, site: &SiteInfo) -> Option<Title> {
     Title::normalize(raw, &table(site), &Normalizers)
 }
 
-/// A title with its namespace's name as Triplespace shows it ([`Title::prefixed`]): the
-/// registry's local name where it has one (`Interface:Foo`, not `MediaWiki:Foo`), else
-/// the canonical name (`Project:Home`). The wiki's own names for a registry namespace are
-/// aliases in [`table`], so they are read and never written: every wiki reads the
-/// registry's names.
+/// A title with its namespace's name as this wiki shows it ([`Title::prefixed`]): the
+/// wiki's name for the namespace (`librarybase:Home`), which is the registry's local
+/// name where the wiki gives none (`Interface:Foo`, not `MediaWiki:Foo`), else the
+/// canonical name. The server writes the same name on every surface (10 §3.5).
 #[must_use]
 pub fn prefixed(title: &Title, table: &Namespaces) -> String {
     title.prefixed(table)
 }
 
-/// The page a reader named, written under the registry's name ([`prefixed`]):
-/// `librarybase:home`, `project:Home` and `Project:home` are `Project:Home`. Text that is no [`title`] is
+/// The page a reader named, written under the wiki's name ([`prefixed`]):
+/// `librarybase:home`, `project:Home` and `Project:home` are `librarybase:Home` on a
+/// wiki named `librarybase`, and `Project:Home` on one that fixes `Project` as the
+/// namespace's name. Text that is no [`title`] is
 /// returned as written, its underscores read as spaces and its ends trimmed, for the
 /// server to normalize or refuse.
 #[must_use]
@@ -156,65 +183,50 @@ pub fn rest_in(title: &str, id: i32, site: &SiteInfo) -> Option<String> {
         .map(|(_, rest)| rest.to_string())
 }
 
-/// A registry namespace by its prefix: the canonical name or the local one (`Interface`).
+/// A title's namespace on this wiki and the rest of it; the main namespace where the
+/// prefix names none.
 #[must_use]
-pub fn namespace_named(prefix: &str) -> Option<&'static Namespace> {
-    if prefix.trim().is_empty() {
-        return None;
-    }
-    Namespaces::embedded().by_any_name(prefix)
-}
-
-/// A title's registry namespace and the rest of it; the main namespace where the prefix
-/// names none.
-#[must_use]
-pub fn split(title: &str) -> Option<(&'static Namespace, String)> {
-    let table = Namespaces::embedded();
+pub fn split<'a>(title: &str, table: &'a Namespaces) -> Option<(&'a Namespace, String)> {
     if let Some((ns, rest)) = prefix_of(title, table) {
         return Some((ns, rest.to_string()));
     }
     Some((table.get(0)?, title.trim().to_string()))
 }
 
-/// The talk page of a title, from the namespace registry; a talk title is its own. `None`
-/// where the namespace has no talk pages (`Thread:`, `DOI:`). The title is canonical
-/// ([`page`]): `Project:Home`, not the site's own name for the namespace.
+/// A title's namespace number and canonical name in `table`, the wiki's ([`table`]): a
+/// prefix is read by any name the wiki has for it, its own namespaces included (10 §1.3
+/// rule 4); the main namespace where the prefix names none.
 #[must_use]
-pub fn talk_of(title: &str) -> Option<String> {
-    talk_of_with(title, &[])
+pub fn namespace_of(title: &str, table: &Namespaces) -> (i32, String) {
+    prefix_of(title, table).map_or((0, String::new()), |(ns, _)| (ns.id, ns.canonical.clone()))
 }
 
-/// A title's namespace number and canonical name, the wiki's own namespaces read with
-/// the registry's (10 §1.3 rule 4); the main namespace where the prefix names none.
+/// The talk page of a title, written under the wiki's name for the talk namespace, as
+/// the server writes it (10 §3.5; 0008 A61): `librarybase talk:Home` for
+/// `librarybase:Home` or `Project:Home` on a wiki named `librarybase`. A title in a
+/// namespace of the wiki's own has its talk namespace's where the subject holds pages
+/// (10 §1.3 rule 4). A talk title is its own; `None` where the namespace has no talk
+/// pages.
 #[must_use]
-pub fn namespace_of(title: &str, own: &[OwnNamespace]) -> (i32, String) {
-    let table = table_of(own, &[]);
-    prefix_of(title, &table).map_or((0, String::new()), |(ns, _)| (ns.id, ns.canonical.clone()))
-}
-
-/// The talk page of a title on a wiki with namespaces of its own (10 §1.3 rule 4): a title
-/// in one of `own` has its talk namespace's, `{canonical} talk:{rest}`, where the subject
-/// holds pages; any other title is the registry's. A talk title is its own.
-#[must_use]
-pub fn talk_of_with(title: &str, own: &[OwnNamespace]) -> Option<String> {
-    let table = table_of(own, &[]);
+pub fn talk_of(title: &str, site: &SiteInfo) -> Option<String> {
+    let table = table(site);
     let (ns, rest) = match prefix_of(title, &table) {
         Some((ns, rest)) => (ns, rest.to_string()),
         None => (table.get(0)?, title.trim().to_string()),
     };
     if Namespaces::embedded().get(ns.id).is_none() {
         if ns.id % 2 == 1 {
-            return Some(format!("{}:{rest}", ns.canonical));
+            return Some(format!("{}:{rest}", written(ns)));
         }
         let talk = table.get(ns.talk?)?;
         return (ns.kind == NsKind::Pages && talk.kind == NsKind::Pages)
-            .then(|| format!("{}:{rest}", talk.canonical));
+            .then(|| format!("{}:{rest}", written(talk)));
     }
     if ns.default_model.as_deref() == Some("triplespace-talk") {
         return Some(title.to_string());
     }
     let talk = table.get(ns.talk?)?;
-    (talk.kind == NsKind::Pages).then(|| format!("{}:{rest}", talk.canonical))
+    (talk.kind == NsKind::Pages).then(|| format!("{}:{rest}", written(talk)))
 }
 
 /// A special page's name from its title: `Special:Search/foo` → `Search`. The title's
@@ -255,8 +267,8 @@ pub fn from_url(raw: &str) -> String {
 /// (`nstab-user`, `nstab-project`, `nstab-item`).
 /// The wiki's own namespaces are read first, as [`namespace_of`] reads them.
 #[must_use]
-pub fn nstab_key(title: &str, own: &[triplespace_client::OwnNamespace]) -> String {
-    let name = match namespace_of(title, own).1.as_str() {
+pub fn nstab_key(title: &str, table: &Namespaces) -> String {
+    let name = match namespace_of(title, table).1.as_str() {
         "" => "main".to_string(),
         "File" => "image".to_string(),
         c => underscored(&c.to_lowercase()),
@@ -278,44 +290,75 @@ mod tests {
             kind: k.into(),
             case: None,
         };
-        let own = [
-            ns(3000, "Recipe", &["R"], "pages"),
-            ns(3001, "Recipe talk", &[], "pages"),
-            ns(3002, "MHC", &["mhc"], "resolver"),
-            ns(3003, "MHC talk", &[], "reserved"),
-        ];
+        let own = SiteInfo {
+            sitename: "Librarybase".into(),
+            own_namespaces: vec![
+                ns(3000, "Recipe", &["R"], "pages"),
+                ns(3001, "Recipe talk", &[], "pages"),
+                ns(3002, "MHC", &["mhc"], "resolver"),
+                ns(3003, "MHC talk", &[], "reserved"),
+            ],
+            ..SiteInfo::default()
+        };
         assert_eq!(
-            talk_of_with("Recipe:Soup", &own).as_deref(),
+            talk_of("Recipe:Soup", &own).as_deref(),
             Some("Recipe talk:Soup")
         );
+        assert_eq!(talk_of("r:Soup", &own).as_deref(), Some("Recipe talk:Soup"));
         assert_eq!(
-            talk_of_with("r:Soup", &own).as_deref(),
+            talk_of("Recipe talk:Soup", &own).as_deref(),
             Some("Recipe talk:Soup")
         );
+        assert_eq!(talk_of("mhc:Q1", &own), None);
+        // 10 §3.5; 0008 A61: the talk page is written under the wiki's name for the talk
+        // namespace, whichever name the subject was given by.
+        for subject in ["Project:Home", "librarybase:Home"] {
+            assert_eq!(
+                talk_of(subject, &own).as_deref(),
+                Some("Librarybase talk:Home"),
+                "{subject}"
+            );
+        }
         assert_eq!(
-            talk_of_with("Recipe talk:Soup", &own).as_deref(),
-            Some("Recipe talk:Soup")
+            talk_of("Main Page", &own).as_deref(),
+            Some("Talk:Main Page")
         );
-        assert_eq!(talk_of_with("mhc:Q1", &own), None);
+        let fixed = SiteInfo {
+            sitename: "Librarybase".into(),
+            namespace_names: vec![NamespaceName {
+                id: 4,
+                name: "Project".into(),
+                aliases: vec!["LB".into()],
+            }],
+            ..SiteInfo::default()
+        };
+        assert_eq!(page("lb:home", &fixed), "Project:Home");
         assert_eq!(
-            talk_of_with("Project:Home", &own).as_deref(),
+            talk_of("Project:Home", &fixed).as_deref(),
             Some("Project talk:Home")
         );
     }
 
     #[test]
     fn subject_tab_keys() {
-        assert_eq!(nstab_key("Main Page", &[]), "nstab-main");
-        assert_eq!(nstab_key("User:Alice", &[]), "nstab-user");
-        assert_eq!(nstab_key("Project:Home", &[]), "nstab-project");
-        assert_eq!(nstab_key("File:A.png", &[]), "nstab-image");
-        let own = [OwnNamespace {
-            id: 3000,
-            canonical: "Recipe Book".into(),
-            aliases: vec!["R".into()],
-            kind: "pages".into(),
-            case: None,
-        }];
+        let none = Namespaces::embedded();
+        assert_eq!(nstab_key("Main Page", none), "nstab-main");
+        assert_eq!(nstab_key("User:Alice", none), "nstab-user");
+        assert_eq!(nstab_key("Project:Home", none), "nstab-project");
+        assert_eq!(nstab_key("File:A.png", none), "nstab-image");
+        let own = table_from(
+            &[OwnNamespace {
+                id: 3000,
+                canonical: "Recipe Book".into(),
+                aliases: vec!["R".into()],
+                kind: "pages".into(),
+                case: None,
+            }],
+            &[],
+            "Librarybase",
+        );
+        // The key is the canonical name's, whatever name the wiki writes the title by.
+        assert_eq!(nstab_key("Librarybase:Home", &own), "nstab-project");
         assert_eq!(nstab_key("r:Soup", &own), "nstab-recipe_book");
         assert_eq!(namespace_of("Recipe Book:Soup", &own).0, 3000);
         assert_eq!(namespace_of("Talk:Soup", &own).0, 1);
@@ -350,8 +393,8 @@ mod tests {
         }
     }
 
-    // 0129 §2; 22 §1.2 rule 14: every spelling of a title is one `Title` at the site, by
-    // the wiki's names for its namespaces, and is written under the canonical name.
+    // 0129 §2; 22 §1.2 rule 14; 0008 A61: every spelling of a title is one `Title` at the
+    // site, by the wiki's names for its namespaces, and is written under the wiki's name.
     #[test]
     fn spellings_of_a_title_are_one_page_at_the_site() {
         let site = librarybase();
@@ -362,7 +405,7 @@ mod tests {
             " librarybase : foo_ bar ",
             ":Project:Foo_bar#Section",
         ] {
-            assert_eq!(page(s, &site), "Project:Foo bar", "{s:?}");
+            assert_eq!(page(s, &site), "Librarybase:Foo bar", "{s:?}");
             assert_eq!(title(s, &site), title("Project:Foo bar", &site), "{s:?}");
             assert!(same(s, "Project:Foo bar", &site), "{s:?}");
         }
@@ -370,8 +413,9 @@ mod tests {
             title("Project:Foo bar", &site).map(|t| t.namespace()),
             Some(4)
         );
-        assert_eq!(page("benutzer:alice", &site), "User:Alice");
-        assert_eq!(page("b:alice", &site), "User:Alice");
+        assert_eq!(page("benutzer:alice", &site), "Benutzer:Alice");
+        assert_eq!(page("b:alice", &site), "Benutzer:Alice");
+        assert_eq!(page("user:alice", &site), "Benutzer:Alice");
         // The registry's local name is the one written, as the server writes it.
         assert_eq!(page("mediawiki:foo_bar", &site), "Interface:Foo bar");
         assert_eq!(page("interface:foo_bar", &site), "Interface:Foo bar");
@@ -414,14 +458,16 @@ mod tests {
         assert_eq!(prefix_of(":x", &table).map(|(n, _)| n.id), None);
     }
 
-    // 0129 §2: a wiki whose API reports no names reads its site name as Project.
+    // 0129 §2; 10 §3.5: a wiki whose API reports no names has Project under its site name.
     #[test]
-    fn the_site_name_reads_as_project() {
+    fn the_site_name_is_projects_name() {
         let site = SiteInfo {
             sitename: "My Wiki".into(),
             ..SiteInfo::default()
         };
-        assert_eq!(page("my_wiki:home", &site), "Project:Home");
+        assert_eq!(page("my_wiki:home", &site), "My Wiki:Home");
+        assert_eq!(page("project:home", &site), "My Wiki:Home");
+        assert_eq!(page("project talk:home", &site), "My Wiki talk:Home");
         let named = SiteInfo {
             sitename: "Help".into(),
             ..SiteInfo::default()

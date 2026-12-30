@@ -84,7 +84,7 @@ pub async fn export(
     let base = format!(
         "{}/wiki/{}",
         ctx.tenant.public_base.trim_end_matches('/'),
-        scatter_titles::underscored(super::query::MAIN_PAGE)
+        scatter_titles::underscored(&names.main_page())
     );
     let site_info = xml::site_info(
         &names,

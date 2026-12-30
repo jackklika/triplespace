@@ -3374,7 +3374,7 @@ async fn accountability() {
         .api("action=query&list=usercontribs&ucuser=Dave&uclimit=50")
         .await;
     assert!(
-        u.to_string().contains("Project:Dave"),
+        u.to_string().contains("Library Base:Dave"),
         "the name is back after the unblock: {u}"
     );
     let r = alice
@@ -4323,9 +4323,10 @@ async fn moves() {
     let l = anon.api("action=query&list=logevents&letype=move").await;
     let e = &l["query"]["logevents"][0];
     assert_eq!(e["action"], "move", "{l}");
-    assert_eq!(e["title"], "Project:Old", "{l}");
+    // 10 §2.5, §3.5; 0008 A61, A62: the log names both titles under the wiki's name.
+    assert_eq!(e["title"], "Library Base:Old", "{l}");
     assert_eq!(e["pageid"], page_id, "{l}");
-    assert_eq!(e["params"]["target_title"], "Project:New", "{l}");
+    assert_eq!(e["params"]["target_title"], "Library Base:New", "{l}");
     assert_eq!(e["params"]["ts-redirect"], redirect_id, "{l}");
     assert!(e["comment"].as_str().unwrap().ends_with("renamed"), "{l}");
     let l = anon
@@ -4340,7 +4341,10 @@ async fn moves() {
     let found = l["query"]["logevents"].as_array().unwrap();
     assert_eq!(found.len(), 1, "{l}");
     assert_eq!(found[0]["pageid"], page_id, "{l}");
-    assert_eq!(found[0]["params"]["target_title"], "Project:New", "{l}");
+    assert_eq!(
+        found[0]["params"]["target_title"], "Library Base:New",
+        "{l}"
+    );
     // A title nothing was moved from, and no page has, still finds nothing.
     let l = anon
         .api("action=query&list=logevents&letitle=Project:Never_was")
@@ -4376,7 +4380,7 @@ async fn moves() {
     let e = &l["query"]["logevents"][0];
     assert_eq!(e["action"], "move_redir", "{l}");
     assert_eq!(e["params"]["ts-displaced"], redirect_id, "{l}");
-    assert_eq!(e["params"]["target_title"], "Project:Old", "{l}");
+    assert_eq!(e["params"]["target_title"], "Library Base:Old", "{l}");
     let l = anon
         .api("action=query&list=logevents&leaction=move/move_redir")
         .await;
@@ -4901,7 +4905,7 @@ async fn a_deleted_pages_changes_leave_the_lists() {
 
     let names = ["recent changes", "contributions", "watchlist"];
     for (list, name) in change_lists(&mut alice).await.iter().zip(names) {
-        for title in ["Item:Q6", "Project:Note"] {
+        for title in ["Item:Q6", "Library Base:Note"] {
             assert!(list.iter().any(|x| x == title), "{name} before: {list:?}");
         }
     }
@@ -4915,7 +4919,7 @@ async fn a_deleted_pages_changes_leave_the_lists() {
         assert!(deletion.get("error").is_none(), "{title}: {deletion}");
     }
     for (list, name) in change_lists(&mut alice).await.iter().zip(names) {
-        for title in ["Item:Q6", "Project:Note"] {
+        for title in ["Item:Q6", "Library Base:Note"] {
             assert!(
                 !list.iter().any(|x| x == title),
                 "{name} after deleting {title}: {list:?}"
@@ -4933,7 +4937,7 @@ async fn a_deleted_pages_changes_leave_the_lists() {
         .filter(|row| row["logtype"] == "delete")
         .filter_map(|row| row["title"].as_str().map(str::to_owned))
         .collect();
-    for title in ["Item:Q6", "Project:Note"] {
+    for title in ["Item:Q6", "Library Base:Note"] {
         assert!(
             deleted.iter().any(|x| x == title),
             "the deletion of {title}: {rc}"
@@ -4956,7 +4960,7 @@ async fn a_deleted_pages_changes_leave_the_lists() {
     assert!(undeletion.get("error").is_none(), "{undeletion}");
     let [rc, _, _] = change_lists(&mut alice).await;
     assert!(
-        rc.iter().any(|x| x == "Project:Note"),
+        rc.iter().any(|x| x == "Library Base:Note"),
         "after undeletion: {rc:?}"
     );
     assert!(!rc.iter().any(|x| x == "Item:Q6"), "still deleted: {rc:?}");
@@ -5138,7 +5142,7 @@ async fn rollback() {
         "{rc}"
     );
     assert!(
-        rows.iter().any(|row| row["title"] == "Project:Roll"),
+        rows.iter().any(|row| row["title"] == "Library Base:Roll"),
         "{rc}"
     );
 
@@ -5650,7 +5654,7 @@ async fn nuke() {
         .await;
     let events = v["query"]["logevents"].as_array().unwrap();
     assert!(
-        events.iter().any(|e| e["title"] == "Project:Spam"
+        events.iter().any(|e| e["title"] == "Library Base:Spam"
             && e["action"] == "delete"
             && e["comment"].as_str().is_some_and(|c| c.ends_with("Spam"))),
         "{v}"
@@ -6289,7 +6293,7 @@ async fn rollback_marks_what_it_undid() {
     assert!(
         !rows
             .iter()
-            .any(|row| row["title"] == "Project:Mark" && row["user"] == "Bob"),
+            .any(|row| row["title"] == "Library Base:Mark" && row["user"] == "Bob"),
         "{shown}"
     );
     let tagged = alice
@@ -7641,7 +7645,7 @@ async fn a_write_meets_the_restriction_on_what_it_writes_to() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|c| c["title"] == "Project:Tagged")
+        .find(|c| c["title"] == "Library Base:Tagged")
         .unwrap_or_else(|| panic!("{rc}"));
     assert_eq!(row["tags"], json!(["mine"]), "{row}");
     assert!(row.get("bot").is_none_or(|b| b == false), "{row}");

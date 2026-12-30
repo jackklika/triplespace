@@ -346,10 +346,9 @@ async fn settings_pages_and_the_appearance_menu() {
     )
     .await;
     assert!(r.body.contains("Saved."));
-    assert!(
-        r.body
-            .contains("<a class=\"ts-header__site\" href=\"/wiki/Project:Home\">Library Base</a>")
-    );
+    assert!(r.body.contains(
+        "<a class=\"ts-header__site\" href=\"/wiki/Library_Base:Home\">Library Base</a>"
+    ));
 
     // The wiki's palette is chosen from the palettes it offers (0086 §4), and every
     // page links its stylesheet.

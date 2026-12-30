@@ -543,6 +543,7 @@ mod tests {
             lang: "en".into(),
             registry: scatter_providers::Registry::default_registry(),
             namespaces: std::sync::Arc::new(scatter_titles::Namespaces::embedded().clone()),
+            named: std::sync::Arc::new(scatter_titles::Namespaces::embedded().clone()),
         };
         assert_eq!(
             display_title(&site, &Title::new(4, "Scope")),

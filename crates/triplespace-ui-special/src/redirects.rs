@@ -271,7 +271,7 @@ pub async fn serve(
             let Some(arg) = arg else {
                 return form(&cx, headers, which, StatusCode::OK, None, "");
             };
-            let talk = page_title(&cx, &arg).and_then(|t| talk_of(&t));
+            let talk = page_title(&cx, &arg).and_then(|t| talk_of(&t, &cx.site));
             let Some(talk) = talk else {
                 let e = cx.m.with("ts-redirects-no-talk", &[&arg]);
                 return form(&cx, headers, which, StatusCode::BAD_REQUEST, Some(&e), &arg);
@@ -476,7 +476,8 @@ fn diff_of(arg: &str) -> Option<(Option<u64>, String, u64)> {
 /// `Media:`.
 fn page_title(cx: &Context, raw: &str) -> Option<String> {
     let t = pages::canonical(raw, &cx.site);
-    let (ns, rest) = split(&t)?;
+    let table = triplespace_ui_kit::titles::table(&cx.site);
+    let (ns, rest) = split(&t, &table)?;
     (ns.kind != NsKind::Virtual && !rest.is_empty()).then_some(t)
 }
 

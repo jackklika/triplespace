@@ -149,10 +149,7 @@ pub(crate) fn links_here_tab(m: &Messages, title: &str) -> Tab {
 /// The Discussion tab of a page or an entity (19 §1.3; 0019 §2): its talk page, which
 /// lists its threads or offers to start one. `None` where the namespace has no talk pages.
 pub(crate) fn talk_tab(m: &Messages, site: &SiteInfo, title: &str) -> Option<Tab> {
-    let talk = triplespace_ui_kit::titles::talk_of_with(
-        &pages::canonical(title, site),
-        &site.own_namespaces,
-    )?;
+    let talk = triplespace_ui_kit::titles::talk_of(&pages::canonical(title, site), site)?;
     Some(Tab::new(
         m,
         "talk",
@@ -2105,7 +2102,8 @@ mod tests {
         assert_eq!(t.len(), 5);
         // 19 §1.3: Links here and the talk page close the row.
         assert_eq!(t[3].href, "/wiki/Special:WhatLinksHere/Project:Home");
-        assert_eq!(t[4].href, "/wiki/Project_talk:Home");
+        // The talk page is under the wiki's name for the talk namespace (10 §3.5).
+        assert_eq!(t[4].href, "/wiki/Librarybase_talk:Home");
         assert_eq!(t[4].label, m.get("ts-tab-discussion"));
         // The site's own name for the namespace leads to the same talk page.
         let own = tabs(
@@ -2115,7 +2113,7 @@ mod tests {
             true,
             TabName::Read,
         );
-        assert_eq!(own[4].href, "/wiki/Project_talk:Home");
+        assert_eq!(own[4].href, "/wiki/Librarybase_talk:Home");
         let a = actions(
             &m,
             "Project:Home",

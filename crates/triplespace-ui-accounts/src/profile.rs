@@ -87,7 +87,7 @@ pub async fn serve(
     mut cx: Context,
     title: &str,
 ) -> Result<Response, Context> {
-    let (ns, _) = namespace_of(title, &cx.site.own_namespaces);
+    let (ns, _) = namespace_of(title, &triplespace_ui_kit::titles::table(&cx.site));
     let rest = title.split_once(':').map_or("", |(_, r)| r.trim());
     if ns != 2 || rest.is_empty() || rest.contains('/') {
         return Err(cx);

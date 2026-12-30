@@ -44,6 +44,9 @@ pub struct Site {
     pub registry: &'static scatter_providers::Registry,
     /// The tenant's namespaces: the registry's, with the tenant's own (10 §1.3 rule 4).
     pub namespaces: Arc<Namespaces>,
+    /// [`Self::namespaces`] under the names the tenant writes them by, which a title an
+    /// answer shows is prefixed from (10 §3.5; 0008 A61).
+    pub named: Arc<Namespaces>,
 }
 
 impl Site {
@@ -72,6 +75,7 @@ impl Site {
         names.site_name = Some(name.clone());
         Ok(Self {
             namespaces: names.namespaces(),
+            named: names.named(),
             config: names.config(),
             name,
             lang,
@@ -165,6 +169,7 @@ pub(crate) fn tests_site() -> Site {
         lang: "en".into(),
         registry: scatter_providers::Registry::default_registry(),
         namespaces: Arc::new(Namespaces::embedded().clone()),
+        named: Arc::new(Namespaces::embedded().clone()),
     }
 }
 
@@ -1043,6 +1048,7 @@ mod tests {
             lang: "en".into(),
             registry: scatter_providers::Registry::default_registry(),
             namespaces: names.namespaces(),
+            named: names.named(),
         };
         let table = named_by(&names);
         let raws: Vec<String> = [

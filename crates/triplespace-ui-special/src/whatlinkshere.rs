@@ -347,7 +347,7 @@ mod tests {
         ] {
             assert_eq!(
                 target_of(path, &Params::default(), &site).as_deref(),
-                Some("Project:Open"),
+                Some("Librarybase:Open"),
                 "{path}"
             );
         }

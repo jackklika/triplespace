@@ -6,10 +6,10 @@
     "status": 200,
     "headers": {
       "cache-control": "private, no-cache",
-      "content-length": "90695",
+      "content-length": "90833",
       "content-type": "application/json; charset=utf-8",
-      "date": "Sun, 06 Dec 2026 05:50:32 GMT",
-      "etag": "\"a739eb1510adc9241e55c14c9a143dc1\"",
+      "date": "Wed, 30 Dec 2026 05:47:03 GMT",
+      "etag": "\"f10d55f250c4fb473ac5d2631206f001\"",
       "vary": "Accept, Accept-Language"
     },
     "json": {
@@ -20,11 +20,11 @@
             "local"
           ],
           "articlepath": "/wiki/$1",
-          "base": "https://librarybase.org/wiki/Project:Home",
+          "base": "https://librarybase.org/wiki/librarybase:Home",
           "case": "first-letter",
           "centralidlookupprovider": "local",
           "dbtype": "postgres",
-          "dbversion": "16.15 (Ubuntu 16.15-0ubuntu0.24.04.1)",
+          "dbversion": "18.7 (Homebrew)",
           "fallback": [],
           "generator": "MediaWiki 1.43.9 (Triplespace 0.1.0)",
           "imagelimits": {
@@ -57,8 +57,9 @@
             "PMID": false,
             "RFC": false
           },
-          "mainpage": "Project:Home",
+          "mainpage": "librarybase:Home",
           "maxarticlesize": 2097152,
+          "maxuploadsize": 104857600,
           "misermode": false,
           "phpversion": "0",
           "readonly": false,
@@ -75,10 +76,10 @@
             "4": 250,
             "5": 300
           },
-          "time": "2026-12-06T05:50:31Z",
+          "time": "2026-12-30T05:47:03Z",
           "timeoffset": 0,
           "timezone": "UTC",
-          "uploadsenabled": false,
+          "uploadsenabled": true,
           "variantarticlepath": false,
           "wikibase-conceptbaseuri": "https://librarybase.org/entity/",
           "wikibase-propertytypes": {
@@ -517,9 +518,12 @@
           "api_version": "0.7.0",
           "at_farm": true,
           "build": {
-            "commit": "5f1174934cf8c8bcf11ab1613cef52248a55b350",
+            "commit": "78f6aa63c4a69f7dcdc2c9fdb0c738df79780822",
             "modified": true,
             "version": "0.1.0"
+          },
+          "cache": {
+            "backend": "none"
           },
           "capabilities": [
             "wbgetentities",
@@ -550,6 +554,7 @@
             "block",
             "delete",
             "rollback",
+            "revisiondelete",
             "nuke",
             "notifications",
             "watchlist",
@@ -572,7 +577,7 @@
             "history": true
           },
           "farm": "scatter",
-          "farm_code": "t74dwq4rtya7qmxyjuh76sacac",
+          "farm_code": "ugmkv2xkojyijapjra75vqhady",
           "grants": [
             "basic",
             "highvolume",
@@ -586,9 +591,13 @@
             "protect",
             "blockusers",
             "viewdeleted",
+            "uploadfile",
+            "uploadeditmovefile",
             "editmywatchlist",
             "ts-jobs"
           ],
+          "hash_mismatches": 0,
+          "hash_mismatches_by_type": {},
           "import": {
             "max_upload": 104857600,
             "sync_pages": 100
@@ -597,7 +606,7 @@
           "interface": {
             "messages": {}
           },
-          "issuer": "vggm3v67hqrvlfkv55fcnvlyhg",
+          "issuer": "ayfel7gr244x5ohmsvuds2qm33",
           "login": [],
           "namespace_names": [
             {
@@ -3285,15 +3294,15 @@
       "cache-control": "private, no-cache",
       "content-length": "93",
       "content-type": "application/json; charset=utf-8",
-      "date": "Sun, 06 Dec 2026 05:50:32 GMT",
-      "etag": "\"dcaf9204a6597e6d3ad1b811cdc4194a\"",
+      "date": "Wed, 30 Dec 2026 05:47:03 GMT",
+      "etag": "\"4c339635757d8c9e0261a308a92feb67\"",
       "vary": "Accept, Accept-Language"
     },
     "json": {
       "batchcomplete": true,
       "query": {
         "tokens": {
-          "csrftoken": "zpVj6FTm6gFE0EQJrTXtvQvClw7O00SW+\\"
+          "csrftoken": "S-FySsDUV7StlB9CbkfUBcuF3-mchpuV+\\"
         }
       }
     }
@@ -3305,10 +3314,10 @@
     "status": 200,
     "headers": {
       "cache-control": "private, no-cache",
-      "content-length": "3171",
+      "content-length": "3194",
       "content-type": "application/json; charset=utf-8",
-      "date": "Sun, 06 Dec 2026 05:50:32 GMT",
-      "etag": "\"7fd0466f95128aeb5a0ff6f2a5bbe956\"",
+      "date": "Wed, 30 Dec 2026 05:47:03 GMT",
+      "etag": "\"34cd30c1fc8656f3c51c199ad6bf8bf1\"",
       "vary": "Accept, Accept-Language"
     },
     "json": {
@@ -3316,7 +3325,7 @@
       "query": {
         "notifications": {
           "alert": {
-            "continue": "1796536175|11",
+            "continue": "1798609592|13",
             "count": "7",
             "list": [
               {
@@ -3325,21 +3334,21 @@
                   "name": "Bob"
                 },
                 "category": "ts-reply",
-                "id": 11,
+                "id": 13,
                 "revid": 248274,
                 "section": "alert",
                 "timestamp": {
-                  "mw": "20261206054935",
-                  "unix": "1796536175",
-                  "utciso8601": "2026-12-06T05:49:35Z",
-                  "utcmw": "20261206054935",
-                  "utcunix": "1796536175"
+                  "mw": "20261230054632",
+                  "unix": "1798609592",
+                  "utciso8601": "2026-12-30T05:46:32Z",
+                  "utcmw": "20261230054632",
+                  "utcunix": "1798609592"
                 },
                 "title": {
-                  "full": "Thread:2026-12-06/Is five a city?",
+                  "full": "Thread:2026-12-30/Is five a city?",
                   "namespace": "Thread",
                   "namespace-key": 214,
-                  "text": "2026-12-06/Is five a city?"
+                  "text": "2026-12-30/Is five a city?"
                 },
                 "ts-params": null,
                 "ts-reason": "reply",
@@ -3355,14 +3364,14 @@
               }
             ],
             "rawcount": 7,
-            "seenTime": "2026-12-06T05:50:28Z"
+            "seenTime": "2026-12-30T05:47:01Z"
           },
           "count": "7",
           "message": {
             "count": "0",
             "list": [],
             "rawcount": 0,
-            "seenTime": "2026-12-06T05:50:28Z"
+            "seenTime": "2026-12-30T05:47:01Z"
           },
           "rawcount": 7
         },
@@ -3486,6 +3495,7 @@
             "ts-link",
             "ts-linkproperty",
             "ts-primary",
+            "ts-requestcredential",
             "ts-retain",
             "ts-revertjob",
             "ts-runjob",
@@ -3518,7 +3528,7 @@
       "cache-control": "private, no-cache",
       "content-length": "25",
       "content-type": "application/json; charset=utf-8",
-      "date": "Sun, 06 Dec 2026 05:50:32 GMT",
+      "date": "Wed, 30 Dec 2026 05:47:03 GMT",
       "etag": "\"1b93036d44139baa5e61a025acae2959\"",
       "vary": "Accept, Accept-Language"
     },

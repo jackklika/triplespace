@@ -942,9 +942,28 @@ pub const TERM_LANGUAGES: &[&str] = &[
     "zxx",
 ];
 
-/// The main page's title: the project namespace's `Home`, which the site generates until
-/// a page of that title exists.
+/// The main page's title under the registry's name: the project namespace's `Home`,
+/// which the site generates until a page of that title exists. An answer names it by
+/// [`main_page`].
 pub const MAIN_PAGE: &str = "Project:Home";
+
+/// The main page's title as the tenant writes it: `Home` under its name for the Project
+/// namespace (10 §3.5; 0008 A61).
+///
+/// # Errors
+///
+/// The database's.
+pub async fn main_page(
+    db: &tokio_postgres::Client,
+    tenant: &str,
+    sitename: &str,
+) -> Result<String, ApiError> {
+    let mut names = triplespace_projections::pages::TenantNames::load(db, tenant)
+        .await
+        .map_err(ApiError::internal)?;
+    names.site_name = Some(sitename.to_string());
+    Ok(names.main_page())
+}
 
 /// How old `siprop=statistics` may be before it is counted again (03 §4.10).
 const STATISTICS_MAX_AGE: std::time::Duration = std::time::Duration::from_mins(5);
@@ -976,12 +995,13 @@ async fn siteinfo(ctx: &mut Ctx, query: &mut Map<String, Value>) -> Result<bool,
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_else(|| "en".into());
     let host = ctx.tenant.host.clone();
+    let main_page = main_page(ctx.db(), &slug, &sitename).await?;
     for p in props {
         match p.as_str() {
             "general" => {
                 query.insert("general".into(), json!({
-                    "mainpage": MAIN_PAGE,
-                    "base": format!("{base}/wiki/{}", scatter_titles::underscored(MAIN_PAGE)),
+                    "mainpage": main_page,
+                    "base": format!("{base}/wiki/{}", scatter_titles::underscored(&main_page)),
                     "sitename": sitename,
                     "generator": ctx.app.config().generator,
                     "phpversion": "0",
@@ -1271,9 +1291,15 @@ async fn siteinfo(ctx: &mut Ctx, query: &mut Map<String, Value>) -> Result<bool,
                         .source()
                         .namespaces
                         .iter()
+                        // Project and its talk namespace are always listed, under
+                        // `Project` too, so that the site does not take the site's
+                        // name for theirs where the tenant fixed another (0008 A61).
                         .filter(
                             |n| scatter_titles::Namespaces::embedded().get(n.id).is_some()
-                                && (n.canonical.is_some() || !n.aliases.is_empty())
+                                && (n.canonical.is_some()
+                                    || !n.aliases.is_empty()
+                                    || n.id == scatter_titles::PROJECT
+                                    || n.id == scatter_titles::PROJECT + 1)
                         )
                         .map(|n| json!({
                             "id": n.id,

@@ -44,7 +44,7 @@ impl Normalizers for FirstLetterOnly {
 /// A title in its normal form: a namespace and the text within it, with spaces.
 ///
 /// The last of the types of 22 §1.2 rule 14 to be built, with `UserName`, `NameKey`,
-/// `KeyId`, `ValueKey` and `EmailKey`: implements 0129 §2 (A14).
+/// `KeyId`, `ValueKey` and `EmailKey`: implements 0129 §2 (A16).
 ///
 /// A function that compares titles takes a `&Title`:
 ///
