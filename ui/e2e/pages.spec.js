@@ -362,7 +362,7 @@ test.describe.serial( 'a document page', () => {
 
 		// Discussion is the talk page, which offers to start a thread.
 		await page.getByRole( 'link', { name: 'Discussion' } ).click();
-		await expect( page ).toHaveURL( /\/wiki\/Project_talk:Tabs_test$/ );
+		await expect( page ).toHaveURL( /\/wiki\/librarybase_talk:Tabs_test$/ );
 		await expect( page.getByRole( 'heading', { level: 1 } ) ).toHaveText( /^(Project|librarybase) talk:Tabs test$/ );
 		await expect( page.getByRole( 'link', { name: 'Add topic' } ) ).toBeVisible();
 		await page.getByRole( 'link', { name: 'Page', exact: true } ).click();
