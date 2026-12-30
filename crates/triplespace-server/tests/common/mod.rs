@@ -58,6 +58,104 @@ pub async fn remove_acl(db: &Client, tenant: &str, target: &str) {
         .unwrap();
 }
 
+/// The tenant's rows in every view an erasure of local revisions and uploads reaches, one
+/// string per row, by the query that reads them, so a rebuild can be compared with what
+/// the erasure wrote (01 §5.3).
+pub async fn views(database: &str, tenant: &str) -> Vec<(&'static str, Vec<String>)> {
+    const QUERIES: [&str; 22] = [
+        "SELECT concat_ws('|', p.name, \"offset\", kind, target_kind, target_id, actor_key, comment,
+                visibility, log_type, log_action)
+         FROM view.activity a JOIN log.partition p USING (partition)
+         WHERE a.tenant = $1 AND p.name IN ('local', 'pages') ORDER BY 1",
+        "SELECT concat_ws('|', entity_id, revid, \"offset\", coalesce(md5(state), '-'), text_offset)
+         FROM view.entity_revision WHERE tenant = $1 ORDER BY 1",
+        "SELECT concat_ws('|', entity_id, \"offset\", md5(state))
+         FROM view.graph_state WHERE tenant = $1 ORDER BY 1",
+        "SELECT concat_ws('|', entity_id, graph, \"offset\", upstream_version, encode(content_hash, 'hex'), size)
+         FROM view.entity_source WHERE tenant = $1 ORDER BY 1",
+        "SELECT concat_ws('|', id, page_id, local_offset, local_revid, md5(coalesce(resolved, ''::bytea)))
+         FROM view.entity WHERE tenant = $1 ORDER BY 1",
+        "SELECT concat_ws('|', entity_id, kind, lang, ordinal, text)
+         FROM view.term WHERE tenant = $1 ORDER BY 1",
+        "SELECT concat_ws('|', page_id, ns, title, content_model, latest_offset, latest_revid, is_redirect,
+                len)
+         FROM view.page WHERE tenant = $1 AND NOT reserved ORDER BY 1",
+        "SELECT concat_ws('|', page_id, target_page_id) FROM view.redirect WHERE tenant = $1 ORDER BY 1",
+        "SELECT concat_ws('|', page_id, md5(row(t.*)::text)) FROM view.page_text t WHERE tenant = $1 ORDER BY 1",
+        "SELECT concat_ws('|', from_page, target_kind, target_id, from_render)
+         FROM view.page_link WHERE tenant = $1 ORDER BY 1",
+        "SELECT concat_ws('|', page_id, category, from_render)
+         FROM view.page_category WHERE tenant = $1 ORDER BY 1",
+        "SELECT concat_ws('|', entity_id) FROM view.identifier WHERE tenant = $1 ORDER BY 1",
+        "SELECT concat_ws('|', page_id, target_kind, target_id, talk_page_id, subject, status, post_count)
+         FROM view.thread WHERE tenant = $1 ORDER BY 1",
+        "SELECT concat_ws('|', revid, thread_id, coalesce(parent_revid::text, '-'),
+                coalesce(actor, '-'), latest_offset)
+         FROM view.post WHERE tenant = $1 ORDER BY 1",
+        "SELECT concat_ws('|', thread_id, talk_page_id, home, attached_revid)
+         FROM view.thread_attachment WHERE tenant = $1 ORDER BY 1",
+        "SELECT concat_ws('|', page_id, target_kind, target_id)
+         FROM view.talk_page WHERE tenant = $1 ORDER BY 1",
+        "SELECT concat_ws('|', talk_page_id, thread_id, latest_offset, latest_revid)
+         FROM view.talk_page_thread WHERE tenant = $1 ORDER BY 1",
+        "SELECT concat_ws('|', job_id, status, coalesce(counts::text, '-'), finished, finish_offset)
+         FROM view.job WHERE tenant = $1 ORDER BY 1",
+        "SELECT concat_ws('|', job_id, line, match_key, reason)
+         FROM view.job_reject WHERE tenant = $1 ORDER BY 1",
+        "SELECT row(t.*)::text FROM view.file t WHERE tenant = $1 ORDER BY 1",
+        "SELECT row(t.*)::text FROM view.file_version t WHERE tenant = $1 ORDER BY 1",
+        "SELECT row(t.*)::text FROM view.blob t WHERE scope = $1 ORDER BY 1",
+    ];
+    let db = connected(database).await;
+    let mut out = Vec::new();
+    for q in QUERIES {
+        let rows = db
+            .query(q, &[&tenant])
+            .await
+            .unwrap_or_else(|e| panic!("{q}: {e}"));
+        out.push((q, rows.iter().map(|r| r.get::<_, String>(0)).collect()));
+    }
+    out
+}
+
+/// Rebuilds the database from its log, as `triplespace rebuild` does.
+pub async fn rebuild(database: &str) {
+    let farm = triplespace_cli::common::farm_at(database).await.unwrap();
+    triplespace_cli::status::rebuild_database(database, &farm)
+        .await
+        .expect("the rebuild");
+}
+
+/// Fails unless a rebuild derived the views as they were before it.
+pub fn alike(before: &[(&str, Vec<String>)], after: &[(&str, Vec<String>)]) {
+    for ((q, b), (_, a)) in before.iter().zip(after) {
+        assert_eq!(a, b, "a rebuild derives what the erasure wrote: {q}");
+    }
+}
+
+/// Rebuilds the database from its log and asserts that every view an erasure reaches
+/// comes out as the erasure left it (01 §5.3: a rebuild needs nothing more).
+pub async fn rebuilds_alike(database: &str, tenant: &str) {
+    let before = views(database, tenant).await;
+    rebuild(database).await;
+    alike(&before, &views(database, tenant).await);
+}
+
+/// A connection of its own to the database at `database`, as the role the test's URL
+/// names.
+async fn connected(database: &str) -> Client {
+    let (db, conn) = database
+        .parse::<tokio_postgres::Config>()
+        .expect("the database's URL")
+        .connect(tokio_postgres::NoTls)
+        .await
+        .expect("connect");
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    db
+}
+
 /// Every column of every table of `view`, `private`, `log` and `ops` that holds one of
 /// `markers`, in any case, with the markers it holds. `ops` is searched so that a queue
 /// that copies a part of a record is found (0126 Q2). A byte column is read as its bytes'
@@ -69,16 +167,7 @@ pub async fn remove_acl(db: &Client, tenant: &str, target: &str) {
 /// (0126 §3; 03 §9.11 step 3). It reads over a connection of its own to the database at
 /// `database`, as the role the test's URL names, which reads all four schemas.
 pub async fn held_at(database: &str, markers: &[&str]) -> BTreeMap<String, BTreeSet<String>> {
-    let (db, conn) = database
-        .parse::<tokio_postgres::Config>()
-        .expect("the database's URL")
-        .connect(tokio_postgres::NoTls)
-        .await
-        .expect("connect");
-    tokio::spawn(async move {
-        let _ = conn.await;
-    });
-    held_in(&db, markers).await
+    held_in(&connected(database).await, markers).await
 }
 
 /// Fails unless each of `markers` is in some column: what the search cannot see, it

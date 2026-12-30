@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-18
-- **Updated:** 2026-12-29 (A66)
+- **Updated:** 2026-12-30 (A70)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0013](0013-postgres-storage.md), [0023](0023-moderation.md), [0039](0039-files-and-media.md), [0119](0119-the-shared-cache-in-valkey.md)
 
@@ -621,3 +621,12 @@ Replaced text: 03 §9.10.
 - **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-29; unconfirmed
 - **Change:** extends §1, §2
 - **Summary:** `view.job`, `view.registry` and `view.entity_source` hold a value of a record's attestation and are declared to: who ran a job, who set an entry, and the job that wrote an entity's newest change set. Each declared `content` alone, so its handler was not due where only an attestation went. The handlers now do what a rebuild does: the rows of a job whose event lost any part are written again from the job's events (A60), so that one whose start lost its attestation names no account, an entry whose record lost it names no one, and an entity's cursor names no job. No route takes a job event's attestation, or a config record's without its content, so only an entity's change set shows the difference today. An erasure also gave a row of `view.activity` to the record of a setting, a link, a binding, a login or an uploaded version, which is no act the table lists and which a rebuild gives none: a time and a position, with a setting's comment and who set it where its content alone was erased. It no longer does, and migration 0095 deletes the rows written so before. `view.page.owner_actor` is written and read by nothing and is null in every row; its table's entry says so. The rest is text that was no longer true: `ops.job_queue` said that an erasure empties the file of a claimed job alone (A48 made it every job's); the entries of the tables of groups, memberships, blocks, ACLs, sets and signing keys said that no entry point erases their records, where the route takes such a record's comment (A29); the message of `ts-erase-partition` named `local` and `pages` alone; and the comments of both `erasure` modules said the same. `view.actor`'s entry was corrected by A61, which lets a surrogate's record be erased. Changed: 03 §9.10; `view-tables.toml`; `ops-tables.toml`.
+
+### A70. A history shows an erasure where it showed the thing, and a rebuild agrees
+
+- **Date:** 2026-12-30
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-30; unconfirmed
+- **Change:** extends §2, §3
+- **Summary:** A history says that something was erased wherever it showed the thing and nowhere else: a revision, a post or a log event keeps its row, an uploaded version its place in its file's history, and a record that no list showed gains no row by its erasure. The review of 2026-12-29 found that erasing an upload's record left a row in `view.activity` that a rebuild did not write. A66 had already closed it, by asking of an erased record what the table asks of any, and its migration deleted the rows written before; this entry states the rule behind it, so that a payload added later is judged by it. The alternative was a row for every upload, which would put each new version of a file into its page's history and recent changes, where MediaWiki shows the version's dummy revision; that is a change to the feed and not to erasure, and is not made here. The tests of the upload routes compared a rebuild with the three file tables once; they now compare every view the moderation tests compare, the activity table and the file tables among them, after the erasure of a version, of its page whole, and of a version whose page was moved since, and each fails with A66's condition taken out. The order in which a rebuild replays a tenant's partitions, which A64 changed for its sources, is one rule for all of them in 0013 A131. Chapter text: 01 §5.3; 03 §9.11.
+
+Replaced text: none.

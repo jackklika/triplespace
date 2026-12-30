@@ -565,7 +565,7 @@ UPDATE log.record SET body = $rewritten_body, erased = erased | $parts_mask, era
 
 ### 5.3 Effect on projections, and what remains
 
-*Sources: [0006](../decisions/0006-log-integrity-and-erasure.md) §7, A38, A39, A64, A78; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) §2, A4, A6, A7, A40; [0012](../decisions/0012-api-requirements.md) §2.1; [0015](../decisions/0015-record-format-and-partition-registry.md) §1, §2.*
+*Sources: [0006](../decisions/0006-log-integrity-and-erasure.md) §7, A38, A39, A64, A78; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) §2, A4, A6, A7, A40, A66, A70; [0012](../decisions/0012-api-requirements.md) §2.1; [0015](../decisions/0015-record-format-and-partition-registry.md) §1, §2.*
 
 Projections replay the `erase` record and remove everything derived from the erased parts: resolved and source-graph triples, metadata-graph revision nodes, content hashes in the version cursor, and search entries. Rebuilding from the log excludes erased bodies automatically. What each erasure removes:
 
@@ -578,6 +578,8 @@ Projections replay the `erase` record and remove everything derived from the era
 Hiding ([0001](../decisions/0001-revision-metadata-rdf.md) §4) is a projection-level flag with the same three bits, and the content stays in the log. Erasure of a part is the irreversible form of hiding that part.
 
 **What remains after erasure:** each target's header. That is its partition, offset, time appended, payload type, key, body commitment and its revision, log and page IDs; erasure does not free an ID. The commitment is salted (§2.3), so the erased content cannot be confirmed from it. That something was recorded about key K at time t remains visible.
+
+**A history shows that something was erased wherever it showed the thing, and nowhere else** ([0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A70). A revision, a post or a log event keeps its row in the feed and in every list read from it. An uploaded version keeps its place in its file's history, without its hash, its uploader or its comment ([12](12-files-and-media.md) §5.2). A record that no list showed gains no row by its erasure: an upload, a setting, a link, a binding and a login are not in the activity table (0126 A66), so the page's history and recent changes say no more of an erased version than they said of the version. The erasure and a rebuild follow the same rule and make the same rows.
 
 **This follows MediaWiki's precedent.** Revision deletion and suppression keep the revision's row (its ID, page and timestamp) and hide its content, summary or username. Erasure keeps the same kind of trace, and goes further in one respect. MediaWiki keeps an unsalted SHA-1 of deleted text in its database, which could confirm a guess at that text. An erased record's commitment is salted, so it cannot.
 
