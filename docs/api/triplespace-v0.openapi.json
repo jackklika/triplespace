@@ -7565,10 +7565,14 @@
                         },
                         "also": {
                           "type": "array",
-                          "description": "Present when the revision was a file's first version and lost its comment: the record that created the description page in the same request, with the parts it lost (`comment`, and `text` where the upload gave none and the page has a later revision) and, in `kept`, its text where that is the page's latest revision.",
+                          "description": "The other records the erasure reached, each with the parts it lost. Where the revision was a file's first version and lost its comment: the record that created the description page in the same request (`comment`, and `text` where the upload gave none and the page has a later revision), with its text in `kept` where that is the page's latest revision. Where a `config` record lost its content: each `settings/change` event of the tenant's `log` that quoted the value (`content`, and `comment` where the record lost the same one), with its `partition`.",
                           "items": {
                             "type": "object",
                             "properties": {
+                              "partition": {
+                                "type": "string",
+                                "description": "Where it is not the partition of the record named in the request."
+                              },
                               "offset": {
                                 "type": "integer"
                               },

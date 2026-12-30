@@ -51,9 +51,8 @@
 //!   operations or named as out of the reads' path with what stands for it, held against
 //!   the registry and `Output::may_hold_after`; [`REACHED_HOLDS_NONE`] names the reached
 //!   outputs whose reads hold no marker of the fixtures, for which step 4 cannot fail.
-//! - [`KNOWN`]: a marker a column still holds (a setting's value in its `settings/change`
-//!   event; 0126 Q9). [`OUTPUT_KNOWN`]: a marker an answer still holds (the same value in
-//!   the public log; a block's reason in `list=blocks` after its event's comment is
+//! - [`KNOWN`]: a marker a column still holds; none is known. [`OUTPUT_KNOWN`]: a marker an
+//!   answer still holds (a block's reason in `list=blocks` after its event's comment is
 //!   hidden, 0126 Q15).
 //! - [`UNPURGED_KNOWN`]: answers no tag a deletion queued reaches, which draw a deleted
 //!   item's label as a label source: a ceiling the registry names (0126 A53). An erasure
@@ -138,18 +137,7 @@ pub(super) const FILE: &[&str] = &[FILE_TITLE, FILE_COMMENT, FILE_TEXT];
 
 /// The leaks the search finds and that are not closed yet: the column as
 /// `schema.table.column`, the marker, and where the leak is recorded. Checked both ways.
-const KNOWN: &[(&str, &str, &str)] = &[
-    (
-        "log.record.body",
-        SITE_NAME,
-        "a setting's change is also a `settings/change` event of the `log` partition, whose          parameters hold the old and the new value; erasing the config record's content          leaves the event, of which the route takes the comment alone (0126 Q9)",
-    ),
-    (
-        "view.activity.params",
-        SITE_NAME,
-        "the row of the same `settings/change` event (0126 Q9)",
-    ),
-];
+const KNOWN: &[(&str, &str, &str)] = &[];
 
 /// The markers no table of `view` holds: a post's text is read from its record.
 const LOG_ONLY: &[&str] = &[THREAD_TEXT, REPLY_TEXT];
@@ -464,19 +452,12 @@ const OUT_OF_PATH: &[(&str, &str, Option<&str>)] = &[
 /// The markers a read still answers with after an erasure, which are not closed yet: the
 /// operation as a probe's key names it, the marker, and where the leak is recorded.
 /// Checked both ways, as [`KNOWN`] is.
-const OUTPUT_KNOWN: &[(&str, &str, &str)] = &[
-    (
-        "list=blocks",
-        super::hiding::EVENT_REASON,
-        "hiding the comment of a block's log event hides it in the log and leaves the \
+const OUTPUT_KNOWN: &[(&str, &str, &str)] = &[(
+    "list=blocks",
+    super::hiding::EVENT_REASON,
+    "hiding the comment of a block's log event hides it in the log and leaves the \
          block's own row, whose reason the list of blocks shows (0126 Q15)",
-    ),
-    (
-        "list=logevents",
-        SITE_NAME,
-        "the `settings/change` event of an erased setting's record still holds its value, and      the log's events are public (0126 Q9)",
-    ),
-];
+)];
 
 /// The answers that held a marker and carried no tag an ordinary deletion or hiding
 /// queued, which are left to a proxy's `s-maxage` by decision (0126 A53): the operation as
@@ -2070,9 +2051,10 @@ const SITE_NAME: &str = "Sitename9141";
 /// here is a setting's, the wiki's name, which the tenant wrote and may erase; a source's
 /// declaration is an act of the instance, whose content the route refuses (01 §5.1).
 ///
-/// The search of the stores finds the name left in one place, listed in [`KNOWN`] and
-/// [`OUTPUT_KNOWN`]: the `settings/change` event that the same save wrote to the `log`
-/// partition, which the public log serves (0126 Q9).
+/// The search of the stores finds the name nowhere: the `settings/change` event that the
+/// same save wrote to the `log` partition loses its content with the record, and the
+/// public log shows a change with no value (0126 A59; the events themselves are
+/// `an_erased_setting_is_in_no_event_of_the_log`'s).
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::too_many_lines)]
 async fn an_erased_setting_is_heard_by_a_listening_server() {
@@ -2179,17 +2161,14 @@ async fn an_erased_setting_is_heard_by_a_listening_server() {
         "the wiki's name is the one from before the erased record: {}",
         got.text
     );
-    // What is left (0126 Q9): the log's event of the change, which the public log serves.
+    // Nor does the public log's event of the change hold it (0126 A59).
     let events =
         "/w/api.php?action=query&list=logevents&letype=settings&leprop=type%7Cdetails&format=json";
     let got = marker::ask(&alice.router, None, "GET", events, None).await;
     assert_eq!(got.status, 200);
-    assert_eq!(
-        got.text.contains(&SITE_NAME.to_lowercase()),
-        OUTPUT_KNOWN
-            .iter()
-            .any(|(k, m, _)| *k == "list=logevents" && *m == SITE_NAME),
-        "the erased name in the log's events, against the list of known leaks: {}",
+    assert!(
+        !got.text.contains(&SITE_NAME.to_lowercase()) && got.text.contains("actionhidden"),
+        "the erased name in the log's events: {}",
         got.text
     );
 }

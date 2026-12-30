@@ -297,13 +297,18 @@ pub async fn post(
         },
     });
     // The creation record of a first upload's page, which lost its comment with the
-    // version's, and its text where that was the comment (0126 A29, A35, A36).
+    // version's, and its text where that was the comment (0126 A29, A35, A36); and the
+    // events of the log that quoted an erased setting, each named with its partition, which
+    // is not the target's (0126 A59).
     if !erased.also.is_empty() {
         body["erased"]["also"] = erased
             .also
             .iter()
             .map(|a| {
                 let mut v = json!({"offset": a.offset, "parts": a.parts});
+                if a.partition != partition {
+                    v["partition"] = json!(a.partition.to_string());
+                }
                 if !a.kept.is_empty() {
                     v["kept"] = json!(a.kept);
                 }

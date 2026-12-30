@@ -33,7 +33,7 @@ owner = "triplespace-projections::activity"
 holds = ["content", "comment", "attestation", "name"]
 erase = { rederive = "activity" }
 hide = { flag = "moderation" }
-why = "A row per record: its summary, comment, actor and what it changed. An erasure writes the row again from the erased record with the erased parts' bits (`activity::apply_record`); a `read` ACL on the record sets its visibility bits (`moderation`), which every read applies."
+why = "A row per record: its summary, comment, actor and what it changed. An erasure writes the row again from the erased record with the erased parts' bits (`activity::apply_record`); a `read` ACL on the record sets its visibility bits (`moderation`), which every read applies. A change of the settings that lost its content stays as a change with no value (0126 A59)."
 
 [[table]]
 name = "site_stats"

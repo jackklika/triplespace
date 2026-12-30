@@ -278,9 +278,9 @@ sources = "0011 §6.1; 0030 §5"
 [[event]]
 events = ["settings/change"]
 from = "The records one `PATCH /settings` or settings-page save appends: `site` records, and at the farm base the instance's defaults, locks and tenancy switches; and a `palette` or `typeset` record written or deleted ([0086](../decisions/0086-theming.md) §1) ([23](23-configuration-and-registry.md) §5.2)"
-parameters = "The keys set and unset, each with its old and new value, and the scope: `tenant`, `instance`, `defaults`, `locks` or `tenancy`"
+parameters = "The keys set and unset, each with its old and new value, and the scope: `tenant`, `instance`, `defaults`, `locks` or `tenancy`. None, where a value it quoted was erased ([01](01-log-and-records.md) §5.1)"
 visible_to = "Everyone who may read the tenant"
-sources = "0085 §3; 0086 §1"
+sources = "0085 §3; 0086 §1; 0126 A59"
 
 [[event]]
 events = ["key/register", "key/rotate", "key/revoke"]

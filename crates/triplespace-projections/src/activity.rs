@@ -757,8 +757,24 @@ async fn erase_columns(cx: &PgCx, record: &Record) -> Result<Option<Columns>, St
     }))
 }
 
+/// The header key of the event a save of the settings writes (16 §2.3).
+pub const SETTINGS_EVENT: &str = "settings";
+
+/// A log event's row. One that lost its content is `erased`, but for a change of the
+/// settings, which its key still names: it keeps its place in the log as a change with no
+/// setting named and no value (01 §5.1).
+///
+/// 0126 §2 (A59).
 fn logevent_columns(record: &Record) -> Result<Columns, String> {
     let Some(event) = content(record)? else {
+        if record.header().key.as_deref() == Some(SETTINGS_EVENT) {
+            return Ok(Columns {
+                kind: "log",
+                log_type: Some("settings".into()),
+                log_action: Some("change".into()),
+                ..Columns::default()
+            });
+        }
         return Ok(Columns {
             kind: "erased",
             ..Columns::default()

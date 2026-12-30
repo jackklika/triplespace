@@ -21,8 +21,20 @@ use triplespace_projections::common::PAYLOAD_LOGEVENT;
 
 use crate::PgIngest;
 
-/// The advisory lock every save holds for its transaction.
+/// The advisory lock every save holds for its transaction, and an erasure of a setting.
 const SETTINGS_LOCK: i64 = 0x0085_5e77;
+
+/// Takes [`SETTINGS_LOCK`] until the transaction ends: a save's, and an erasure's of a
+/// setting, which takes the events that quote it (01 §5.1).
+pub(crate) async fn lock(cx: &triplespace_projections::PgCx) -> Result<(), tokio_postgres::Error> {
+    cx.conn()
+        .execute("SELECT pg_advisory_xact_lock($1)", &[&SETTINGS_LOCK])
+        .await
+        .map(|_| ())
+}
+
+/// The header key of a save's log event.
+pub(crate) const EVENT_KEY: &str = triplespace_projections::activity::SETTINGS_EVENT;
 
 /// What a save did.
 #[derive(Debug, Clone, PartialEq)]
@@ -131,10 +143,7 @@ pub async fn save_in<R: Rights + Sync + ?Sized>(
     rights: &R,
     now: u64,
 ) -> Result<Saved, SaveError> {
-    cx.conn()
-        .execute("SELECT pg_advisory_xact_lock($1)", &[&SETTINGS_LOCK])
-        .await
-        .map_err(store_error)?;
+    lock(cx).await.map_err(store_error)?;
     let snapshot_tenant = match target {
         Target::Tenant => tenant,
         Target::Instance => None,
@@ -198,7 +207,7 @@ pub async fn save_in<R: Rights + Sync + ?Sized>(
         if let Some(log) = log {
             let mut d = draft(
                 PAYLOAD_LOGEVENT,
-                "settings",
+                EVENT_KEY,
                 Some(&event),
                 comment,
                 actor,

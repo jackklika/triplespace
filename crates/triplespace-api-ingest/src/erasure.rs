@@ -201,8 +201,9 @@ pub struct Erased {
     pub parts: Vec<String>,
     /// What the views were brought to.
     pub rederived: Rederived,
-    /// The records that lost parts with a target, in the same partition: the creation
-    /// of a description page whose first upload was erased (0126 A29).
+    /// The records that lost parts with a target: the creation of a description page whose
+    /// first upload was erased (0126 A29), and the events of the log that quote an erased
+    /// setting (0126 A59).
     pub also: Vec<Also>,
 }
 
@@ -630,6 +631,13 @@ pub async fn erase_own_record(
 /// ([`check`], then `append_erase`), and brings the views to what a rebuild would derive
 /// (`apply`), all in the caller's unit of work.
 ///
+/// Erasing a record of the `config` partition takes the events of the `log` partition
+/// that quote it as well ([`setting_events`]). It holds the lock a save of the settings
+/// holds, so that no save writes such an event meanwhile, and then the two partitions in
+/// the order a save takes them, before anything else: what an erasure does to the
+/// followers' rows comes after the `log` partition there, as it does where a follower
+/// closes its day (0126 §2).
+///
 /// # Errors
 ///
 /// The refusal, or the store's or a projection's error; the caller rolls back.
@@ -645,8 +653,33 @@ pub async fn erase(
     actor: &str,
     now: u64,
 ) -> Result<Erased, EraseError> {
+    let info = partition_info(&*cx, partition)
+        .await
+        .map_err(|_| EraseError::Partition)?;
+    let log = if info.tenant == tenant && info.name == "config" {
+        crate::settings::lock(cx).await.map_err(store_error)?;
+        scatter_log_postgres::log::lock_partition(&*cx, partition)
+            .await
+            .map_err(store_error)?;
+        let log = partition_of(&*cx, tenant, "log")
+            .await
+            .map_err(EraseError::Store)?;
+        if let Some(log) = log {
+            scatter_log_postgres::log::lock_partition(&*cx, log)
+                .await
+                .map_err(store_error)?;
+        }
+        log
+    } else {
+        None
+    };
     let erase = check(cx, tenant, partition, erase).await?;
     let parts = indices(&erase)?;
+    // Read before the parts are gone: what quotes them is found by what they say.
+    let mut also = match log {
+        Some(log) => setting_events(cx, partition, log, &erase.offsets(), &parts).await?,
+        None => Vec::new(),
+    };
     let targets: Vec<(u64, Vec<usize>)> = erase
         .offsets()
         .into_iter()
@@ -671,26 +704,24 @@ pub async fn erase(
     // A first upload wrote its comment into the page's creation record too (12 §3.1):
     // that record's comment goes with the version's, and its text where the text is the
     // comment (0126 A29, A36).
-    let also = if parts.contains(&COMMENT) {
-        creations(cx, tenant, partition, &erase.offsets()).await?
-    } else {
-        Vec::new()
-    };
-    for creation in &also {
-        let comments = Erase {
-            targets: Targets::Offsets(vec![creation.offset]),
-            parts: Some(creation.parts.iter().map(|p| (*p).to_string()).collect()),
+    if parts.contains(&COMMENT) {
+        also.extend(creations(cx, tenant, partition, &erase.offsets()).await?);
+    }
+    for with in &also {
+        let own = Erase {
+            targets: Targets::Offsets(vec![with.offset]),
+            parts: Some(with.parts.iter().map(|p| (*p).to_string()).collect()),
             reason: erase.reason.clone(),
             authority: erase.authority.clone(),
         };
-        let targets = [(creation.offset, indices(&comments)?)];
+        let targets = [(with.offset, indices(&own)?)];
         let at = append_erase(
             store,
             pipeline,
             cx,
             Append {
-                partition,
-                erase: &comments,
+                partition: with.partition,
+                erase: &own,
                 targets: &targets,
                 page_id: None,
                 comment,
@@ -699,7 +730,7 @@ pub async fn erase(
             },
         )
         .await?;
-        let more = apply(cx, tenant, partition, &[creation.offset], at, None).await?;
+        let more = apply(cx, tenant, with.partition, &[with.offset], at, None).await?;
         rederived.tags.extend(more.tags);
         rederived.recomposed.extend(more.recomposed);
         rederived.partners.extend(more.partners);
@@ -712,17 +743,163 @@ pub async fn erase(
     })
 }
 
-/// A record that loses parts with an erasure's target (0126 A29): the creation of a
-/// description page whose first upload was erased.
+/// A record that loses parts with an erasure's target, by an `erase` record of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Also {
-    /// Its offset in the target's partition.
+    /// Its partition: the target's, or the tenant's `log` for an event that quotes a
+    /// setting.
+    pub partition: u64,
+    /// Its offset there.
     pub offset: u64,
     /// The parts it lost, by name.
     pub parts: Vec<&'static str>,
     /// Parts that hold the same words and stay, by name: the text of the page's latest
     /// revision, which is erased once the page is edited (01 §5.1).
     pub kept: Vec<&'static str>,
+}
+
+/// A setting's change as a `settings/change` event tells it: the setting, the value it had
+/// and the value it was given.
+fn changes_of(event: &Record) -> Vec<(String, serde_json::Value, serde_json::Value)> {
+    let Ok(Some(content)) = event.body().content().value() else {
+        return Vec::new();
+    };
+    let content = triplespace_projections::common::to_jsonb(&content);
+    content["params"]["changes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            Some((
+                c["key"].as_str()?.to_string(),
+                c["old"].clone(),
+                c["new"].clone(),
+            ))
+        })
+        .collect()
+}
+
+/// The value a setting's config record holds; `None` where its content is erased, or where
+/// it takes the setting back.
+fn value_of(record: &Record) -> Option<serde_json::Value> {
+    let content = record.body().content().value().ok()??;
+    Some(triplespace_projections::common::to_jsonb(
+        content.get("value")?,
+    ))
+}
+
+/// The `settings/change` events of the `log` partition that quote what an erasure takes of
+/// the settings at `offsets` of the `config` partition (16 §2.3).
+///
+/// A save writes one record for each setting it changes and then one event, at the same
+/// time, with each setting's old and new value. Where the erasure takes a record's
+/// content, the event of its own save loses its content, and so does every later event
+/// that gives the value as the one it replaced, unless the record that stands before that
+/// event's own still holds the same value, whose words those then are. An event is one
+/// content part: one that changed several settings at once loses the values of all of
+/// them. Where the erasure takes the record's comment, the event of its save, which holds
+/// the same comment, loses it too.
+///
+/// A record whose content an erasure took before this took events is asked for again: its
+/// value is then read from the event of its save, where that still holds it.
+///
+/// 0126 §2 (A59).
+async fn setting_events(
+    cx: &PgCx,
+    config: u64,
+    log: u64,
+    offsets: &[u64],
+    parts: &[usize],
+) -> Result<Vec<Also>, EraseError> {
+    let mut out: std::collections::BTreeMap<u64, Vec<&'static str>> =
+        std::collections::BTreeMap::new();
+    let events: Vec<(u64, Record, Vec<_>)> =
+        scatter_log_postgres::log::read_by_key(cx, log, crate::settings::EVENT_KEY)
+            .await
+            .map_err(store_error)?
+            .into_iter()
+            .map(|(offset, record)| {
+                let changes = changes_of(&record);
+                (offset, record, changes)
+            })
+            .collect();
+    for &offset in offsets {
+        let slot = scatter_log_postgres::log::read(cx, config, offset)
+            .await
+            .map_err(store_error)?;
+        let Some(record) = slot.record().filter(|r| setting(r)) else {
+            continue;
+        };
+        let Some(key) = record.header().key.as_deref() else {
+            continue;
+        };
+        let Some(name) = key.strip_prefix("site:") else {
+            continue;
+        };
+        let saved_with = |e: &Record| e.header().appended_at == record.header().appended_at;
+        let own = events.iter().find(|(_, e, _)| saved_with(e));
+        if parts.contains(&COMMENT)
+            && let Some((at, event, _)) = own
+            && let Ok(Some(words)) = record.body().comment().value()
+            && !matches!(words, Value::Null)
+            && event.body().comment().value().ok().flatten() == Some(words)
+        {
+            let taken = out.entry(*at).or_default();
+            if !taken.contains(&"comment") {
+                taken.push("comment");
+            }
+        }
+        if !parts.contains(&CONTENT) {
+            continue;
+        }
+        let Some(value) = value_of(record).or_else(|| {
+            let (_, _, changes) = own?;
+            let (_, _, new) = changes.iter().find(|(k, _, _)| k == name)?;
+            Some(new.clone())
+        }) else {
+            continue;
+        };
+        if value.is_null() {
+            continue;
+        }
+        let records = scatter_log_postgres::log::read_by_key(cx, config, key)
+            .await
+            .map_err(store_error)?;
+        // What the setting was before an event's save: the newest record before that
+        // save's own that has its content and keeps it.
+        let before = |event: &Record| -> Option<serde_json::Value> {
+            let at = records
+                .iter()
+                .position(|(_, r)| r.header().appended_at == event.header().appended_at)?;
+            records[..at]
+                .iter()
+                .rev()
+                .find(|(o, r)| !offsets.contains(o) && !r.body().content().is_erased())
+                .and_then(|(_, r)| value_of(r))
+        };
+        for (at, event, changes) in &events {
+            let quotes = changes.iter().any(|(k, old, new)| {
+                k == name
+                    && ((*new == value && saved_with(event))
+                        || (*old == value && before(event).as_ref() != Some(&value)))
+            });
+            if quotes {
+                let taken = out.entry(*at).or_default();
+                if !taken.contains(&"content") {
+                    taken.insert(0, "content");
+                }
+            }
+        }
+    }
+    Ok(out
+        .into_iter()
+        .map(|(offset, parts)| Also {
+            partition: log,
+            offset,
+            parts,
+            kept: Vec::new(),
+        })
+        .collect())
 }
 
 /// The creation records whose comment is the comment of a first upload among `offsets`
@@ -773,6 +950,7 @@ async fn creations(
             continue;
         }
         let mut also = Also {
+            partition,
             offset: *before,
             parts: vec!["comment"],
             kept: Vec::new(),

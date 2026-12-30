@@ -1,10 +1,10 @@
-//! What an erasure takes from the queues and the followers' rows (01 §5; 03 §9.9; 0126 A57,
-//! A58). The battery (`battery.rs`) erases once the worker has caught up, so what waits in
-//! a queue at that moment is held here.
+//! What an erasure takes from the queues, the followers' rows and the log's events (01 §5;
+//! 03 §9.9, §9.10; 0126 A57 to A59). The battery (`battery.rs`) erases once the worker has
+//! caught up, so what waits in a queue at that moment is held here.
 
 use scatter_projection::Backend as _;
 
-use super::erasure::{drain, erase, record_of};
+use super::erasure::{drain, erase, rebuilds_alike, record_of};
 use super::*;
 
 /// The report projection's waiting rows of the tenant, as `(key, attempts)`.
@@ -190,6 +190,261 @@ async fn a_report_a_worker_holds_is_taken_by_an_erasure() {
     worker.commit(cx).await.unwrap();
     common::held_only(&database, &["Zzlink"], &[], "after the worker's error").await;
     assert_eq!(report_work(&db).await, [("tenant".to_string(), 0)]);
+}
+
+/// The rows the activity holds of the tenant's `log` partition, one string per row, for
+/// the comparison with a rebuild.
+async fn log_rows(database: &str) -> Vec<String> {
+    direct(database)
+        .await
+        .query(
+            "SELECT concat_ws('|', a.\"offset\", a.kind, a.log_type, a.log_action, a.logid,
+                    a.actor_key, a.comment, a.visibility, a.params::text)
+             FROM view.activity a JOIN log.partition p USING (partition)
+             WHERE a.tenant = $1 AND p.name = 'log' ORDER BY a.\"offset\"",
+            &[&TENANT],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
+}
+
+/// The tenant's partition `name`, as the API names it.
+async fn partition_of(db: &tokio_postgres::Client, name: &str) -> (i64, u64) {
+    let p: i64 = db
+        .query_one(
+            "SELECT partition FROM log.partition WHERE tenant = $1 AND name = $2",
+            &[&TENANT, &name],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    (p, u64::from_ne_bytes(p.to_ne_bytes()))
+}
+
+/// The offsets under `key` in the tenant's partition `name`, oldest first.
+async fn offsets(db: &tokio_postgres::Client, name: &str, key: &str) -> Vec<u64> {
+    let (partition, _) = partition_of(db, name).await;
+    db.query(
+        "SELECT \"offset\" FROM log.record WHERE partition = $1 AND key = $2 ORDER BY 1",
+        &[&partition, &key],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|r| u64::try_from(r.get::<_, i64>(0)).unwrap())
+    .collect()
+}
+
+/// Saves settings of the tenant, as the settings page does.
+async fn save(c: &mut Client, token: &str, set: Value, summary: Option<&str>) {
+    let base = c.rest("GET", "/settings", None).await.body["base"].clone();
+    let mut body = json!({"set": set, "base": base, "token": token});
+    if let Some(s) = summary {
+        body["summary"] = json!(s);
+    }
+    let r = c.rest("PATCH", "/settings", Some(body)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+}
+
+/// The `settings/change` events the public log shows after the first `earlier`, oldest
+/// first.
+async fn setting_events(c: &mut Client, earlier: usize) -> Vec<Value> {
+    let mut events = c
+        .api(
+            "action=query&list=logevents&letype=settings&ledir=newer&lelimit=50\
+         &leprop=ids%7Ctype%7Cdetails%7Ccomment",
+        )
+        .await["query"]["logevents"]
+        .as_array()
+        .cloned()
+        .unwrap();
+    events.drain(..earlier);
+    events
+}
+
+/// 0126 §2 (A59); 01 §5.1; 16 §2.3: a save of the settings writes the config record and,
+/// in the log, a `settings/change` event that holds each setting's old and new value. The
+/// erasure of the record's content takes the content of the events that quote it, the
+/// save's own and the next change's, whose old value it is, by an `erase` record of their
+/// own in the same unit of work, and says so. The events keep their places in the log and
+/// say that a setting changed. An event that quotes another record, of the same value
+/// even, stands. The event's comment is the record's, and goes when the record's does.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn an_erased_setting_is_in_no_event_of_the_log() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice) = instance("erasedsetting").await;
+    grant(&app, "Alice", "suppress").await;
+    let at = alice.csrf().await;
+    let db = direct(&database).await;
+    let mut anon = Client {
+        router: alice.router.clone(),
+        cookie: None,
+    };
+    let body = |parts: Option<Value>| {
+        let mut b = json!({"reason": "privacy", "authority": "ticket:1", "token": at});
+        if let Some(p) = parts {
+            b["parts"] = p;
+        }
+        b
+    };
+    for (set, summary) in [
+        (json!({"site.name": "Zzfirst"}), None),
+        // One save of two settings is one event.
+        (
+            json!({"site.name": "Zzsecret", "site.language": "de"}),
+            Some("Zzwhy"),
+        ),
+        (json!({"site.name": "Zztwice"}), None),
+        (json!({"site.name": "Zzbetween"}), None),
+        (json!({"site.name": "Zztwice"}), None),
+        (json!({"site.name": "Zzlast"}), None),
+    ] {
+        save(&mut alice, &at, set, summary).await;
+    }
+    // The instance was made with a name of its own, and with settings saved for it.
+    let named = offsets(&db, "config", "site:site.name").await;
+    let named = &named[named.len() - 6..];
+    let events = offsets(&db, "log", "settings").await;
+    let earlier = events.len() - 6;
+    let events = &events[earlier..];
+    let (_, config) = partition_of(&db, "config").await;
+    let (_, log) = partition_of(&db, "log").await;
+    let also = |offsets: &[u64], parts: &Value| -> Value {
+        offsets
+            .iter()
+            .map(|o| json!({"partition": log.to_string(), "offset": o, "parts": parts}))
+            .collect()
+    };
+    common::held_first(&database, &["Zzsecret", "Zztwice", "Zzwhy"]).await;
+
+    // The second save's event quotes the name as the new value, the third's as the old.
+    let r = erase(
+        &mut alice,
+        (config, named[1]),
+        body(Some(json!(["content"]))),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        r.body["erased"]["also"],
+        also(&events[1..3], &json!(["content"])),
+        "{}",
+        r.body
+    );
+    common::held_only(&database, &["Zzsecret"], &[], "after the erasure").await;
+    let shown = setting_events(&mut anon, earlier).await;
+    assert_eq!(shown.len(), 6, "each event keeps its place: {shown:?}");
+    for (i, e) in shown.iter().enumerate() {
+        assert_eq!(
+            (&e["type"], &e["action"]),
+            (&json!("settings"), &json!("change"))
+        );
+        let taken = i == 1 || i == 2;
+        assert_eq!(e.get("actionhidden").is_some(), taken, "{e}");
+        assert_eq!(e.get("params").is_some(), !taken, "{e}");
+    }
+    let feed = anon
+        .rest("GET", "/activity?type=settings&limit=50", None)
+        .await;
+    assert_eq!(feed.status, StatusCode::OK, "{}", feed.body);
+    assert_eq!(
+        feed.body
+            .to_string()
+            .matches("\"action\":\"change\"")
+            .count(),
+        earlier + 6,
+        "{}",
+        feed.body
+    );
+
+    // The save's comment is the record's and the event's.
+    let r = erase(
+        &mut alice,
+        (config, named[1]),
+        body(Some(json!(["comment"]))),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        r.body["erased"]["also"],
+        also(&events[1..2], &json!(["comment"])),
+        "{}",
+        r.body
+    );
+    let second = offsets(&db, "config", "site:site.language").await;
+    let second = *second.last().unwrap();
+    let r = erase(&mut alice, (config, second), body(Some(json!(["comment"])))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    common::held_only(&database, &["Zzwhy"], &[], "after the comments").await;
+
+    // A name that was set twice: the first record's erasure takes the event that set it
+    // and the one that changed it, and leaves those of the second, which stands.
+    let r = erase(
+        &mut alice,
+        (config, named[2]),
+        body(Some(json!(["content"]))),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // The event that set it lost its content with the name before it.
+    assert_eq!(
+        r.body["erased"]["also"],
+        also(&events[3..4], &json!(["content"])),
+        "{}",
+        r.body
+    );
+    let shown = setting_events(&mut anon, earlier).await;
+    assert_eq!(
+        shown[4]["params"]["changes"][0]["new"], "Zztwice",
+        "{shown:?}"
+    );
+    assert_eq!(
+        shown[5]["params"]["changes"][0]["old"], "Zztwice",
+        "{shown:?}"
+    );
+
+    // A record whose content went before an erasure took its events: erased again, the
+    // events that quote it go.
+    let (partition, _) = partition_of(&db, "config").await;
+    scatter_log_postgres::log::erase_parts(
+        &db,
+        u64::from_ne_bytes(partition.to_ne_bytes()),
+        named[4],
+        &[scatter_log::body::CONTENT],
+        None,
+    )
+    .await
+    .unwrap();
+    let r = erase(&mut alice, (config, named[4]), body(None)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        r.body["erased"]["also"],
+        also(&events[4..6], &json!(["content"])),
+        "{}",
+        r.body
+    );
+    common::held_only(&database, &["Zztwice"], &[], "after the second").await;
+    // What no erasure asked for stands: the first event, and the name the tenant shows.
+    let shown = setting_events(&mut anon, earlier).await;
+    assert_eq!(
+        shown[0]["params"]["changes"][0]["new"], "Zzfirst",
+        "{shown:?}"
+    );
+
+    let before = log_rows(&database).await;
+    rebuilds_alike(&database).await;
+    assert_eq!(
+        log_rows(&database).await,
+        before,
+        "a rebuild derives the same"
+    );
 }
 
 /// The rejects a follower's row holds, as text.
