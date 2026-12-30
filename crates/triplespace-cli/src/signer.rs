@@ -165,6 +165,7 @@ impl std::fmt::Display for Standing {
 pub async fn take_over(client: &mut Client, key: &SigningKey, farm: &Farm) -> Result<bool> {
     let founding = instance_founding(client).await?;
     let tx = client.transaction().await?;
+    crate::common::hold_views(&tx).await?;
     hold_key(&tx, key).await?;
     if Standing::of(&tx).await? == Standing::Here {
         return Ok(false);

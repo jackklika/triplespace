@@ -899,13 +899,106 @@ async fn only_the_rebuild_that_emptied_the_views_works_on_them_and_ends_the_mark
     assert_eq!(marks().await, 1);
     let why = refused(&first).await.expect("the first went on");
     assert!(why.contains("another"), "{why}");
-    let why = first.rebuilt().await.unwrap_err().to_string();
+    let why = first.rebuilt(&[]).await.unwrap_err().to_string();
     assert!(why.contains("another"), "{why}");
     assert_eq!(marks().await, 1, "the first took the second's mark away");
     assert_eq!(refused(&second).await, None);
 
-    second.rebuilt().await.unwrap();
+    assert_eq!(second.rebuilt(&[]).await.unwrap(), []);
     assert_eq!(marks().await, 0);
     assert_eq!(refused(&reader).await, None);
     assert_eq!(refused(&second).await, None);
+}
+
+// 03 §6.1; 0013 A134: a rebuild empties the views once no unit of work is open that began
+// before it, and while it waits none is given that begins after it; one that never ends
+// stops the rebuild, which then has emptied nothing and says what to end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rebuild_waits_for_open_units_of_work_and_lets_none_begin_meanwhile() {
+    use std::time::Duration;
+    use triplespace_db::rebuild::{Patience, refused, share};
+    if skipped() {
+        return;
+    }
+    let (_, client, backend) = fresh().await;
+    let rebuild = PgBackend::new(backend.pool().clone());
+    let marks = async || count(&client, "SELECT count(*) FROM ops.rebuild").await;
+    let waits = async || {
+        count(
+            &client,
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+              AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+        )
+        .await
+    };
+
+    // Two share the lock, and one inside another does.
+    let (one, two) = (
+        backend.begin().await.unwrap(),
+        backend.begin().await.unwrap(),
+    );
+    let emptying = tokio::spawn({
+        let rebuild = rebuild.clone();
+        async move {
+            let cx = rebuild.begin_rebuild().await?;
+            rebuild.commit(cx).await
+        }
+    });
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    while waits().await == 0 {
+        assert!(!emptying.is_finished(), "it waits for nothing");
+        assert!(std::time::Instant::now() < end);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let why = backend.begin().await.expect_err("one began").to_string();
+    assert!(why.contains("about to empty") && refused(&why), "{why}");
+    assert!(
+        share(&client)
+            .await
+            .unwrap()
+            .is_some_and(|w| why.contains(w))
+    );
+    let any = backend.in_any_state().begin().await.unwrap();
+    backend.rollback(any).await.unwrap();
+    // What is open goes on to its end, and is not refused for what waits behind it.
+    backend.commit(one).await.unwrap();
+    assert!(!emptying.is_finished() && marks().await == 0);
+    backend.commit(two).await.unwrap();
+    emptying.await.unwrap().unwrap();
+    assert_eq!(marks().await, 1);
+    let why = backend.begin().await.expect_err("one began").to_string();
+    assert!(why.contains("not whole") && refused(&why), "{why}");
+    assert_eq!(rebuild.rebuilt(&[]).await.unwrap(), []);
+    assert_eq!(share(&client).await.unwrap(), None);
+
+    // One that never ends.
+    let endless = backend.begin().await.unwrap();
+    let pid: i32 = endless
+        .conn()
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let rebuild = rebuild.with_patience(Patience {
+        each: Duration::from_millis(50),
+        whole: Duration::from_millis(300),
+    });
+    let why = rebuild
+        .begin_rebuild()
+        .await
+        .map(|_| ())
+        .expect_err("it emptied the views under a unit of work")
+        .to_string();
+    for part in [
+        &format!("process {pid} "),
+        "pg_terminate_backend",
+        "gave up",
+    ] {
+        assert!(why.contains(part), "`{part}` in: {why}");
+    }
+    assert!(!refused(&why), "{why}");
+    assert_eq!(marks().await, 0);
+    let after = backend.begin().await.expect("it stays in nobody's way");
+    backend.rollback(after).await.unwrap();
+    backend.commit(endless).await.unwrap();
 }

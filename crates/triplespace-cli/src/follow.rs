@@ -32,7 +32,7 @@ use triplespace_api_ingest::follow::{ProviderFollower, position, record_lag};
 use triplespace_upstream::Wiki;
 
 use crate::accounts::secret_from;
-use crate::common::{connect, farm_of, load_actor, now, signing_key, store};
+use crate::common::{connect, farm_of, load_actor, now, past_rebuilds, signing_key, store};
 
 /// `follow`.
 #[derive(Debug, Clone, Args, serde::Serialize, serde::Deserialize)]
@@ -393,6 +393,14 @@ async fn pass(
 
 /// Runs the follower.
 pub async fn run(args: Follow) -> Result<()> {
+    if args.once {
+        return follow(&args).await;
+    }
+    // From where it stood, which it keeps in the database (0013 A134).
+    past_rebuilds("follow", &args.database, async || follow(&args).await).await
+}
+
+async fn follow(args: &Follow) -> Result<()> {
     let client = connect(&args.database).await?;
     let (registry, provider, tenant) = followed(
         &client,
@@ -443,7 +451,7 @@ pub async fn run(args: Follow) -> Result<()> {
 
     // Boxed: the follower's future is too large to keep in this one's.
     let followed = Box::pin(pass(
-        &args, &client, &wiki, provider, registry, &tenant, &store, &pipeline, &actor,
+        args, &client, &wiki, provider, registry, &tenant, &store, &pipeline, &actor,
     ))
     .await;
     // What the wiki said of its own lag, if it refused for it (0092 A17). A pass that

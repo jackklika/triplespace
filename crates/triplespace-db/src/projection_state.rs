@@ -2,7 +2,7 @@
 //! partition, and the lag to the partition's head.
 
 use scatter_log_postgres::PgClient;
-use scatter_log_postgres::ids::{partition_to_db, to_db};
+use scatter_log_postgres::ids::{partition_from_db, partition_to_db, to_db};
 
 /// The applied offset of a projection on a partition: offsets below it are applied.
 /// Zero, and no row, mean nothing is.
@@ -95,6 +95,35 @@ pub async fn lags<C: PgClient>(
             (
                 r.get::<_, String>(0),
                 u64::try_from(r.get::<_, i64>(1)).unwrap_or(0),
+                u64::try_from(r.get::<_, i64>(2)).unwrap_or(0),
+            )
+        })
+        .collect())
+}
+
+/// The partitions with a record that one of `projections` has not applied, each with the
+/// projection and how many records it lacks: those that have no position on a partition
+/// among them, which have applied nothing of it.
+pub async fn behind<C: PgClient>(
+    client: &C,
+    projections: &[&str],
+) -> Result<Vec<(u64, String, u64)>, tokio_postgres::Error> {
+    let rows = client
+        .query(
+            "SELECT p.partition, n.name, p.next_offset - coalesce(s.applied_offset, 0)
+             FROM log.partition p CROSS JOIN unnest($1::text[]) AS n(name)
+             LEFT JOIN ops.projection_state s ON s.partition = p.partition AND s.projection = n.name
+             WHERE p.next_offset > coalesce(s.applied_offset, 0)
+             ORDER BY p.partition, n.name",
+            &[&projections],
+        )
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            (
+                partition_from_db(r.get(0)),
+                r.get(1),
                 u64::try_from(r.get::<_, i64>(2)).unwrap_or(0),
             )
         })

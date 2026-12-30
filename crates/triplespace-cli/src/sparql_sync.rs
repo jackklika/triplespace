@@ -66,6 +66,25 @@ pub fn marker(source: &str, cursor: &str) -> String {
     )
 }
 
+/// Waits for an instance that answers 503, as one that is being rebuilt does (03 §6.1), for as
+/// long as it asks, and says so where that is the first time. The cursor stands: the stream
+/// says after it where it goes on, or that the store is to be loaded again.
+async fn wait(updates: &str, answer: reqwest::Response, interval: u64, first: bool) {
+    let seconds = answer
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok()?.parse().ok())
+        .unwrap_or(interval.max(1));
+    if first {
+        eprintln!(
+            "sparql-sync: waits: {updates}: {}: {}",
+            answer.status(),
+            answer.text().await.unwrap_or_default().trim_end()
+        );
+    }
+    tokio::time::sleep(Duration::from_secs(seconds)).await;
+}
+
 /// Runs `triplespace sparql-sync`. Returns the cursor it stopped at.
 ///
 /// # Errors
@@ -99,6 +118,7 @@ pub async fn run(args: SparqlSync) -> Result<String> {
         .build()?;
     let source = args.source.trim_end_matches('/');
     let updates = format!("{source}/rest.php/triplespace/v0/updates");
+    let mut waiting = false;
     loop {
         let response = http
             .get(&updates)
@@ -117,6 +137,15 @@ pub async fn run(args: SparqlSync) -> Result<String> {
                 "the stream cannot be resumed from {cursor}: reload the store from the newest dump at {} and start again from that dump's cursor",
                 body["dumps"].as_str().unwrap_or("the instance's /dumps/")
             );
+        }
+        if status == reqwest::StatusCode::SERVICE_UNAVAILABLE && !args.once {
+            wait(&updates, response, args.interval, !waiting).await;
+            waiting = true;
+            continue;
+        }
+        if waiting && status.is_success() {
+            eprintln!("sparql-sync: the instance answers again; it goes on");
+            waiting = false;
         }
         if !status.is_success() {
             bail!(

@@ -137,7 +137,7 @@ why = "Hashes of the keys trusted proxies present (0057 §10): secrets of the in
 [[table]]
 name = "rebuild"
 holds = []
-why = "The mark of a rebuild that has not finished: a name made for it and when it began (03 §6.1)."
+why = "The mark of a rebuild or a restore that has not finished: a name made for it, when it began and which of the two it is (03 §6.1)."
 
 [[table]]
 name = "migration"

@@ -2820,8 +2820,10 @@ async fn a_partition_rebuild_keeps_the_other_partitions_acls() {
             .rebuild(app.accounts_store(), &log_store, &[partition], 500)
             .await
             .unwrap();
-        // The views are whole again (0013 A133).
-        app.accounts_store().backend().rebuilt().await.unwrap();
+        // The views are whole again, for what this looks at: the other partitions' are
+        // still empty, and are not asked about (0013 A133, A134).
+        let backend = app.accounts_store().backend();
+        assert_eq!(backend.rebuilt(&[]).await.unwrap(), []);
         assert_eq!(targets().await, before, "after rebuilding {partition:#x}");
     }
 }

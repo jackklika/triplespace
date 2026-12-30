@@ -20,7 +20,7 @@ use scatter_projection::{Backend as _, Worker};
 use triplespace_api_ingest::PgIngest;
 use triplespace_api_ingest::worker::{Discarded, Which, discard, parked, retry, worker};
 
-use crate::common::{connect, farm_of, store_sized};
+use crate::common::{connect, farm_of, refused_for_a_rebuild, store_sized, wait_until_whole};
 
 /// The `worker` commands.
 #[derive(Debug, Subcommand)]
@@ -282,9 +282,16 @@ async fn waiting(store: &PgIngest, worker: &Worker<PgIngest>) -> bool {
 /// The worker tasks, until every one stops: with `--until-idle` once no queue holds an
 /// item to apply, whichever process holds it, otherwise never, short of a signal.
 async fn run_worker(args: &Run) -> Result<()> {
-    let client = connect(&args.at.database).await?;
-    let farm = farm_of(&client).await?;
-    drop(client);
+    let database = args.at.database.clone();
+    let farm = loop {
+        let farm = async { farm_of(&connect(&database).await?).await };
+        match farm.await {
+            Err(e) if !args.until_idle && refused_for_a_rebuild(&e) => {
+                wait_until_whole("worker", &database, &e).await?;
+            }
+            farm => break farm?,
+        }
+    };
     let tasks = args.workers.max(1);
     let (store, pipeline) = store_sized(&args.at.database, &farm, tasks + 1)?;
     let worker = std::sync::Arc::new(worker(&pipeline).context("the worker's consumers")?);
@@ -296,6 +303,7 @@ async fn run_worker(args: &Run) -> Result<()> {
     let mut handles = Vec::new();
     for n in 0..tasks {
         let (store, worker, until_idle) = (store.clone(), worker.clone(), args.until_idle);
+        let database = database.clone();
         handles.push(tokio::spawn(async move {
             let mut applied = 0usize;
             loop {
@@ -322,11 +330,20 @@ async fn run_worker(args: &Run) -> Result<()> {
                         }
                     }
                     Err(e) => {
-                        eprintln!("worker {n}: {e}");
+                        let e = anyhow::Error::from(e);
                         if until_idle {
+                            eprintln!("worker {n}: {e}");
                             return applied;
                         }
-                        tokio::time::sleep(idle).await;
+                        // A rebuild has the views (0013 A134): said once, not at each look.
+                        if !refused_for_a_rebuild(&e)
+                            || wait_until_whole(&format!("worker {n}"), &database, &e)
+                                .await
+                                .is_err()
+                        {
+                            eprintln!("worker {n}: {e}");
+                            tokio::time::sleep(idle).await;
+                        }
                     }
                 }
             }

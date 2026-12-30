@@ -557,7 +557,7 @@ async fn a_server_waits_for_the_rebuild_that_has_not_finished() {
     }
     let page = server.get("/wiki/Main_Page").await;
     assert!(page.starts_with("http/1.1 503"), "{page}");
-    backend.rebuilt().await.unwrap();
+    assert_eq!(backend.rebuilt(&[]).await.unwrap(), []);
     while server.said(runs) < 2 {
         assert!(Instant::now() < end, "{:#?}", server.lines());
         tokio::time::sleep(Duration::from_millis(20)).await;

@@ -215,7 +215,8 @@ restored.
 
 The restore runs as one command, but not as one transaction. If it stops part way, drop the
 database, create it again, and run the restore once more: it refuses a database that is not
-empty.
+empty. Until its last step nothing is served from the new database: a server that already runs
+on it answers 503, and `triplespace rebuild` refuses to finish what a stopped restore left.
 
 To restore a backup without its private part, or to restore a sealed one without opening it,
 pass `--without-private` instead of `--share`. Accounts then cannot log in until their
@@ -296,6 +297,7 @@ again ([08](../architecture/08-tenants-and-instances.md) §6.7).
 | The restore says | Meaning |
 |---|---|
 | the database already has the schema(s) … | It has been migrated or restored into, or an earlier restore stopped part way. Drop it and create it again. |
+| the instance is not whole: a restore has not come to its end … | Said by the server and by every other command: a restore is running, or one stopped part way. If it stopped, drop the database, create it again and restore. |
 | the backup's `private` is sealed: give *n* share file(s) | Too few `--share` files for the set's threshold (step 7), or none. |
 | the backup's sealed … does not open | The shares are of another key set or another backup. |
 | … does not say whether it has its sealed sections | The export did not finish. Write the backup again. |

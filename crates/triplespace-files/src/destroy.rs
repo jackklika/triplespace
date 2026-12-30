@@ -118,7 +118,9 @@ pub async fn pass(
     Ok(out)
 }
 
-/// One hash, in one transaction.
+/// One hash, in one transaction, which a rebuild waits for: whether the views have caught up
+/// is asked before what they name, and a rebuild that emptied them between the two would have
+/// every hash named by nothing (0013 A134). Under one, the hash waits.
 async fn one(
     blobs: &BlobStore,
     client: &mut tokio_postgres::Client,
@@ -126,6 +128,9 @@ async fn one(
     sha256: &str,
 ) -> Result<Outcome, UploadError> {
     let tx = client.transaction().await?;
+    if triplespace_db::rebuild::share(&tx).await?.is_some() {
+        return Ok(Outcome::Deferred);
+    }
     views::lock(&tx, scope, sha256).await.map_err(db)?;
     // A record that committed while the lock was awaited may not be counted yet.
     let tenant = if scope == views::INSTANCE_SCOPE {
@@ -165,7 +170,8 @@ pub struct Swept {
     pub stash: usize,
     /// Paths the layout does not describe: reported, never deleted.
     pub strays: Vec<String>,
-    /// The sweep did nothing, because the file views are behind their partition.
+    /// The sweep did nothing, or stopped, because the file views are behind their partition,
+    /// or a rebuild has them.
     pub behind: bool,
     /// Objects deleted with the whole scope of an erased tenant ([`erase_scope`]).
     pub erased: u64,
@@ -230,6 +236,10 @@ pub async fn sweep(
             Some(Key::Sha256 { hash, .. }) if old(entry.meta.last_modified) => {
                 let sha256 = hash.hex();
                 let tx = client.transaction().await?;
+                if triplespace_db::rebuild::share(&tx).await?.is_some() {
+                    out.behind = true;
+                    return Ok(out);
+                }
                 views::lock(&tx, name, &sha256).await.map_err(db)?;
                 // Under the lock: still no reference, and the views still whole.
                 let orphan = views::references(&tx, name, &sha256).await.map_err(db)? == 0

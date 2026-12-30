@@ -184,7 +184,7 @@ async fn begin(app: &App) -> Result<triplespace_projections::PgCx, Response> {
 
 /// Commits an erasure, or rolls it back with its refusal, and addresses what it took out:
 /// addressing is a step after the commit (03 §6.1), so the inbox rows go now, not at the
-/// next write.
+/// next write. From the commit on the erasure is done, and is answered so.
 async fn finish(
     app: &App,
     cx: triplespace_projections::PgCx,
@@ -199,7 +199,7 @@ async fn finish(
         }
     };
     store.commit(cx).await.map_err(|e| internal(&e))?;
-    app.catch_up_async().await.map_err(|e| internal(&e))?;
+    app.catch_up_committed().await;
     Ok(erased)
 }
 
@@ -600,9 +600,7 @@ pub async fn mirror(
     if let Err(e) = store.commit(cx).await {
         return internal(&e);
     }
-    if let Err(e) = app.catch_up_async().await {
-        return internal(&e);
-    }
+    app.catch_up_committed().await;
     let partition = taken.partition.to_string();
     answer(
         &headers,

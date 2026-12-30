@@ -1,5 +1,5 @@
 //! What an instance answers while a rebuild has emptied its views and not made them all
-//! again (03 §6.1; 0013 A133): 503 with `Retry-After`, to every request that asks for
+//! again (03 §6.1; 0013 A133, A134): 503 with `Retry-After`, to every request that asks for
 //! anything of a wiki.
 //!
 //! The lookup of a request's tenant finds none while the mark stands ([`crate::tenant`]),
@@ -7,6 +7,11 @@
 //! that is no wiki's. [`layer`] looks at the mark where an answer is 421 and only there, so
 //! a request that is served pays nothing for it, and says 503 in its place: the host is
 //! right, and the wiki will be back.
+//!
+//! A request that found its tenant before the views were emptied is refused its unit of work
+//! once a rebuild waits to empty them, and its handler makes of that what it makes of any
+//! failure of the store. Where that is an error, and the request committed nothing, it did
+//! nothing, and is told the same 503 ([`crate::lease::refused`]).
 
 use axum::extract::{Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
@@ -22,6 +27,9 @@ const WAIT: u16 = 30;
 /// The Action API's code for it.
 pub const CODE: &str = "ts-rebuilding";
 
+/// The header in which `api.php` names an answer's error.
+const ERROR: header::HeaderName = header::HeaderName::from_static("mediawiki-api-error");
+
 const TEXT: &str = "This wiki is being rebuilt from its log and answers nothing until that has \
                     ended. Nothing is lost: try again later.";
 
@@ -30,6 +38,9 @@ const TEXT: &str = "This wiki is being rebuilt from its log and answers nothing 
 pub async fn layer(State(app): State<App>, req: Request, next: Next) -> Response {
     let uri = req.uri().clone();
     let r = next.run(req).await;
+    if crate::lease::refused() && failed(&r) {
+        return unavailable(uri.path());
+    }
     if r.status() != StatusCode::MISDIRECTED_REQUEST {
         return r;
     }
@@ -42,6 +53,12 @@ pub async fn layer(State(app): State<App>, req: Request, next: Next) -> Response
     }
 }
 
+/// Whether an answer is an error: by its status, or at `api.php`, which answers an error
+/// with 200, by the header that names it.
+fn failed(r: &Response) -> bool {
+    r.status().is_client_error() || r.status().is_server_error() || r.headers().contains_key(ERROR)
+}
+
 /// 503 with `Retry-After`: the Action API's error at `api.php`, plain text elsewhere, as the
 /// rate layer's refusal is ([`crate::rate`]).
 fn unavailable(path: &str) -> Response {
@@ -49,7 +66,7 @@ fn unavailable(path: &str) -> Response {
         (
             [
                 (header::CONTENT_TYPE, "application/json; charset=utf-8"),
-                (header::HeaderName::from_static("mediawiki-api-error"), CODE),
+                (ERROR, CODE),
             ],
             serde_json::json!({"error": {"code": CODE, "info": TEXT}}).to_string(),
         )

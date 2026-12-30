@@ -1666,6 +1666,20 @@ async fn an_erased_version_loses_its_bytes() {
         .execute("UPDATE ops.blob_delete SET attempts = 0", &[])
         .await
         .unwrap();
+    // 0013 A134: while a rebuild waits for the views or empties them, which it does under
+    // this lock alone, nothing is destroyed for want of a row that names it.
+    let rebuilding = triplespace_db::rebuild::LOCK;
+    client
+        .execute("SELECT pg_advisory_lock($1)", &[&rebuilding])
+        .await
+        .unwrap();
+    let pass = blob_worker::drain(&app).await.unwrap();
+    assert_eq!((pass.destroyed, pass.deferred, pass.failed), (0, 1, 0));
+    assert!(at(&sha(&first)).exists());
+    client
+        .execute("SELECT pg_advisory_unlock($1)", &[&rebuilding])
+        .await
+        .unwrap();
     let pass = blob_worker::drain(&app).await.unwrap();
     assert_eq!((pass.destroyed, pass.kept, pass.failed), (1, 0, 0));
     assert!(!at(&sha(&first)).exists());
@@ -1712,6 +1726,17 @@ async fn an_erased_version_loses_its_bytes() {
     assert_eq!(ours(&done).orphans, 0);
     assert!(orphan.exists());
     let later = now + std::time::Duration::from_hours(25);
+    client
+        .execute("SELECT pg_advisory_lock($1)", &[&rebuilding])
+        .await
+        .unwrap();
+    let done = ours(&blob_worker::sweep(&app, later).await.unwrap());
+    assert_eq!((done.orphans, done.behind), (0, true));
+    assert!(orphan.exists());
+    client
+        .execute("SELECT pg_advisory_unlock($1)", &[&rebuilding])
+        .await
+        .unwrap();
     let done = ours(&blob_worker::sweep(&app, later).await.unwrap());
     assert_eq!((done.orphans, done.behind), (1, false));
     assert_eq!(done.strays.len(), 1, "{:?}", done.strays);

@@ -44,7 +44,9 @@ use triplespace_projections::Farm;
 use triplespace_projections::common::PAYLOAD_LOGEVENT;
 use triplespace_projections::tenants;
 
-use crate::common::{connect, draft_attested, farm_of, listen, now, store};
+use crate::common::{
+    connect, connect_to_log, draft_attested, farm_of, listen, now, past_rebuilds, store,
+};
 use crate::tenant::{
     Attester, Created, Spec, check_base, check_free, create, current_key, host_of, project,
     provision, transaction,
@@ -223,20 +225,26 @@ impl Provisioner {
                     ),
                 )
                 .await?;
-                // Projected on the accounts service's connection: the pipeline ends in
-                // addressing, which writes `private.inbox`, as the server's does on a login
-                // that may (0013 §4).
-                let projector = connect(&self.accounts_database).await?;
-                project(
-                    &self.accounts_database,
-                    &farm,
-                    projector,
-                    &[CONFIG_PARTITION, created.config],
-                )
+                // The request is carried out, and is not looked at again: where a rebuild
+                // has begun since, what is left of it waits for its end (0013 A134).
+                past_rebuilds("provisioner", &self.database, async || {
+                    // Projected on the accounts service's connection: the pipeline ends in
+                    // addressing, which writes `private.inbox`, as the server's does on a
+                    // login that may (0013 §4).
+                    let projector = connect_to_log(&self.accounts_database).await?;
+                    project(
+                        &self.accounts_database,
+                        &farm,
+                        projector,
+                        &[CONFIG_PARTITION, created.config],
+                    )
+                    .await?;
+                    if let Some(source) = &request.ask.owner_login_source {
+                        self.bind_owner(client, &farm, &created, source, t).await?;
+                    }
+                    Ok(())
+                })
                 .await?;
-                if let Some(source) = &request.ask.owner_login_source {
-                    self.bind_owner(client, &farm, &created, source, t).await?;
-                }
                 Ok(Outcome::Created(Box::new(created)))
             }
         }
@@ -474,28 +482,35 @@ pub fn print_outcome(slug: &str, outcome: &Outcome) {
 
 /// Runs `triplespace provision`.
 pub async fn run(args: Provision) -> Result<()> {
-    let client = connect(&args.database).await?;
-    let provisioner = Provisioner {
-        accounts_database: args
-            .accounts_database
-            .clone()
-            .unwrap_or_else(|| args.database.clone()),
-        key: current_key(&client, &args.key_file).await?,
-        auth_base: args.auth_base.clone(),
-        database: args.database.clone(),
+    let provisioner = async || {
+        let client = connect(&args.database).await?;
+        Ok::<_, anyhow::Error>(Provisioner {
+            accounts_database: args
+                .accounts_database
+                .clone()
+                .unwrap_or_else(|| args.database.clone()),
+            key: current_key(&client, &args.key_file).await?,
+            auth_base: args.auth_base.clone(),
+            database: args.database.clone(),
+        })
     };
-    drop(client);
     if args.once {
-        for (slug, outcome) in provisioner.pass().await? {
+        for (slug, outcome) in provisioner().await?.pass().await? {
             print_outcome(&slug, &outcome);
         }
         return Ok(());
     }
+    // From here it runs until it is stopped, and waits where a rebuild has the views: what
+    // was asked for meanwhile is still pending after it.
+    let provisioner = past_rebuilds("provisioner", &args.database, provisioner).await?;
     // A notification says that a request was filed; what it says is read from the database.
     let (_listening, mut heard) = listen(&args.database, CHANNEL).await?;
     eprintln!("provisioner: listening on {CHANNEL}");
     loop {
-        for (slug, outcome) in provisioner.pass().await? {
+        let pass = past_rebuilds("provisioner", &args.database, async || {
+            provisioner.pass().await
+        });
+        for (slug, outcome) in pass.await? {
             print_outcome(&slug, &outcome);
         }
         if let Ok(None) = tokio::time::timeout(IDLE, heard.recv()).await {

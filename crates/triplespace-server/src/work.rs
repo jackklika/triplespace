@@ -1,5 +1,5 @@
 //! The background work that reads the views or writes by them, run while they are whole
-//! (03 §6.1; 0013 A133).
+//! (03 §6.1; 0013 A133, A134).
 //!
 //! A rebuild empties the views and makes them again, and until it has ended they can hold
 //! less than the log: work done by them then would queue, compose, export or destroy the
@@ -53,22 +53,19 @@ impl Works {
         let mut waiting = false;
         loop {
             // Where the database does not answer, nothing is known: what runs goes on.
-            match whole(&app).await {
-                Ok(true) if running.is_none() => {
+            match refused(&app).await {
+                Ok(None) if running.is_none() => {
                     if waiting {
                         eprintln!("background work: the views are whole again; it runs");
                     }
                     waiting = false;
                     running = Some(self.0.iter().map(|start| start()).collect());
                 }
-                Ok(false) if !waiting => {
+                Ok(Some(why)) if !waiting => {
                     waiting = true;
                     // Dropping the set stops every task in it.
                     running = None;
-                    eprintln!(
-                        "background work: waits, and every request is answered 503: {}",
-                        triplespace_projections::tenants::NOT_WHOLE
-                    );
+                    eprintln!("background work: waits, and requests are answered 503: {why}");
                 }
                 Ok(_) | Err(_) => {}
             }
@@ -77,10 +74,11 @@ impl Works {
     }
 }
 
-async fn whole(app: &App) -> Result<bool, String> {
+/// Why no unit of work would be opened now: a rebuild that has not finished, or one that
+/// waits for the units of work open before it, which stopping the tasks ends (0013 A134).
+async fn refused(app: &App) -> Result<Option<&'static str>, String> {
     let client = app.pool().get().await.map_err(|e| e.to_string())?;
-    triplespace_projections::tenants::whole(&**client)
+    triplespace_db::rebuild::share(&**client)
         .await
-        .map(|views| views.is_some())
         .map_err(|e| e.to_string())
 }

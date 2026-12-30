@@ -435,6 +435,16 @@ impl App {
         Ok(read)
     }
 
+    /// [`App::catch_up_async`] for a request whose act is committed, so that what it took out
+    /// or addressed is in the inboxes when it is answered. The act is in the log and is
+    /// answered as done whatever becomes of this step (0013 A134): what fails is printed, and
+    /// is done by the server's next look at what is behind, or by the rebuild that refused it.
+    pub async fn catch_up_committed(&self) {
+        if let Err(e) = self.catch_up_async().await {
+            eprintln!("addressing what was just written: {e}; it is caught up later");
+        }
+    }
+
     /// Composes every partition whose composed projections are behind its head (03 §6.2;
     /// 0083 A9, A11). A write composes what it wrote when it commits; this is for what a
     /// request that died between its two transactions left, and for a composition that

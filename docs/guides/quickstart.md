@@ -228,8 +228,11 @@ Node 22 or later, and PostgreSQL (CI uses 18). A small instance needs Postgres a
 10. **Check the result.** `status` shows every partition's head, how many of its records are
     signed, and whether each projection is current. `rebuild` empties the views and replays every
     projection from the log. The server can go on running: it answers 503 to everyone until the
-    rebuild has ended, then serves again by itself. If the rebuild stops with an error, the 503
-    stays until you have fixed the cause and run `rebuild` again.
+    rebuild has ended, then serves again by itself. `provision`, `worker run` and `follow` wait
+    for it too, and go on. The rebuild first waits for the writes that are under way, and names
+    what it waits for if that takes long. If it stops with an error, the 503 stays until you have
+    fixed the cause and run `rebuild` again. `status --views` says in one line whether the views
+    are whole, for a script to read.
 
     ```sh
     triplespace status

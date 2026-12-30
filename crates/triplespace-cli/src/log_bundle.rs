@@ -90,7 +90,7 @@ pub async fn checkpoint(args: &Checkpoint) -> Result<Signed> {
         project(
             &args.database,
             &farm,
-            connect(&args.database).await?,
+            connect_to_log(&args.database).await?,
             &[CONFIG_PARTITION],
         )
         .await

@@ -103,8 +103,15 @@ pub async fn write(ctx: &Ctx, name: &str, body: &Map<String, Value>) -> Result<V
     config.insert("name".into(), json!(name));
     let group = Group::from_config(name, &Value::Object(config), &registry)
         .map_err(|e| ApiError::new("ts-invalid-group", e.to_string()))?;
+    let written = group.to_config();
     save(ctx, name, Some(group), body).await?;
-    read(ctx, name).await
+    let read = read(ctx, name).await;
+    if crate::lease::cut_off() {
+        // A rebuild has begun since the commit: the views do not show it (0013 A134).
+        let members = read.map_or(Value::Null, |g| g["members"].clone());
+        return Ok(json!({"group": written, "source": "tenant", "members": members}));
+    }
+    read
 }
 
 /// `DELETE /group/{name}`.
@@ -115,6 +122,10 @@ pub async fn write(ctx: &Ctx, name: &str, body: &Map<String, Value>) -> Result<V
 pub async fn retire(ctx: &Ctx, name: &str, body: &Map<String, Value>) -> Result<Value, ApiError> {
     save(ctx, name, None, body).await?;
     match read(ctx, name).await {
+        // As in [`write`]: the tenant's own is read as it was before.
+        Ok(v) if crate::lease::cut_off() && v["source"] == "tenant" => {
+            Ok(json!({"group": null, "source": null}))
+        }
         Ok(v) => Ok(v),
         Err(e) if e.code == "ts-no-group" => Ok(json!({"group": null, "source": null})),
         Err(e) => Err(e),

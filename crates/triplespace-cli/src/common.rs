@@ -1,7 +1,7 @@
 //! What every command needs: a connection, a pool-backed store, the pipeline, the clock.
 
 use std::collections::BTreeMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use scatter_actors::issuer::IssuerRegistry;
@@ -267,7 +267,7 @@ pub fn random_partition() -> Result<u64> {
 ///
 /// # Errors
 ///
-/// As [`connect_to_log`], and where the mark stands, naming `triplespace rebuild`.
+/// As [`connect_to_log`], and where the mark stands, naming what to run.
 pub async fn connect(database: &str) -> Result<Client> {
     let client = connect_to_log(database).await?;
     views_whole(&client).await?;
@@ -282,9 +282,72 @@ pub async fn connect(database: &str) -> Result<Client> {
 ///
 /// The mark stands, or the database's.
 pub async fn views_whole<C: tokio_postgres::GenericClient>(client: &C) -> Result<()> {
-    if triplespace_db::rebuild::standing(client).await?.is_some() {
-        bail!(triplespace_db::rebuild::STANDING);
+    if let Some(mark) = triplespace_db::rebuild::standing(client).await? {
+        bail!(mark.why());
     }
+    Ok(())
+}
+
+/// Keeps a rebuild from emptying the views until the transaction `client` is in ends, for one
+/// that writes the log, or goes by the views, and is not a store's unit of work, which does
+/// this as it begins (03 §6.1; 0013 A134). It is the first thing such a transaction does.
+///
+/// # Errors
+///
+/// A rebuild has the views, or waits for them; or the database's.
+pub async fn hold_views<C: tokio_postgres::GenericClient>(client: &C) -> Result<()> {
+    if let Some(why) = triplespace_db::rebuild::share(client).await? {
+        bail!(why);
+    }
+    Ok(())
+}
+
+/// How often a command that waits for a rebuild asks after it.
+const ASKED: Duration = Duration::from_secs(1);
+
+/// Runs `work` for a command that runs until it is stopped, and again after each rebuild that
+/// it was refused for, as the server's background work does (0013 A134): a service that
+/// ended instead would be started again, to end again, until its manager gave it up. It says
+/// once, as `who`, that it waits, and once that it goes on.
+///
+/// `work` may have done a part of what it does when it is refused, and starts over from what
+/// the log then holds.
+///
+/// # Errors
+///
+/// `work`'s, where no rebuild is the cause; or the database's, while it waits.
+pub async fn past_rebuilds<T>(
+    who: &str,
+    database: &str,
+    mut work: impl AsyncFnMut() -> Result<T>,
+) -> Result<T> {
+    loop {
+        match work().await {
+            Err(e) if refused_for_a_rebuild(&e) => wait_until_whole(who, database, &e).await?,
+            done => return done,
+        }
+    }
+}
+
+/// Whether what failed was refused because a rebuild or a restore has not ended, or is about
+/// to begin.
+#[must_use]
+pub fn refused_for_a_rebuild(e: &anyhow::Error) -> bool {
+    triplespace_db::rebuild::refused(&format!("{e:#}"))
+}
+
+/// Waits until units of work open again, for one that was refused with `why`.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn wait_until_whole(who: &str, database: &str, why: &anyhow::Error) -> Result<()> {
+    eprintln!("{who}: waits: {why:#}");
+    let client = connect_to_log(database).await?;
+    while triplespace_db::rebuild::share(&client).await?.is_some() {
+        tokio::time::sleep(ASKED).await;
+    }
+    eprintln!("{who}: the views are whole again; it goes on");
     Ok(())
 }
 

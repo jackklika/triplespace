@@ -458,7 +458,13 @@ pub async fn meta(ctx: &mut Ctx, query: &mut Map<String, Value>) -> Result<(), A
     ctx.cache_class = crate::http_cache::Keep::Private;
     // Addressing runs behind the write path; reading the inbox brings it up to date, so
     // the bell never lags a write the reader has just seen.
-    ctx.app.catch_up_async().await.map_err(ApiError::internal)?;
+    // Where a rebuild is about to empty the views nothing is brought up to date any more,
+    // and the inbox is shown as it stands (0013 A134).
+    if let Err(e) = ctx.app.catch_up_async().await
+        && !triplespace_db::rebuild::refused(&e)
+    {
+        return Err(ApiError::internal(e));
+    }
     let mut props = ctx.params.list("notprop");
     if props.is_empty() {
         props.push("list".into());

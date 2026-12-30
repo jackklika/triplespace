@@ -174,7 +174,7 @@ enum Command {
     /// restore, alone.
     RestoreBlobs(restore::RestoreBlobs),
     /// Partitions, heads and projection lags, and any migration not yet applied.
-    Status(status::Target),
+    Status(status::Status),
     /// Apply the migrations this binary carries that the database has not applied.
     Migrate(status::Database),
     /// Instance logins: the migration of tenant-account credentials (0089 §15).
@@ -282,7 +282,7 @@ async fn run() -> Result<()> {
         Command::Verify(args) => log_bundle::run_verify(args).await,
         Command::VerifyBlobs(args) => blobs::run_verify_blobs(args).await,
         Command::RestoreBlobs(args) => restore::run_blobs(args).await,
-        Command::Status(args) => status::status(args).await,
+        Command::Status(args) => status::run_status(args).await,
         Command::Migrate(args) => status::migrate(args).await,
         Command::Logins { command } => logins::run(command).await,
         Command::Rebuild(args) => status::rebuild(args).await,
