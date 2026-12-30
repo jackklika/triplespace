@@ -547,11 +547,14 @@ macro_rules! stored_text_hidden {
     };
 }
 
+/// A page's revisions as [`put_texts`] writes them: their IDs, their offsets and their
+/// texts, in step.
+pub(crate) type Texts<'a> = (&'a [i64], &'a [i64], &'a [Option<&'a [u8]>]);
+
 /// Writes the text of a page's revisions as their states, for [`crate::pages`]: a page's
-/// revision is kept where an entity's is, under the page's ID (10 §3). `revisions` is the
-/// revision IDs, their offsets and their texts, in step. A revision whose text the record
-/// does not hold, erased or withheld by its source, has a row with no state, so that no
-/// reader takes the text before it for the page's (0006 A78).
+/// revision is kept where an entity's is, under the page's ID (10 §3). A revision whose
+/// text the record does not hold, erased or withheld by its source, has a row with no
+/// state, so that no reader takes the text before it for the page's (0006 A78).
 ///
 /// # Errors
 ///
@@ -561,7 +564,7 @@ pub(crate) async fn put_texts(
     tenant: &str,
     entity_id: &str,
     partition: i64,
-    revisions: (&[i64], &[i64], &[Option<&[u8]>]),
+    revisions: Texts<'_>,
 ) -> Result<u64, String> {
     let (revids, offsets, texts) = revisions;
     cx.execute(

@@ -144,7 +144,7 @@ fn ask(token: &str) -> Value {
 /// second move are each read by every path a page's text has: the history, a parse of the
 /// revision, a comparison and an export of the history.
 #[tokio::test(flavor = "multi_thread")]
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_lines, clippy::many_single_char_names)]
 async fn an_erased_text_goes_from_the_moves_that_kept_it() {
     if admin_config().is_none() {
         eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
@@ -335,7 +335,7 @@ async fn a_text_stays_while_the_page_shows_it_through_moves_and_uploads() {
 /// keeps its titles, which hiding a text does not hide. Once the text is shown again, the
 /// move shows it too.
 #[tokio::test(flavor = "multi_thread")]
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_lines, clippy::many_single_char_names)]
 async fn a_hidden_text_is_hidden_at_the_moves_that_kept_it() {
     if admin_config().is_none() {
         eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
@@ -583,12 +583,12 @@ async fn a_moved_page_is_deleted_restored_and_erased_whole() {
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::too_many_lines)]
 async fn a_database_with_copies_at_its_moves_is_repaired() {
+    const MIGRATION: &str = "0090_moved_text";
+    const STANDS: &str = "zz9stands";
     if admin_config().is_none() {
         eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
         return;
     }
-    const MIGRATION: &str = "0090_moved_text";
-    const STANDS: &str = "zz9stands";
     let (database, app, mut alice, token, mut anon) = moderated("movemigrated").await;
     let db = direct(&database).await;
     // Three pages, each with a text a move kept: one edited since, one that still shows
