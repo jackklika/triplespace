@@ -7593,7 +7593,7 @@
             }
           },
           "400": {
-            "description": "`missingparam`, `ts-erase-partition` (not the tenant's `local`, `pages`, `actors`, `log` or `config`), `ts-erase-not-revision`, `ts-erase-structural` (a page record's `content`), `ts-erase-actor` (an account's record), `ts-erase-act` (more than the comment of an act; a job's event that carries rejected lines may lose its content too), `ts-erase-part` or `ts-erase-reason`.",
+            "description": "`missingparam`, `ts-erase-partition` (not the tenant's `local`, `pages`, `actors`, `log` or `config`), `ts-erase-not-revision`, `ts-erase-structural` (a page record's `content`), `ts-erase-actor` (an account's record), `ts-erase-act` (more than the comment of an act, or the attestation of the record of an imported author or an upstream IP address, which may lose its content; a job's event that carries rejected lines may lose its content too), `ts-erase-part` or `ts-erase-reason`.",
             "content": {
               "application/json": {
                 "schema": {

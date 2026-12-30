@@ -270,6 +270,22 @@ pub async fn users(ctx: &Ctx, query: &mut Map<String, Value>) -> Result<(), ApiE
                 },
             );
         }
+        // Where a surrogate's actor record is, for the one route that asks for it: the
+        // erasure of its raw value (01 §5.1; 0126 A61). No other read names the record.
+        if want("record")
+            && ctx.caller.effective.holds("ts-erase")
+            && let Some(offset) =
+                queries::actors::surrogate_record(ctx.db(), &ctx.tenant.slug, &key).await?
+            && let Some(partition) =
+                triplespace_projections::common::partition_of(ctx.db(), &ctx.tenant.slug, "actors")
+                    .await
+                    .map_err(ApiError::internal)?
+        {
+            u.insert(
+                "record".into(),
+                json!({"partition": partition, "offset": offset}),
+            );
+        }
         if want("operator") || want("subsidiaries") {
             subsidiary_props(ctx, &key, want("operator"), want("subsidiaries"), &mut u).await?;
         }

@@ -9,9 +9,10 @@
 //!
 //! The same route reaches the records of the tenant's `actors`, `log` and `config`
 //! partitions, which are not revisions (03 §9.10; 0126 A29, A31): an account's record is
-//! refused (`ts-erase-actor`), a setting's record may lose its `content`, and every other
-//! record its `comment` alone (`ts-erase-act`), but a job's event that carries rejected
-//! lines, which may lose its `content` too (0126 A32).
+//! refused (`ts-erase-actor`), a surrogate's may lose its `content`, the name or address of
+//! an upstream author who is no account here (0126 A61), a setting's record may lose its
+//! `content`, and every other record its `comment` alone (`ts-erase-act`), but a job's
+//! event that carries rejected lines, which may lose its `content` too (0126 A32).
 //!
 //! `POST /entity/{id}/mirror/erase` is an operator's takedown of a mirrored entity (01
 //! §5.4; 0006 A66): every record under its key in the provider's mirror partition, which
@@ -63,9 +64,10 @@ fn refused(e: &EraseError) -> Response {
             (StatusCode::BAD_REQUEST, "ts-erase-structural")
         }
         EraseError::Actor(_) => (StatusCode::BAD_REQUEST, "ts-erase-actor"),
-        EraseError::Act(_) | EraseError::InstanceAct(_) | EraseError::Authority(_) => {
-            (StatusCode::BAD_REQUEST, "ts-erase-act")
-        }
+        EraseError::Act(_)
+        | EraseError::Surrogate(_)
+        | EraseError::InstanceAct(_)
+        | EraseError::Authority(_) => (StatusCode::BAD_REQUEST, "ts-erase-act"),
         EraseError::Part(_) | EraseError::Empty => (StatusCode::BAD_REQUEST, "ts-erase-part"),
         EraseError::Reason(_) => (StatusCode::BAD_REQUEST, "ts-erase-reason"),
         EraseError::NoSubject => (StatusCode::NOT_FOUND, "ts-erase-no-revisions"),

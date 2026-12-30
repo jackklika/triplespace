@@ -332,7 +332,7 @@ owner = "triplespace-projections::actors"
 holds = ["content", "name"]
 erase = { rederive = "actors" }
 hide = "read-time"
-why = "An account's row: its name, its raw value (an address, an imported name, a remote actor's IRI), kind, status, operator and groups, from its newest actor record. No entry point erases such a record yet (03 §9.10); replaying an erased actor record empties the name and the raw value and marks the account vanished (`actors`). A name reaches an answer only through the viewer, who withholds one an `actor` ACL hides (09 §9.9)."
+why = "An account's row: its name, its raw value (an address, an imported name, a remote actor's IRI), kind, status, operator and groups, from its newest actor record. An account's name leaves by vanishing. A surrogate's record may be erased (03 §9.10; 0126 A61): its row then keeps the key alone, with the kind `anonymous` (`actors::erased_surrogate`), as replaying the erased record leaves it. A name reaches an answer only through the viewer, who withholds one an `actor` ACL hides (09 §9.9)."
 
 [[table]]
 name = "group"

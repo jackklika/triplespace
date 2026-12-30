@@ -25,13 +25,14 @@
 //!    name an erased or hidden item by design (09 §9.8).
 //! 2. **Erase**, through the erase route, one test for a comment, for a content and a
 //!    text, for the subjects whole, for what a job wrote and for an attestation alone.
-//! 3. **Search the stores** ([`seen_first`] before, [`gone`] and [`gone_but`] after).
+//! 3. **Search the stores** ([`seen_first`] before, [`gone`] after).
 //!    Every column of every table of `view`, `private`, `log` and `ops` is read from
 //!    `information_schema`, so a table added later is searched without anyone listing
 //!    it. A search that finds nothing proves nothing, so each marker is looked for
 //!    before the erasure too, and one in no column of `log`, or in none of `view` unless
-//!    [`LOG_ONLY`] lists it, fails the test. What an erasure is meant to leave is named
-//!    by its columns ([`gone_but`]) and held to the one record that keeps it.
+//!    [`LOG_ONLY`] lists it, fails the test. What an erasure leaves for an erasure of
+//!    its own, an imported author's name, is held to the one record that keeps it
+//!    ([`records_holding`]).
 //! 4. **Search the outputs** ([`outputs_gone`]). Every answer of step 1 that held a
 //!    marker carried a tag the act queued, letter for letter. An erasure queues its
 //!    tenant's tag too (0126 A54), which reaches the answers about another subject and
@@ -61,10 +62,6 @@
 //! An erasure is allowed no wait: every read answers without what was erased as soon as
 //! the erasure does, a suggestion list that L1 kept among them (0126 A56), and an `ETag`
 //! from before it answers `304` in no process (0126 A55).
-//!
-//! One finding is asserted where it is measured, so that closing it fails its test, in
-//! `a_record_a_job_wrote_is_erased_from_every_store`: an imported author's name, which
-//! `list=users` still serves by the surrogate's key (0126 Q12).
 //!
 //! Not looked for: an attestation's actor key, which the actor's own rows hold as well,
 //! so it is no marker; the comparison with a rebuild covers it
@@ -246,24 +243,16 @@ pub(super) async fn seen_first(database: &str, markers: &[&str]) {
 /// Fails if a marker of `markers` is in any column, but for the leaks [`KNOWN`] lists, and
 /// fails if a listed leak of one of these markers is no longer found.
 async fn gone(database: &str, markers: &[&str], when: &str) {
-    gone_but(database, markers, &[], when).await;
-}
-
-/// [`gone`], for an erasure that is meant to leave something: `kept` names each column
-/// that still holds a marker, the marker, and the rule that leaves it there. Checked both
-/// ways, as [`KNOWN`] is: a column named as kept that holds the marker no longer fails.
-async fn gone_but(database: &str, markers: &[&str], kept: &[(&str, &str, &str)], when: &str) {
     let found = held(database, markers).await;
-    let listed = || KNOWN.iter().chain(kept);
     let mut problems = Vec::new();
     for (column, ms) in &found {
         for m in ms {
-            if !listed().any(|(c, k, _)| c == column && k == m) {
+            if !KNOWN.iter().any(|(c, k, _)| c == column && k == m) {
                 problems.push(format!("`{m}` is still in {column}"));
             }
         }
     }
-    for (column, m, recorded) in listed() {
+    for (column, m, recorded) in KNOWN {
         if markers.contains(m) && !found.get(*column).is_some_and(|ms| ms.contains(*m)) {
             problems.push(format!(
                 "`{m}` is no longer in {column}: take it off the list ({recorded})"
@@ -2404,36 +2393,17 @@ const JOB: &[&str] = &[
     JOB_SUMMARY,
 ];
 
-/// What the erasure of the job's page, its rejected lines and its reason is meant to leave,
-/// by the rules of 03 §9.10: the column, the marker and the rule. Checked both ways
-/// ([`gone_but`]), so the day one of them is taken this list has to lose it.
-const JOB_KEPT: &[(&str, &str, &str)] = &[
-    (
-        "log.record.body",
-        JOB_AUTHOR,
-        "the record of the surrogate an imported author is given (07 §1.4) holds the name, \
-         and the erase route refuses an actor's record: a name and a raw value leave by \
-         vanishing alone (03 §9.10; 0126 A29). How a surrogate's does is 0126 Q12; until \
-         then `list=users`, asked by the surrogate's key, serves it to anyone",
-    ),
-    (
-        "view.actor.raw",
-        JOB_AUTHOR,
-        "the row of the same surrogate (0126 Q12)",
-    ),
-];
-
 /// 0126 §3; 03 §9.11 steps 1 to 4, a record planted through a job: an import that the
 /// runner carries (10 §6; 0104 §4) writes a page from a file whose title, text, summary
 /// and author are markers, rejects a page whose title is one, and holds its submitter's
 /// reason. While the job waits, the markers are in its row of the queue and nowhere else
 /// (0126 A37). Once it has run, the row is gone and the search of the stores sees each of
 /// them. The erasure of the page whole, of the content of the job's rejected lines and of
-/// the comment of its start, which is the submitter's reason (0126 A60), leaves them in no
-/// column of any table, in no answer and under no tag the erasure did not queue, but for
-/// what the rules of 03 §9.10 keep, which is named: the imported author's name in its
-/// surrogate's record, held to that one record of the log, which `list=users` still serves
-/// by the surrogate's key (0126 Q12).
+/// the comment of its start, which is the submitter's reason (0126 A60), leaves all but
+/// the imported author's name in no column of any table, in no answer and under no tag
+/// the erasure did not queue. The name is in its surrogate's record alone (07 §1.4), and
+/// the erasure of that record's content takes it (0126 A61): `list=users` gives the
+/// surrogate's key where it gave the name.
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::too_many_lines)]
 async fn a_record_a_job_wrote_is_erased_from_every_store() {
@@ -2571,8 +2541,30 @@ async fn a_record_a_job_wrote_is_erased_from_every_store() {
         body(Some(json!(["content"])), &at),
     )
     .await;
-    // What stays, asked for and refused, so that the day either is taken the list of
-    // what is kept loses it here too: the surrogate's record, and the start's content.
+    // The start's content says what the job was, and is refused; the reason is the
+    // record's comment, and goes as any act's comment does.
+    let start = super::erasure::job_event(&db, job_id, "start").await;
+    let r = b
+        .alice
+        .rest(
+            "POST",
+            &format!("/record/{}/{}/erase", start.0, start.1),
+            Some(body(Some(json!(["content"])), &at)),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+    assert_eq!(r.body["code"], "ts-erase-act", "{}", r.body);
+    assert_eq!(records_holding(&db, JOB_SUMMARY).await, [start]);
+    erase_at(
+        &mut b.alice,
+        &format!("/record/{}/{}", start.0, start.1),
+        body(None, &at),
+    )
+    .await;
+    // The author's name is not the page's alone: it is in the surrogate's record, of the
+    // log's, and leaves with that, below.
+    let of_page: Vec<&'static str> = JOB.iter().copied().filter(|m| *m != JOB_AUTHOR).collect();
+    gone(&database, &of_page, "when the erasure answers").await;
     let surrogate = db
         .query_one(
             "SELECT p.partition, a.\"offset\", a.actor_key FROM view.actor a
@@ -2588,44 +2580,7 @@ async fn a_record_a_job_wrote_is_erased_from_every_store() {
         u64::from_ne_bytes(partition.to_ne_bytes()),
         u64::try_from(offset).unwrap(),
     );
-    let start = super::erasure::job_event(&db, job_id, "start").await;
-    for (record, code) in [(surrogate, "ts-erase-actor"), (start, "ts-erase-act")] {
-        let r = b
-            .alice
-            .rest(
-                "POST",
-                &format!("/record/{}/{}/erase", record.0, record.1),
-                Some(body(Some(json!(["content"])), &at)),
-            )
-            .await;
-        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
-        assert_eq!(r.body["code"], code, "{}", r.body);
-    }
-    // The reason is the comment of the job's start, and goes as any act's comment does.
-    assert_eq!(records_holding(&db, JOB_SUMMARY).await, [start]);
-    erase_at(
-        &mut b.alice,
-        &format!("/record/{}/{}", start.0, start.1),
-        body(None, &at),
-    )
-    .await;
-    gone_but(&database, JOB, JOB_KEPT, "when the erasure answers").await;
-    // The log is one column: of its records, the surrogate's alone holds the name.
     assert_eq!(records_holding(&db, JOB_AUTHOR).await, [surrogate]);
-    // And the name is served: `list=users`, asked by the surrogate's key with no
-    // credential, answers with the raw value (0126 Q12). A known leak, held both ways:
-    // the day the name leaves, this fails and the list of what is kept loses it.
-    let mut anon = Client {
-        router: b.alice.router.clone(),
-        cookie: None,
-    };
-    let by_key = format!("action=query&list=users&ususers={}", enc(&surrogate_key));
-    let u = anon.api(&by_key).await;
-    assert_eq!(
-        u["query"]["users"][0]["name"],
-        format!("imported>{JOB_AUTHOR}"),
-        "when the erasure answers: {u}"
-    );
 
     let reached = outputs_gone(
         &b,
@@ -2653,14 +2608,36 @@ async fn a_record_a_job_wrote_is_erased_from_every_store() {
         "the erased page's title is suggested once the queues are consumed: {}",
         suggested.body
     );
-    gone_but(&database, JOB, JOB_KEPT, "after the worker ran").await;
+    gone(&database, &of_page, "after the worker ran").await;
     assert_eq!(records_holding(&db, JOB_AUTHOR).await, [surrogate]);
+
+    // Erased last, so that the page's answers are held above without it.
+    let mut anon = Client {
+        router: b.alice.router.clone(),
+        cookie: None,
+    };
+    let by_key = format!("action=query&list=users&ususers={}", enc(&surrogate_key));
     let u = anon.api(&by_key).await;
     assert_eq!(
         u["query"]["users"][0]["name"],
         format!("imported>{JOB_AUTHOR}"),
-        "after the worker ran: {u}"
+        "before the erasure: {u}"
     );
+    erase_at(
+        &mut b.alice,
+        &format!("/record/{}/{}", surrogate.0, surrogate.1),
+        body(Some(json!(["content"])), &at),
+    )
+    .await;
+    for when in [
+        "when the surrogate's erasure answers",
+        "after the worker ran",
+    ] {
+        gone(&database, JOB, when).await;
+        let u = anon.api(&by_key).await;
+        assert_eq!(u["query"]["users"][0]["name"], surrogate_key, "{when}: {u}");
+        drain(&database).await;
+    }
     // The job's page quotes neither the line nor the reason; its counts stand.
     let own = b.alice.rest("GET", &format!("/jobs/{job}"), None).await;
     assert_eq!(own.status, StatusCode::OK, "{}", own.body);

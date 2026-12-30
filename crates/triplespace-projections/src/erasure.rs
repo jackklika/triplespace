@@ -379,6 +379,9 @@ pub struct Changed {
     /// From `threads` and `pages` to `reports`: the keys of the stored reports that
     /// listed what went (0126 A7).
     reported: BTreeSet<String>,
+    /// The surrogates whose raw value went (0126 A61). An actor is no subject: the answers
+    /// that name one are about what it wrote, whatever that was.
+    actors: Vec<String>,
 }
 
 impl Changed {
@@ -724,14 +727,23 @@ mod run {
     }
 
     /// The actors' tables: an erased link is an unlink (0007 §7), and its row goes here,
-    /// whoever asked for the erasure. The other records of the partition stand whole or
-    /// leave by vanishing (0126 A29), so their rows are as a rebuild writes them already.
-    pub(super) async fn actors(cx: &PgCx, e: &Erasure<'_>, _: &mut Changed) -> Result<(), String> {
+    /// whoever asked for the erasure; and a surrogate whose record lost its content loses
+    /// its raw value and stays as an opaque actor (07 §1.4; 0126 A61). The other records
+    /// of the partition stand whole or leave by vanishing (0126 A29), so their rows are as
+    /// a rebuild writes them already.
+    pub(super) async fn actors(
+        cx: &PgCx,
+        e: &Erasure<'_>,
+        changed: &mut Changed,
+    ) -> Result<(), String> {
         for record in &e.targets {
-            if record.header().payload_type == crate::actors::payload::LINK
-                && record.body().content().is_erased()
-            {
+            if !record.body().content().is_erased() {
+                continue;
+            }
+            if record.header().payload_type == crate::actors::payload::LINK {
                 crate::actors::unlink(cx, e.tenant, record).await?;
+            } else if let Some(key) = crate::actors::erased_surrogate(cx, e.tenant, record).await? {
+                changed.actors.push(key);
             }
         }
         Ok(())
@@ -1094,11 +1106,17 @@ pub async fn dispatch(
     // which carries its tenant's tag alone, in an export's kept file, and behind an `ETag` a
     // reader keeps. A partition no export reads (`export = "private"`: the logins, the
     // accounts) is in none of them: a login is the instance's, and erasing one would
-    // otherwise take every tenant's files for a record none of them holds (0126 A30).
-    let exported = scatter_log_postgres::registry::describe(&*cx, partition)
-        .await
-        .map_err(|e| crate::common::describe(&e))?
-        .is_none_or(|p| p.export != "private");
+    // otherwise take every tenant's files for a record none of them holds (0126 A30). A
+    // surrogate's raw value is the one thing of such a partition that they hold: a history,
+    // a feed and a list of changes name the actor under their subjects' tags and the
+    // tenant's, an export writes it as the contributor of its revisions, and a waiting
+    // import's file holds it (0126 A61).
+    tags.extend(changed.actors.iter().cloned().map(Tag::Actor));
+    let exported = !changed.actors.is_empty()
+        || scatter_log_postgres::registry::describe(&*cx, partition)
+            .await
+            .map_err(|e| crate::common::describe(&e))?
+            .is_none_or(|p| p.export != "private");
     // A mirror's takedown is in the partition of no tenant, and every tenant serves what it
     // took: [`rederive_mirror`] reaches each.
     if exported && !tenant.is_empty() {

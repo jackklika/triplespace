@@ -2035,6 +2035,370 @@ async fn site_entry(
     .map(|r| (r.get(0), r.get(1), r.get(2)))
 }
 
+/// The name an upstream account has in the export this imports, and the address of an
+/// edit made with none.
+const UPSTREAM: &str = "Upstreamname9261";
+const UPSTREAM_IP: &str = "198.51.100.161";
+
+/// An export of a page whose one revision `UPSTREAM` made, or `UPSTREAM_IP`.
+fn upstream_page(title: &str, by_address: bool) -> String {
+    let page = super::export_page(
+        title,
+        4,
+        "2021-03-04T05:06:07Z",
+        UPSTREAM,
+        None,
+        "Upstream.",
+    );
+    if by_address {
+        page.replace(
+            &format!("<username>{UPSTREAM}</username><id>1</id>"),
+            &format!("<ip>{UPSTREAM_IP}</ip>"),
+        )
+    } else {
+        page
+    }
+}
+
+/// The surrogate that made the one revision of `Project:{title}`, and the page's ID.
+async fn author_of(db: &tokio_postgres::Client, title: &str) -> (String, u64) {
+    let r = db
+        .query_one(
+            "SELECT a.actor_key, p.page_id FROM view.page p
+               JOIN view.activity a ON a.tenant = p.tenant AND a.target_kind = $3
+                                   AND a.target_id = p.page_id::text AND a.revid IS NOT NULL
+              WHERE p.tenant = $1 AND p.ns = 4 AND p.title = $2",
+            &[
+                &TENANT,
+                &title,
+                &triplespace_projections::common::target_kind::PAGE,
+            ],
+        )
+        .await
+        .unwrap();
+    (r.get(0), u64::try_from(r.get::<_, i64>(1)).unwrap())
+}
+
+/// Every file under `dir`, each unpacked where it is compressed, as text.
+fn files_of(dir: &std::path::Path) -> Vec<(std::path::PathBuf, String)> {
+    use std::io::Read as _;
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            out.extend(files_of(&path));
+            continue;
+        }
+        let mut bytes = std::fs::read(&path).unwrap();
+        if path.extension().is_some_and(|e| e == "gz") {
+            let mut plain = Vec::new();
+            flate2::read::MultiGzDecoder::new(bytes.as_slice())
+                .read_to_end(&mut plain)
+                .unwrap();
+            bytes = plain;
+        }
+        out.push((path, String::from_utf8_lossy(&bytes).into_owned()));
+    }
+    out
+}
+
+/// `POST /export` of the pages in MediaWiki's XML, read with no account.
+async fn exported_xml(router: &axum::Router, pages: &[&str]) -> String {
+    let mut req = axum::http::Request::builder()
+        .method("POST")
+        .uri("/w/rest.php/triplespace/v0/export")
+        .header(axum::http::header::HOST, super::HOST)
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(
+            json!({"pages": pages, "history": true}).to_string(),
+        ))
+        .unwrap();
+    req.extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [203, 0, 113, 9],
+            50000,
+        ))));
+    let resp = tower::ServiceExt::oneshot(router.clone(), req)
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = http_body_util::BodyExt::collect(resp.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+/// 0126 §2 (A61); 03 §9.10; 07 §1.4: the erase route takes the raw value of a surrogate,
+/// the name of an upstream author who is no account here and the address of an edit made
+/// with none. The surrogate stays as an opaque actor: its revisions stay grouped under its
+/// key, and `list=users`, a page's history, the surrogate's contributions and the XML
+/// export give the key where they gave the value, live and after a rebuild. The
+/// surrogate's tag and the tenant's are queued, the tenant's kept export files are void
+/// and a waiting job's file is gone. A dump never held the name, and stays. An import of
+/// the same name afterwards mints another surrogate, and the erased one stays opaque.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn a_surrogates_raw_value_is_erased_and_its_revisions_stay_grouped() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice) = instance("erasesurrogate").await;
+    grant(&app, "Alice", "suppress").await;
+    grant(&app, "Alice", "sysop").await;
+    let dumps = std::env::temp_dir().join(format!("ts-erasesurrogate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dumps);
+    app.set_dumps_dir(dumps.clone());
+    let at = alice.csrf().await;
+    let db = direct(&database).await;
+    let import = async |c: &mut Client, pages: &[String]| {
+        let r = super::import_file(c, &at, false, &super::export_of(pages)).await;
+        assert!(r.get("error").is_none(), "{r}");
+        r
+    };
+    import(
+        &mut alice,
+        &[
+            upstream_page("Project:Named", false),
+            upstream_page("Project:Named again", false),
+            upstream_page("Project:Addressed", true),
+        ],
+    )
+    .await;
+    drain(&database).await;
+    let (author, named) = author_of(&db, "Named").await;
+    assert_eq!(author_of(&db, "Named again").await.0, author, "one author");
+    let (address, addressed) = author_of(&db, "Addressed").await;
+    assert!(author.starts_with("actor:") && address.starts_with("actor:") && author != address);
+
+    triplespace_cli::dump::run(triplespace_cli::dump::Dump {
+        database: database.clone(),
+        replica: None,
+        tenant: TENANT.into(),
+        dir: dumps.clone(),
+        keep: Some(7),
+    })
+    .await
+    .expect("the dump");
+    // A dump is named by the second it shows.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+
+    // Everything that names the two, read with no account.
+    let mut anon = Client {
+        router: alice.router.clone(),
+        cookie: None,
+    };
+    let reads = |key: &str, page: u64| {
+        [
+            format!("/w/api.php?action=query&list=users&ususers={key}&format=json&formatversion=2"),
+            format!(
+                "/w/api.php?action=query&prop=revisions&pageids={page}&rvprop=ids%7Cuser%7Cuserid&format=json&formatversion=2"
+            ),
+            format!(
+                "/w/api.php?action=query&list=usercontribs&ucuser={key}&ucprop=ids%7Ctitle&format=json&formatversion=2"
+            ),
+            format!("/w/rest.php/triplespace/v0/activity?target=page:{page}"),
+        ]
+    };
+    let told = async |c: &mut Client, key: &str, page: u64| {
+        let mut out = Vec::new();
+        for uri in reads(key, page) {
+            let r = c.send("GET", &uri, None, None, &[]).await;
+            assert_eq!(r.status, StatusCode::OK, "{uri}: {}", r.body);
+            out.push(r.body.to_string());
+        }
+        out
+    };
+    let pages = ["Project:Named", "Project:Named again", "Project:Addressed"];
+    for (key, page, value) in [
+        (&author, named, UPSTREAM),
+        (&address, addressed, UPSTREAM_IP),
+    ] {
+        for (said, uri) in told(&mut anon, key, page)
+            .await
+            .iter()
+            .zip(reads(key, page))
+        {
+            // The page's feed names a surrogate by its key and its kind, never its value.
+            let feed = uri.contains("/activity?");
+            assert_eq!(said.contains(value), !feed, "{uri}: {said}");
+        }
+    }
+    let xml = exported_xml(&alice.router, &pages).await;
+    assert!(
+        xml.contains(&format!("<username>imported&gt;{UPSTREAM}</username>"))
+            && xml.contains(&format!("<ip>{UPSTREAM_IP}</ip>")),
+        "{xml}"
+    );
+
+    // A job that waits holds a file with the name in it.
+    super::marker::set_setting(&database, "import.sync_pages", "0").await;
+    let waits = import(&mut alice, &[upstream_page("Project:Waiting", false)]).await;
+    assert_eq!(waits["job"]["status"], "queued", "{waits}");
+    let files = async || -> i64 {
+        db.query_one(
+            "SELECT count(*) FROM ops.job_queue WHERE payload IS NOT NULL",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0)
+    };
+    assert_eq!(files().await, 1);
+
+    // Where each surrogate's record is, told to one who may erase it and to nobody else.
+    let place = async |c: &mut Client, key: &str| {
+        let r = c
+            .api(&format!(
+                "action=query&list=users&ususers={key}&usprop=record"
+            ))
+            .await;
+        let record = r["query"]["users"][0]["record"].clone();
+        record["partition"].as_u64().zip(record["offset"].as_u64())
+    };
+    let actors = partition_named(&db, "actors").await;
+    assert_eq!(place(&mut anon, &author).await, None);
+    let author_record = place(&mut alice, &author)
+        .await
+        .expect("the author's record");
+    let address_record = place(&mut alice, &address).await.expect("the address's");
+    assert_eq!((author_record.0, address_record.0), (actors, actors));
+    let own = alice.api("action=query&meta=userinfo").await["query"]["userinfo"]["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        place(&mut alice, &own).await,
+        None,
+        "an account's record is not the erase route's to take"
+    );
+
+    // The attestation says who imported it, and stands.
+    let body = |parts: Value| json!({"reason": "privacy", "authority": "ticket:9", "parts": parts, "token": at});
+    let r = erase(&mut alice, author_record, body(json!(["attestation"]))).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+    assert_eq!(r.body["code"], "ts-erase-act", "{}", r.body);
+
+    let epoch = triplespace_projections::export_epoch::current(&db, TENANT)
+        .await
+        .unwrap();
+    let since = super::battery::purge_mark(&db).await;
+    // With no part named, what goes is the raw value, and a comment if there is one.
+    let r = erase(
+        &mut alice,
+        author_record,
+        json!({"reason": "privacy", "authority": "ticket:9", "token": at}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        r.body["erased"]["parts"],
+        json!(["content", "comment"]),
+        "{}",
+        r.body
+    );
+    let r = erase(&mut alice, address_record, body(json!(["content"]))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    let queued = super::battery::queued_since(&db, since).await;
+    for tag in [
+        format!("tenant:{TENANT}"),
+        format!("actor:{author}"),
+        format!("actor:{address}"),
+    ] {
+        assert!(queued.contains(&tag), "{tag} is not queued: {queued:?}");
+    }
+    assert_eq!(
+        triplespace_projections::export_epoch::current(&db, TENANT)
+            .await
+            .unwrap(),
+        epoch + 2,
+        "each erasure voids the tenant's kept export files, which hold the names"
+    );
+    assert_eq!(files().await, 0, "a waiting job's file held the name");
+    assert_eq!(
+        super::battery::held(&database, &[UPSTREAM, UPSTREAM_IP]).await,
+        std::collections::BTreeMap::new(),
+        "the names are in no column of any table"
+    );
+
+    // Each read names the key, and the author's two revisions are still one author's.
+    let opaque = async |c: &mut Client, when: &str| {
+        for (key, page, value) in [
+            (&author, named, UPSTREAM),
+            (&address, addressed, UPSTREAM_IP),
+        ] {
+            for (said, uri) in told(c, key, page).await.iter().zip(reads(key, page)) {
+                assert!(
+                    said.contains(key.as_str()) && !said.contains(value),
+                    "{when}: {uri}: {said}"
+                );
+            }
+        }
+        let own = c
+            .api(&format!(
+                "action=query&list=usercontribs&ucuser={author}&ucprop=ids"
+            ))
+            .await;
+        assert_eq!(
+            own["query"]["usercontribs"].as_array().unwrap().len(),
+            2,
+            "{when}: {own}"
+        );
+    };
+    opaque(&mut anon, "live").await;
+    let xml = exported_xml(&alice.router, &pages).await;
+    assert!(
+        xml.contains(&format!("<username>{author}</username>"))
+            && xml.contains(&format!("<username>{address}</username>"))
+            && !xml.contains("<ip>")
+            && !xml.contains(UPSTREAM),
+        "an erased address is no address: {xml}"
+    );
+    rebuilds_alike_once_worked(&database).await;
+    opaque(&mut anon, "after a rebuild").await;
+
+    // A dump holds the records of `local` alone, which name an author by its key: none of
+    // its files holds either value, and the erasure withdraws none (0118 A26).
+    let files = files_of(&dumps);
+    assert!(files.len() > 1, "a dump with a manifest and its graphs");
+    for (path, text) in files {
+        assert!(
+            !text.contains(UPSTREAM) && !text.contains(UPSTREAM_IP),
+            "{}",
+            path.display()
+        );
+    }
+    let listed = anon.send("GET", "/dumps/", None, None, &[]).await;
+    assert_eq!(
+        listed.body["dumps"].as_array().map(Vec::len),
+        Some(1),
+        "{}",
+        listed.body
+    );
+
+    // The same name seen again is another author: the erased one's name does not come back.
+    super::marker::set_setting(&database, "import.sync_pages", "100").await;
+    import(&mut alice, &[upstream_page("Project:Named later", false)]).await;
+    drain(&database).await;
+    let (later, _) = author_of(&db, "Named later").await;
+    assert_ne!(
+        later, author,
+        "a new surrogate for a name seen after its erasure"
+    );
+    opaque(&mut anon, "after a later import").await;
+    let u = anon
+        .api(&format!("action=query&list=users&ususers={later}"))
+        .await;
+    assert_eq!(
+        u["query"]["users"][0]["name"],
+        format!("imported>{UPSTREAM}"),
+        "{u}"
+    );
+    let _ = std::fs::remove_dir_all(&dumps);
+}
+
 /// The tenant's one block event: its record, its comment and visibility, and how many
 /// blocks stand.
 async fn block_row(db: &tokio_postgres::Client) -> (i64, i64, Option<String>, i16, i64) {

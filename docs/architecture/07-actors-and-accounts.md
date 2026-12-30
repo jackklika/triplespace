@@ -91,7 +91,7 @@ Actor records are projected to `view.actor`, whose columns, including `operator`
 
 ### 1.4 Actors with no stable numeric ID
 
-*Sources: [0007](../decisions/0007-actor-identity.md) §5; [0103](../decisions/0103-export-transfer-and-backup.md) §6.*
+*Sources: [0007](../decisions/0007-actor-identity.md) §5; [0103](../decisions/0103-export-transfer-and-backup.md) §6; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A61.*
 
 | Case | Treatment |
 |---|---|
@@ -102,7 +102,7 @@ Actor records are projected to `view.actor`, whose columns, including `operator`
 | **States with no revision metadata** | Observed states from JSON dumps carry no actor ([0002](../decisions/0002-source-graphs-and-mass-ingest.md) §8.3). Their actor is known only after a backfill from the API or the XML history dumps. |
 | **Fediverse actors** replying to a federated talk page | A surrogate `{base}/actor/{n}` of kind `federated`, whose actor record holds the remote actor IRI and its last-seen name; the IRI is content, never a key ([0022](../decisions/0022-federation.md) §8). |
 
-**Surrogates are minted by the tenant, in sequence,** from `log."{tenant}.actor_surrogate"` ([03](03-storage-caches-and-search.md) §2.3). Their actor key is `actor:{n}`: like `local`, the code `actor` is never registered, reads as the current tenant's, and is reserved in the shared namespace of slugs and issuer codes; outside the tenant a surrogate is named by its IRI. Its actor record is in the tenant's `actors` partition, keyed by that key. Surrogates carry no information about what they stand for. If a surrogate's actor record is erased, the surrogate stays behind as an opaque anonymous actor, and its revisions stay grouped. An IP seen after that erasure gets a new surrogate.
+**Surrogates are minted by the tenant, in sequence,** from `log."{tenant}.actor_surrogate"` ([03](03-storage-caches-and-search.md) §2.3). Their actor key is `actor:{n}`: like `local`, the code `actor` is never registered, reads as the current tenant's, and is reserved in the shared namespace of slugs and issuer codes; outside the tenant a surrogate is named by its IRI. Its actor record is in the tenant's `actors` partition, keyed by that key. Surrogates carry no information about what they stand for. If a surrogate's actor record is erased, the surrogate stays behind as an opaque anonymous actor, shown by its key, and its revisions stay grouped. A holder of `ts-erase` asks for it by the record ([01](01-log-and-records.md) §5.1), since a surrogate has no account that could ask to vanish. An IP or a name seen after that erasure gets a new surrogate, which shares nothing with the erased one: a later import of the same author does not bring the name back onto the old revisions, and the two are not one actor again (0126 A61).
 
 **No export carries a surrogate's raw value.** RDF, dumps, the update stream and federation name a surrogate by its IRI, `{base}/actor/{n}`, and nothing else; the raw value it stands for, an upstream IP address among them, stays in the actor record, which transfers and backups carry with the `actors` partition ([0103](../decisions/0103-export-transfer-and-backup.md) §6).
 

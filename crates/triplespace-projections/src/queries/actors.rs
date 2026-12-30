@@ -807,6 +807,29 @@ pub async fn surrogate_actor<C: PgClient>(
         .map(|r| r.get(0)))
 }
 
+/// The offset, in the tenant's `actors` partition, of the actor record a surrogate's row is
+/// drawn from; `None` for any other actor and for one the tenant has no row for. The
+/// erasure's read of its target (0126 A61), which holds the record itself to being a
+/// surrogate's.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn surrogate_record<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    key: &str,
+) -> Result<Option<u64>, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT \"offset\" FROM view.actor
+             WHERE tenant = $1 AND actor_key = $2 AND issuer = 'actor'",
+            &[&tenant, &key],
+        )
+        .await?
+        .and_then(|r| u64::try_from(r.get::<_, i64>(0)).ok()))
+}
+
 /// Whether a tenant has a row for an actor key. A write's read of its target (a thread
 /// on an account's talk page); it answers no principal.
 ///
