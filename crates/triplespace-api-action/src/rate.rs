@@ -116,8 +116,11 @@ pub(crate) fn cache_scope() -> (String, triplespace_cache_control::Proxy) {
 }
 
 /// The address of the client this request came from, where the request's layer knows
-/// one: what [`crate::auth::Caller::resolve`] checks autoblocks against (09 §3.5).
-pub(crate) fn client_address() -> Option<IpAddr> {
+/// one: what [`crate::auth::Caller::resolve`] checks address blocks against (09 §3.5).
+/// `None` once the request's handler has returned, so a response that goes on after it keeps
+/// what this said ([`crate::auth::Caller::resolve_at`]).
+#[must_use]
+pub fn client_address() -> Option<IpAddr> {
     *Scope::current()?.client.lock().ok()?
 }
 

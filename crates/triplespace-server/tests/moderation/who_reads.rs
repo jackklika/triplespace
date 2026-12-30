@@ -44,6 +44,8 @@ const SUPPRESSION: &[&str] = &[
     "a suppressed record's text",
     "a suppression's event",
     "a hidden name",
+    "a streamed suppression",
+    "a streamed hidden name",
     "an exported hidden name",
 ];
 
@@ -223,10 +225,62 @@ async fn told(app: &App, c: &mut Client, p: &Planted) -> BTreeSet<&'static str> 
     );
     let r = c.rest("GET", &format!("/actor/{NAMELESS}"), None).await;
     note("a hidden name", r.status == StatusCode::OK);
+    let rows = streamed(c).await;
+    let row = |what: &dyn Fn(&Value) -> bool| rows.iter().any(what);
+    let gone = p.gone.to_string();
+    // A stream of everything gives it to nobody, whatever they may read elsewhere.
+    note(
+        "a streamed row of a deleted page",
+        row(&|r| r["target"]["id"] == gone && !r["revid"].is_null()),
+    );
+    note(
+        "a streamed suppression",
+        row(&|r| r["log"]["type"] == "suppress"),
+    );
+    note("a streamed hidden name", row(&|r| says(r, NAMELESS)));
     let file = exported(app, c, p).await;
     note("an exported deleted entity", says(&file, WITHDRAWN));
     note("an exported hidden name", says(&file, &p.nameless));
     out
+}
+
+/// Every row `GET /activity/stream` sends `c` of what is in the feed already: it is asked
+/// to resume from before the first record.
+async fn streamed(c: &mut Client) -> Vec<Value> {
+    let mut req = Request::builder()
+        .uri(format!("{REST}/activity/stream?from=%7B%7D"))
+        .header(header::HOST, HOST);
+    if let Some(cookie) = &c.cookie {
+        req = req.header(header::COOKIE, format!("triplespace_session={cookie}"));
+    }
+    let mut req = req.body(Body::empty()).unwrap();
+    req.extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([203, 0, 113, 9], 50000))));
+    let response = c.router.clone().oneshot(req).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body();
+    let mut text = String::new();
+    // The rows there are come in one read, so the stream is quiet once they are sent.
+    loop {
+        let begun = text.contains("event: change");
+        let wait = std::time::Duration::from_millis(if begun { 1500 } else { 60_000 });
+        match tokio::time::timeout(wait, body.frame()).await {
+            Ok(Some(Ok(frame))) => {
+                if let Some(data) = frame.data_ref() {
+                    text.push_str(&String::from_utf8_lossy(data));
+                }
+            }
+            Ok(_) => break,
+            Err(_) => {
+                assert!(begun, "the stream sent no row: {text}");
+                break;
+            }
+        }
+    }
+    text.lines()
+        .filter_map(|l| l.strip_prefix("data: "))
+        .filter_map(|d| serde_json::from_str(d).ok())
+        .collect()
 }
 
 /// The file of an export `c` has queued and a runner has written, whole: the deleted entity
@@ -449,6 +503,9 @@ async fn a_hidden_part_is_not_given_past_a_block_or_a_credentials_grants() {
     // A member of a group that includes the deletion group and holds no permission.
     let mut auditor = account(&from, "Whoauditor", "auditor-secret-1234").await;
     grant(&app, "Whoauditor", "read-all").await;
+    // One that no block on an address spares, as it spares a `sysop`.
+    let mut censor = account(&from, "Whocensor", "censor-secret-1234").await;
+    grant(&app, "Whocensor", "suppress").await;
     let mut keys = keyed(
         &app,
         &mut warden,
@@ -521,17 +578,27 @@ async fn a_hidden_part_is_not_given_past_a_block_or_a_credentials_grants() {
             wrong.push(format!("{who}: {given:?}"));
         }
     }
-    // And so does one on the address, for an account it holds.
+    // And so does one on the address, for an account it holds, and for as long as a stream
+    // is open and not for its first event alone.
+    let given = told(&app, &mut censor, &p).await;
+    if !given.contains("a streamed suppression") {
+        wrong.push(format!("the suppression group alone: {given:?}"));
+    }
     ok(&alice
         .api_post(&block("user=198.51.100.7&tsallbutread=1"))
         .await);
-    let mut away = Client {
-        router: at(&alice.router, [198, 51, 100, 7]),
-        cookie: auditor.cookie.clone(),
-    };
-    let given = told(&app, &mut away, &p).await;
-    if !given.is_empty() {
-        wrong.push(format!("from a blocked address: {given:?}"));
+    for (who, cookie) in [
+        ("the auditor", &auditor.cookie),
+        ("the censor", &censor.cookie),
+    ] {
+        let mut away = Client {
+            router: at(&alice.router, [198, 51, 100, 7]),
+            cookie: cookie.clone(),
+        };
+        let given = told(&app, &mut away, &p).await;
+        if !given.is_empty() {
+            wrong.push(format!("{who} from a blocked address: {given:?}"));
+        }
     }
     let _ = std::fs::remove_dir_all(&files);
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -666,7 +733,60 @@ async fn a_hidden_event_is_notified_to_nobody() {
             .await;
         assert_eq!(r["revisiondelete"]["items"][0]["status"], "Success", "{r}");
     }
-    assert_eq!(told(&mut bob).await, (whole, json!(2)), "shown again");
+    assert_eq!(
+        told(&mut bob).await,
+        (whole.clone(), json!(2)),
+        "shown again"
+    );
+
+    // More of what is withheld than a count reads at once, and newer than what is not (0126
+    // A79): the count is of what the list shows.
+    let r = alice
+        .api_post(&format!(
+            "action=revisiondelete&type=logging&ids={block}&hide=user&token={t}"
+        ))
+        .await;
+    assert_eq!(r["revisiondelete"]["items"][0]["status"], "Success", "{r}");
+    // Once the purge has come to it: what is put there afterwards stays for the read to
+    // withhold.
+    let of_the_block = async || -> i64 {
+        db.query_one(
+            "SELECT count(*) FROM private.inbox i
+             JOIN view.activity a ON a.partition = i.partition AND a.\"offset\" = i.\"offset\"
+             WHERE a.tenant = $1 AND a.logid = $2",
+            &[&TENANT, &i64::try_from(block).unwrap()],
+        )
+        .await
+        .unwrap()
+        .get(0)
+    };
+    for _ in 0..200 {
+        app.catch_up_async().await.expect("the purge");
+        if of_the_block().await == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(of_the_block().await, 0, "purged again");
+    let copies = db
+        .execute(
+            "INSERT INTO private.inbox
+                    (actor_key, partition, \"offset\", reason, target_kind, target_id, published)
+             SELECT k.actor_key, k.partition, k.\"offset\", 'copy ' || n, k.target_kind,
+                    k.target_id, now() + make_interval(secs => n)
+             FROM public.kept k
+             JOIN view.activity a ON a.partition = k.partition AND a.\"offset\" = k.\"offset\"
+             CROSS JOIN generate_series(1, 250) n
+             WHERE a.tenant = $1 AND a.logid = $2",
+            &[&TENANT, &i64::try_from(block).unwrap()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(copies, 250);
+    let (list, count) = told(&mut bob).await;
+    assert_eq!((list.len(), count), (1, json!(1)), "{list:?}");
+    assert!(whole.contains(&list[0]), "{list:?}");
+    assert_eq!(of_the_block().await, 250, "withheld by the read alone");
 }
 
 /// 09 §9.5; 21 §4.2; 0126 A78: the file of an export holds what was left to the request that

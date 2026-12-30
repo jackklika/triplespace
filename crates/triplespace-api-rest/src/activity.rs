@@ -510,6 +510,9 @@ struct Subscription {
     /// What the caller came with, its session or key: who it is and what it may read are
     /// asked again whenever there are rows to send.
     credentials: HeaderMap,
+    /// The address the subscription came from: the blocks on it hold for the stream as they
+    /// did for the request (09 §3.5), and those set since as well.
+    address: Option<std::net::IpAddr>,
     /// The caller as last resolved.
     caller: Caller,
     holding: Option<Holding>,
@@ -561,9 +564,10 @@ async fn next_change(
         // is no longer who subscribed, or may no longer read, is sent nothing further:
         // the stream ends, and a new subscription answers it as it now stands.
         if next != sub.marks {
-            let caller = Caller::resolve(&**client, &sub.tenant.slug, &sub.credentials)
-                .await
-                .ok()?;
+            let caller =
+                Caller::resolve_at(&**client, &sub.tenant.slug, &sub.credentials, sub.address)
+                    .await
+                    .ok()?;
             if caller.identity.actor_key != sub.caller.identity.actor_key
                 || caller.require("read").is_err()
             {
@@ -687,6 +691,7 @@ pub async fn stream(
         feed,
         viewer,
         credentials: headers.clone(),
+        address: triplespace_api_action::rate::client_address(),
         caller: ctx.caller.clone(),
         holding,
         views,

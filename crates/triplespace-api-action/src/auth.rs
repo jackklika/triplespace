@@ -86,6 +86,28 @@ impl Caller {
         if let Some(held) = crate::rate::held_caller(tenant, cookie.as_deref(), bearer.as_deref()) {
             return Ok(held);
         }
+        let caller =
+            Self::resolve_at(client, tenant, headers, crate::rate::client_address()).await?;
+        crate::rate::hold_caller(tenant, cookie.as_deref(), bearer.as_deref(), &caller);
+        Ok(caller)
+    }
+
+    /// [`Self::resolve`] for a request from `address`, as things are now: for a response that
+    /// goes on after its request was handled, as a stream does. What the request's own
+    /// handling knows of itself, its address among it, is gone by then, so the response keeps
+    /// the address ([`crate::rate::client_address`]) and asks with it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::resolve`].
+    pub async fn resolve_at<C: GenericClient>(
+        client: &C,
+        tenant: &str,
+        headers: &HeaderMap,
+        address: Option<std::net::IpAddr>,
+    ) -> Result<Self, ApiError> {
+        let cookie = session_cookie(headers);
+        let bearer = bearer(headers);
         let auth = match (&bearer, &cookie) {
             (Some(b), _) => Auth::Bearer(b),
             (None, Some(c)) => Auth::Cookie(c),
@@ -101,10 +123,9 @@ impl Caller {
             effective: r.effective,
             address_block: None,
         };
-        if let Some(address) = crate::rate::client_address() {
+        if let Some(address) = address {
             caller.apply_address_blocks(client, tenant, address).await?;
         }
-        crate::rate::hold_caller(tenant, cookie.as_deref(), bearer.as_deref(), &caller);
         Ok(caller)
     }
 

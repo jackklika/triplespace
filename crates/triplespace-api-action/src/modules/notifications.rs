@@ -84,7 +84,11 @@ fn reasons_of(section: &str) -> Reasons<'static> {
 }
 
 /// The most unread items counted; Echo shows more as `99+`.
-const COUNT_CAP: i64 = 100;
+const COUNT_CAP: usize = 100;
+
+/// How many unread rows a count reads at most, where the reader may see too few of them to
+/// reach [`COUNT_CAP`]: the bell is on every page.
+const COUNT_READS: usize = 2_000;
 
 /// The items the caller may still see (16 §5.2): an item is left out when its record is
 /// hidden in any part or erased, whatever it is about, and one about a thread also when the
@@ -165,18 +169,24 @@ async fn visible(ctx: &Ctx, mut items: Vec<Item>) -> Result<Vec<Item>, ApiError>
     Ok(out)
 }
 
-/// The unread items of a section the caller may see, up to [`COUNT_CAP`].
+/// The unread items of a section the caller may see, up to [`COUNT_CAP`]: rows are read on
+/// past those left out, as the list reads them ([`list_of`]), so that the count is not less
+/// than what the list shows, until the inbox ends or [`COUNT_READS`] are read (0126 A79).
 async fn unread(ctx: &Ctx, me: &str, reasons: Reasons<'_>) -> Result<i64, ApiError> {
-    let items = inbox::list(
-        ctx.accounts().await?,
-        me,
-        Filter::Unread,
-        reasons,
-        COUNT_CAP,
-        None,
-    )
-    .await?;
-    Ok(i64::try_from(visible(ctx, items).await?.len()).unwrap_or(COUNT_CAP))
+    let chunk = i64::try_from(COUNT_CAP).unwrap_or(i64::MAX);
+    let (mut seen, mut read, mut before) = (0, 0, None);
+    while seen < COUNT_CAP && read < COUNT_READS {
+        let db = ctx.accounts().await?;
+        let rows = inbox::list(db, me, Filter::Unread, reasons, chunk, before).await?;
+        let last = rows.len() < COUNT_CAP;
+        read += rows.len();
+        before = rows.last().map(|r| r.id);
+        seen += visible(ctx, rows).await?.len();
+        if last {
+            break;
+        }
+    }
+    Ok(i64::try_from(seen.min(COUNT_CAP)).unwrap_or(i64::MAX))
 }
 
 fn count_json(n: i64) -> Value {

@@ -2,7 +2,7 @@
 
 - **Status:** Accepted with proposed amendment (A70, A72, A73, A74, A75, A76, A77)
 - **Date:** 2026-12-18
-- **Updated:** 2026-12-30 (A78)
+- **Updated:** 2026-12-30 (A79)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0013](0013-postgres-storage.md), [0023](0023-moderation.md), [0039](0039-files-and-media.md), [0119](0119-the-shared-cache-in-valkey.md)
 
@@ -726,5 +726,14 @@ Replaced text: 03 §9.9, "An import counts a revision as present by its time and
 - **Source:** Direct: Claude, while building the fixes of the second 2026-12-30 review of 0126's branch, 2026-12-30; unconfirmed
 - **Change:** extends §2; corrects A72
 - **Summary:** An export job reads what the request that queued it could read, and its file is given only to a request that reads as much. A72 said that no credential reads a hidden name, and none anything hidden without `viewdeleted`. It was not so for a job: the runner evaluated the account with no credential, so a key with `basic` queued an export of a deleted item and of a page that a hidden account had written on, and fetched both whole from the file, where the same request answered in place withholds them. The second review of 2026-12-30 found it. (1) The job is narrowed as every job is now (0118 A36). (2) The file. `GET /export/{id}` asked whose the job was and nothing else, so a file made in a session went to every key of the account. What the file was made with is written beside it in the blob store, as `reader.json`: the groups the job read by, those it was excluded from, whether it held `read` everywhere, and what it was left of what is hidden (A72). A request that is left less is refused, `403 export-reads-more`, and told to ask for the export itself; nothing is taken out of the file. The comparison is by group and not by what the file holds, which is not kept, so a file is refused to a narrower request also where nothing in it was hidden. A block written since the file was made is counted, as it is for any read. (3) The choice. The reading could have gone into the job's finish record; it is kept beside the file, because a record of the log names no credential and nothing about one (07 §5.1), and it goes when the file does. (4) A file made before this has nothing beside it and is given to a request that reads all the account may, so to a session with no block and to no key. It is gone after `export.keep_days` in any case. Changed: 09 §9.5; 03 §9.9; 16 §2.2; 21 §4.2; `GET /export/{id}` in `routes.toml`; `export-files` in `outputs.toml`.
+
+Replaced text: none.
+
+### A79. An open stream keeps the address it was asked from, and an unread count reads on past what is withheld
+
+- **Date:** 2026-12-30
+- **Source:** Direct: Claude, while building the fixes of the second 2026-12-30 review of 0126's branch, 2026-12-30; unconfirmed
+- **Change:** corrects A72, A73
+- **Summary:** Two reads were narrower or wider than what they stand beside. (1) `GET /activity/stream` evaluates its caller again whenever something has been written, and looked for the block on the client's address in the state of a request that had ended. So the block held for the opening of the stream and not for its events, and since A72 has such a block take the reading of what is hidden, a member of the suppression group under one was refused the suppression log by every read and sent it by the stream. The stream keeps the address it was asked from and evaluates with it, so a block on the address that is written or lifted while the stream is open takes effect too. No other answer that outlives its request evaluates its caller again: the update stream has no caller and sends what everyone may read, an export answered in place fixes its reader before its first byte, a job has a rule of its own (A78), and a notification is addressed by the rights of who receives it. (2) The count of unread notifications read the newest 100 unread rows and then left out what the reader may not see, so with 100 such rows on top it said 0 while the list, which reads on past them, showed older ones. It reads on as the list does, until 100 are counted, the inbox ends or 2,000 rows are read. The bound is there because the count is on every page of the site; past it the count can still be less than the list. Changed: 16 §4.4, §5.2.
 
 Replaced text: none.
