@@ -53,15 +53,18 @@ async fn partitions(client: &tokio_postgres::Client) -> Result<Vec<Partition>> {
 /// `first_seen` and `resolved_version` come out as live composition left them. Records one
 /// transaction appended to several partitions replay in the group's order, which lists a
 /// partition before those that depend on it: the instance `config`, the instance `log`
-/// (surrogates), mirrors, the instance's other partitions, then each tenant's.
+/// (surrogates), mirrors, the instance's other partitions, then each tenant's. A tenant's
+/// entity sources come after its other partitions, as mirrors come after the instance's
+/// `log`: a load's start is in the tenant's `log`, and says that the entities it wrote are
+/// no rows of the activity table (0126 A64).
 fn grouped(partitions: &[Partition]) -> Vec<Vec<u64>> {
-    fn rank(p: &Partition) -> (u8, &str) {
+    fn rank(p: &Partition) -> (u8, &str, bool) {
         match (&p.tenant, p.name.as_str()) {
-            (None, "config") => (0, ""),
-            (None, "log") => (1, ""),
-            (None, n) if n.starts_with("mirror/") => (2, ""),
-            (None, _) => (3, ""),
-            (Some(t), _) => (4, t.as_str()),
+            (None, "config") => (0, "", false),
+            (None, "log") => (1, "", false),
+            (None, n) if n.starts_with("mirror/") => (2, "", false),
+            (None, _) => (3, "", false),
+            (Some(t), n) => (4, t.as_str(), n.starts_with("source/")),
         }
     }
     let mut ordered: Vec<&Partition> = partitions.iter().collect();
@@ -255,11 +258,12 @@ mod tests {
 
     // 03 §6.1 (0013 A116): every partition in one group, listed in dependency order for
     // records appended together: the instance's (config, log, mirrors, the rest), then each
-    // tenant's.
+    // tenant's, its entity sources after its log, where a load's start is (0126 A64).
     #[test]
     fn every_partition_replays_as_one_group() {
         let parts = vec![
             part(9, Some("lb"), "pages"),
+            part(4, Some("lb"), "source/mhc"),
             part(5, None, "mirror/wikidata"),
             part(7, Some("lb"), "log"),
             part(2, None, "log"),
@@ -267,6 +271,6 @@ mod tests {
             part(8, Some("lb"), "config"),
             part(3, Some("cu"), "local"),
         ];
-        assert_eq!(grouped(&parts), vec![vec![1, 2, 5, 3, 7, 8, 9]]);
+        assert_eq!(grouped(&parts), vec![vec![1, 2, 5, 3, 7, 8, 9, 4]]);
     }
 }

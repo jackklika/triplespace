@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-10-08
-- **Updated:** 2026-12-13 (A11)
+- **Updated:** 2026-12-29 (A12)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0002](0002-source-graphs-and-mass-ingest.md), [0003](0003-statement-ui.md), [0004](0004-identity-clusters-and-equivalence.md), [0007](0007-actor-identity.md), [0009](0009-keyed-entity-types-and-domain.md), [0022](0022-federation.md), [0024](0024-subsidiary-accounts.md), [0026](0026-sitelinks.md), [0043](0043-lua-modules.md), [0044](0044-tenant-relative-ids.md), [0048](0048-notation.md), [0052](0052-page-repositories-and-title-inheritance.md), [0056](0056-security-model.md), [0065](0065-mediainfo-captions-and-commons.md), [0071](0071-derived-statements-from-mirrored-pages.md), [Wikibase data model and ontology contract](../api/wikibase-compat.md)
 
@@ -202,3 +202,9 @@ Replaced text: 05 §6.8 (the binding paragraph).
 
 Replaced text: 01 §2.5 ("Numbers from 2^12 to 2^13 − 1 are never allocated in the registry"); 05 §6.4 ("Provider numbers from 2^12 to 2^13 − 1 are reserved for entity sources"); 18 §1.3 ("from 2^12 to 2^13 − 1").
 
+### A12. A takedown writes to a source's partition too
+
+- **Date:** 2026-12-29
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-29; unconfirmed
+- **Change:** extends §4
+- **Summary:** A source's jobs are still the only writers of an entity's state in `source/{name}`. A holder of the tenant's `ts-erase` may take down an item of the source, which writes two records there: an `erase` of every record under the item's ID, and a `hold` on the ID, which the source's loads, its follower and its fetches skip until it is released. The decision and what it reaches are 0126 A64. Chapter text: 05 §6.4.

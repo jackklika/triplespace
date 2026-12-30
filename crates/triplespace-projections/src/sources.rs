@@ -135,9 +135,10 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for KeyedSurrogateProjection {
 /// or any local operation sets the row; a `tombstone`, or an upstream `redirect`, removes
 /// the mirror's row, since the mirror no longer contributes.
 ///
-/// It also keeps `view.mirror_hold`, the keys of a mirror partition that no sync writes
-/// (01 §5.4; 0006 A66): a `hold` operation sets its entity's row and one with `release`
-/// marks it released. A hold is about the key and sets no cursor.
+/// It also keeps `view.mirror_hold`, the keys of a mirror's partition or an entity
+/// source's that nothing writes (01 §5.4; 0006 A66; 0126 A64): a `hold` operation sets its
+/// entity's row and one with `release` marks it released. A hold is about the key and sets
+/// no cursor.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct EntitySourceProjection;
 

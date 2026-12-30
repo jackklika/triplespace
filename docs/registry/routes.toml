@@ -325,8 +325,8 @@ sources = "[0006](../decisions/0006-log-integrity-and-erasure.md) A39"
 
 [[route]]
 routes = ["POST /entity/{id}/mirror/erase", "POST /entity/{id}/mirror/release"]
-purpose = "An operator's takedown of a mirrored entity, and its release ([01](01-log-and-records.md) §5.4): `erase` takes every part of every record under the entity's key in its provider's mirror partition and holds the key, so that no sync writes it again; `release` lifts the hold. Asked at the primary tenant, with `ts-erase` there. `reason`, `authority` and `comment` as for any erasure; `release` takes `comment` alone"
-sources = "[0006](../decisions/0006-log-integrity-and-erasure.md) A66"
+purpose = "The takedown of a mirrored entity, and its release ([01](01-log-and-records.md) §5.4): `erase` takes every part of every record under the entity's key in the partition that mirrors it and holds the key, so that nothing writes it again; `release` lifts the hold. Asked at the primary tenant, with `ts-erase` there, or, for an item of an entity source of the tenant's, at that tenant with `ts-erase` there. `reason`, `authority` and `comment` as for any erasure; `release` takes `comment` alone"
+sources = "[0006](../decisions/0006-log-integrity-and-erasure.md) A66; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A64"
 
 [[route]]
 routes = ["GET /entity/{id}/referrers"]

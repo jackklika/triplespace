@@ -1904,17 +1904,51 @@ pub(crate) async fn set_deleted(
     .map_err(|e| sql(&e))
 }
 
-/// Forgets when an entity was first seen, before an erasure composes it again: the row's
-/// `first_seen` is the earliest of its sources' and only ever moves back, so an erased
-/// source's would stay.
+/// Sets when an entity was first seen to the earliest of its change sets that are left,
+/// before an erasure composes it again. The row's `first_seen` only ever moves back, so an
+/// erased change set's time would stay where a rebuild, which reads that one as absent
+/// (01 §5.3), derives a later one. The change sets are those of the graphs that still hold
+/// the entity, the tenant's own and the shared ones it reads.
 ///
 /// # Errors
 ///
 /// The database's.
-pub(crate) async fn forget_first_seen(cx: &PgCx, tenant: &str, id: &str) -> Result<u64, String> {
+pub(crate) async fn reset_first_seen(
+    cx: &PgCx,
+    tenant: &str,
+    id: &EntityId,
+) -> Result<u64, String> {
+    let Some(key) = header_key_for(cx, id).await? else {
+        return Ok(0);
+    };
+    let graphs = cx
+        .query(
+            "SELECT tenant, graph FROM view.entity_source
+              WHERE tenant IN ($1, '') AND entity_id = $2",
+            &[&tenant, &id.as_str()],
+        )
+        .await
+        .map_err(|e| sql(&e))?;
+    let mut first: Option<u64> = None;
+    for row in graphs {
+        let (owner, graph): (String, String) = (row.get(0), row.get(1));
+        let Some(partition) = partition_of(cx, &owner, &graph).await? else {
+            continue;
+        };
+        for (_, record) in scatter_log_postgres::log::read_by_key(cx, partition, &key)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            let h = record.header();
+            if h.payload_type == PAYLOAD_CHANGESET && !record.body().content().is_erased() {
+                first = Some(first.map_or(h.appended_at, |f| f.min(h.appended_at)));
+            }
+        }
+    }
     cx.execute(
-        "UPDATE view.entity SET first_seen = 'infinity' WHERE tenant = $1 AND id = $2",
-        &[&tenant, &id],
+        "UPDATE view.entity SET first_seen = coalesce($3, 'infinity'::timestamptz)
+          WHERE tenant = $1 AND id = $2",
+        &[&tenant, &id.as_str(), &first.map(time_of)],
     )
     .await
     .map_err(|e| sql(&e))

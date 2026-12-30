@@ -1942,11 +1942,12 @@ async fn mirror_views(database: &str) -> Vec<Vec<String>> {
         .collect();
     let mut out = Vec::new();
     for table in tables {
-        // What a rebuild numbers anew is left out: a composition's version, a
-        // generation, which only ever counts up, and the IDs a row is given as written.
+        // What a rebuild numbers anew is left out: a composition's version, the count of
+        // the times a state was folded (`version`), a generation, which only ever counts
+        // up, and the IDs a row is given as written.
         let q = format!(
-            "SELECT '{table}|' || (row_to_json(t)::jsonb - 'resolved_version' - 'generation'
-                    - 'logid' - 'resolved_at' - 'updated_at')::text
+            "SELECT '{table}|' || (row_to_json(t)::jsonb - 'resolved_version' - 'version'
+                    - 'generation' - 'logid' - 'resolved_at' - 'updated_at')::text
              FROM view.\"{table}\" t ORDER BY 1"
         );
         out.push(
@@ -2813,6 +2814,694 @@ async fn a_mirrored_entity_is_taken_down_and_held() {
     let now = mirror_records(&database, "XDQ21").await;
     assert_eq!(now.len(), after.len() + 1, "{now:?}");
     assert!(!now.last().unwrap().1, "the new state is not erased");
+    mirror_rebuilds_alike(&database).await;
+}
+
+/// The records under `key` in the source `lb` of `tenant`: each one's offset, with whether
+/// every part of it is erased.
+async fn source_records(database: &str, tenant: &str, key: &str) -> Vec<(i64, bool)> {
+    direct(database)
+        .await
+        .query(
+            "SELECT r.\"offset\", r.erased = 7 FROM log.record r JOIN log.partition p USING (partition)
+             WHERE p.tenant = $1 AND p.name = 'source/lb' AND r.key = $2 ORDER BY 1",
+            &[&tenant, &key],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect()
+}
+
+/// Makes the row of a follower hold one change refused today, for a reason that quotes
+/// `text` (03 §9.9).
+async fn follower_refused(
+    db: &tokio_postgres::Client,
+    tenant: &str,
+    kind: &str,
+    name: &str,
+    text: &str,
+) {
+    let open = json!({"open": {"id": 1, "day": 20_000, "batches": 1, "rows": 1, "late": 0,
+        "stale": 0, "counts": {"created": 0, "merged": 0, "unchanged": 0, "rejected": 1},
+        "rejected_total": 1, "rejects": [{"line": 1, "reason": format!("bad: {text}")}]}});
+    db.execute(
+        "INSERT INTO ops.repo_cursor (tenant, kind, name, job) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (tenant, kind, name) DO UPDATE SET job = EXCLUDED.job",
+        &[&tenant, &kind, &name, &open],
+    )
+    .await
+    .unwrap();
+}
+
+/// What the row of a follower holds of its day's jobs, as text.
+async fn refused_today(db: &tokio_postgres::Client, tenant: &str, name: &str) -> String {
+    db.query_one(
+        "SELECT coalesce(job::text, '') FROM ops.repo_cursor WHERE tenant = $1 AND name = $2",
+        &[&tenant, &name],
+    )
+    .await
+    .unwrap()
+    .get(0)
+}
+
+/// The tenant's entities whose composed body holds `text`.
+async fn composed_with(database: &str, text: &str) -> Vec<String> {
+    direct(database)
+        .await
+        .query(
+            "SELECT id FROM view.entity WHERE tenant = $1
+                AND encode(resolved, 'escape') LIKE '%' || $2 || '%' ORDER BY id",
+            &[&TENANT, &text],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
+}
+
+/// The IDs `action=wbsearchentities` answers for a text.
+async fn found_by(c: &mut Client, text: &str) -> Vec<String> {
+    let r = c
+        .api(&format!(
+            "action=wbsearchentities&search={}&language=en&type=item",
+            enc(text)
+        ))
+        .await;
+    r["search"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{r}"))
+        .iter()
+        .map(|m| m["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+// 01 §5.4; 0078 §4; 0126 A64: a takedown at the tenant that holds `ts-erase` erases every
+// record of an item of one of its entity sources and holds its ID in the source's
+// partition. What the source said is then in no column of any table, in no answer, in no
+// partner of its cluster and in no dump that is served; what the tenant itself says of
+// the item stays; a load skips the ID while it is held; a rebuild derives the same rows,
+// the hold among them; and a release lets the next load write it again.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn an_item_of_a_source_is_taken_down_and_held() {
+    use super::marker::{LOADED, LOADED_LABEL, LOADED_OPEN};
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice) = instance("erasesource").await;
+    let db = direct(&database).await;
+    super::marker::updates_on(&mut alice, &db).await;
+    super::marker::loaded_source(&database).await;
+    drain(&database).await;
+    let t = alice.csrf().await;
+    // The tenant says something of its own about the item, and an item of its own is the
+    // same thing: a cluster, whose bodies hold what the source said (05 §6.6).
+    let out = alice
+        .api_post(&format!(
+            "action=wbeditentity&id={LOADED}&data={}&token={}",
+            enc(r#"{"labels":{"fr":{"language":"fr","value":"Le nôtre"}}}"#),
+            enc(&t)
+        ))
+        .await;
+    assert_eq!(out["success"], 1, "{out}");
+    let out = alice
+        .api_post(&format!(
+            "action=wbeditentity&new=item&data={}&ts-sameas={LOADED}&token={}",
+            enc(r#"{"labels":{"de":{"language":"de","value":"Partner"}}}"#),
+            enc(&t)
+        ))
+        .await;
+    let partner = out["entity"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{out}"))
+        .to_string();
+    drain(&database).await;
+    assert_eq!(
+        labels_of(&mut alice, LOADED).await,
+        (Some(LOADED_LABEL.into()), Some("Le nôtre".into()))
+    );
+    assert!(
+        composed_with(&database, LOADED_LABEL)
+            .await
+            .contains(&partner),
+        "the partner's body holds what the source said"
+    );
+    assert!(!found_by(&mut alice, LOADED_LABEL).await.is_empty());
+    let before = source_records(&database, TENANT, LOADED).await;
+    assert!(!before.is_empty() && before.iter().all(|(_, erased)| !erased));
+    // 09 §9.7; 0118 A25: a dump taken now holds the item.
+    let dumps = std::env::temp_dir().join(format!("ts-takedown-source-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dumps);
+    app.set_dumps_dir(dumps.clone());
+    triplespace_cli::dump::run(triplespace_cli::dump::Dump {
+        database: database.clone(),
+        replica: None,
+        tenant: TENANT.into(),
+        dir: dumps.clone(),
+        keep: Some(7),
+    })
+    .await
+    .unwrap();
+    let mut anon = Client {
+        router: alice.router.clone(),
+        cookie: None,
+    };
+    let listed = anon.send("GET", "/dumps/", None, None, &[]).await;
+    assert_eq!(
+        listed.body["dumps"].as_array().map(Vec::len),
+        Some(1),
+        "{}",
+        listed.body
+    );
+
+    let body = |token: &str| json!({"reason": "legal", "authority": "notice:7", "comment": "taken down", "token": token});
+    let takedown = |id: &str| format!("/entity/{id}/mirror/erase");
+    // Without `ts-erase`, refused.
+    let mut bob = account(&alice.router, "Bob", "bob-password-1234").await;
+    let bt = bob.csrf().await;
+    let r = bob.rest("POST", &takedown(LOADED), Some(body(&bt))).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    // Parts are not a takedown's to choose; an ID of a source the tenant does not have is
+    // no mirrored entity's; a keyed provider's entity is refused as before (0006 A66); and
+    // so is the release of an ID that is not held.
+    let mut some = body(&t);
+    some["parts"] = json!(["comment"]);
+    let r = alice.rest("POST", &takedown(LOADED), Some(some)).await;
+    assert_eq!(r.body["code"], "ts-erase-subject-parts", "{}", r.body);
+    let r = alice.rest("POST", &takedown("zz:Q1"), Some(body(&t))).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    assert_eq!(r.body["code"], "ts-erase-not-mirrored", "{}", r.body);
+    let r = alice
+        .rest("POST", &takedown("domain:example.org"), Some(body(&t)))
+        .await;
+    assert_eq!(r.body["code"], "ts-erase-keyed", "{}", r.body);
+    let release = format!("/entity/{LOADED}/mirror/release");
+    let r = alice
+        .rest("POST", &release, Some(json!({"token": t})))
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert_eq!(r.body["code"], "ts-not-held", "{}", r.body);
+
+    // 03 §9.9; 0126 A57, A58: what the source's follower refused today, and the error a row
+    // of a work queue keeps, quote what the source said. So does what another tenant's
+    // follower refused, and a provider's, which the takedown is no matter of.
+    follower_refused(&db, TENANT, "source", "lb", LOADED_LABEL).await;
+    follower_refused(&db, "", "provider", "wikidata", "Zzprovider").await;
+    follower_refused(&db, "elsewhere", "source", "lb", "Zzelsewhere").await;
+    let failing = "INSERT INTO ops.projection_work
+             (projection, tenant, partition, \"offset\", key, attempts, failed_at, last_error)
+         VALUES ('entity', $1, 0, 0, 'Q1', 100, now(), $2)";
+    db.execute(
+        failing,
+        &[&TENANT, &format!("bad label \"{LOADED_LABEL}\"")],
+    )
+    .await
+    .unwrap();
+    // 03 §9.3; 0126 A55: an answer of before the takedown is current under its `ETag`.
+    let uri = format!("/w/api.php?action=wbgetentities&ids={LOADED}&format=json");
+    let (status, etag) = conditional(&alice.router, &uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = conditional(&alice.router, &uri, Some(&etag)).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_MODIFIED,
+        "current before the takedown"
+    );
+
+    // The takedown. 0126 §3; 03 §9.11 step 3: what the source said is in some column
+    // before it, and in none of any table when it answers.
+    common::held_first(&database, &[LOADED_LABEL]).await;
+    let since = super::battery::purge_mark(&db).await;
+    let epoch = triplespace_projections::export_epoch::current(&db, TENANT)
+        .await
+        .unwrap();
+    let l0 = triplespace_projections::common::l0_epoch(&db, TENANT)
+        .await
+        .unwrap();
+    let r = alice.rest("POST", &takedown(LOADED), Some(body(&t))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["erased"]["entity"], LOADED, "{}", r.body);
+    assert!(r.body["erase"]["offset"].is_u64(), "{}", r.body);
+    assert!(r.body["hold"]["offset"].is_u64(), "{}", r.body);
+    common::held_only(&database, &[LOADED_LABEL], &[], "when the takedown answers").await;
+    // 03 §9.6: the item's tag and its partner's reach the answers that held it, and the
+    // tenant's own those that name neither (0126 A54).
+    let queued = super::battery::queued_since(&db, since).await;
+    for tag in [
+        format!("entity:{LOADED}"),
+        format!("entity:{partner}"),
+        format!("tenant:{TENANT}"),
+        format!("suggest:{TENANT}"),
+    ] {
+        assert!(queued.contains(&tag), "`{tag}` is queued: {queued:?}");
+    }
+    // 03 §9.3, §12.2: the tenant's L0 epoch moved, so that no process answers from what it
+    // kept, nor takes the `ETag` for current.
+    assert!(
+        triplespace_projections::common::l0_epoch(&db, TENANT)
+            .await
+            .unwrap()
+            > l0,
+        "the tenant's L0 epoch moved"
+    );
+    let (status, _) = conditional(&alice.router, &uri, Some(&etag)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the `ETag` from before the takedown"
+    );
+    // The follower's row lost its rejects and kept its counts; the row that failed says so
+    // still; and the others' are theirs.
+    let refused = refused_today(&db, TENANT, "lb").await;
+    assert!(!refused.contains(LOADED_LABEL), "{refused}");
+    assert!(refused.contains("\"rejected_total\": 1"), "{refused}");
+    for (tenant, name, text) in [
+        ("", "wikidata", "Zzprovider"),
+        ("elsewhere", "lb", "Zzelsewhere"),
+    ] {
+        let refused = refused_today(&db, tenant, name).await;
+        assert!(refused.contains(text), "{refused}");
+    }
+    let failed = db
+        .execute(
+            "DELETE FROM ops.projection_work
+             WHERE projection = 'entity' AND tenant = $1 AND attempts = 100
+               AND last_error IS NOT NULL",
+            &[&TENANT],
+        )
+        .await
+        .unwrap();
+    assert_eq!(failed, 1, "that the row failed stands");
+    // 03 §9.9: the files of the tenant's export jobs go with it.
+    assert_ne!(
+        triplespace_projections::export_epoch::current(&db, TENANT)
+            .await
+            .unwrap(),
+        epoch,
+        "the tenant's export epoch moved"
+    );
+    // The takedown withdraws the dump.
+    let listed = anon.send("GET", "/dumps/", None, None, &[]).await;
+    assert_eq!(listed.body["dumps"], json!([]), "{}", listed.body);
+    let _ = std::fs::remove_dir_all(&dumps);
+    drain(&database).await;
+    common::held_only(&database, &[LOADED_LABEL], &[], "after the worker ran").await;
+    let after = source_records(&database, TENANT, LOADED).await;
+    assert_eq!(after.len(), before.len());
+    assert!(after.iter().all(|(_, erased)| *erased), "{after:?}");
+    // What the source said is gone; what the tenant said stays; the other item stands.
+    assert_eq!(
+        labels_of(&mut alice, LOADED).await,
+        (None, Some("Le nôtre".into()))
+    );
+    assert_eq!(
+        labels_of(&mut alice, LOADED_OPEN).await.0.as_deref(),
+        Some("An open loaded item")
+    );
+    assert!(found_by(&mut alice, LOADED_LABEL).await.is_empty());
+    let held = |id: &'static str| {
+        let database = database.clone();
+        async move {
+            direct(&database)
+                .await
+                .query_one(
+                    "SELECT count(*) FROM view.mirror_hold h JOIN log.partition p USING (partition)
+                     WHERE p.tenant = $1 AND p.name = 'source/lb' AND h.entity_id = $2",
+                    &[&TENANT, &id],
+                )
+                .await
+                .unwrap()
+                .get::<_, i64>(0)
+        }
+    };
+    assert_eq!(held(LOADED).await, 1);
+    // The recent changes and the item's history are read with the erased records and the
+    // hold in the source's partition.
+    alice
+        .api("action=query&list=recentchanges&rcprop=ids|title|comment|user&rclimit=50")
+        .await;
+    mirror_rebuilds_alike(&database).await;
+
+    // A write that names the held ID is refused, as one into a mirror is.
+    {
+        use scatter_ingest::IngestError;
+        use scatter_ingest::write::{Attestation, Request, write_operation};
+        use scatter_projection::Backend as _;
+        let registry = app.registry_for(&db, TENANT).await.unwrap();
+        let request = Request::new(
+            TENANT,
+            Attestation::by("local:7"),
+            triplespace_api_action::edit::now_micros(),
+        );
+        let op = serde_json::from_value(json!({"op": "put", "id": LOADED,
+            "upstream": {"revid": 9}, "size": 90,
+            "entity": {"type": "item", "id": LOADED, "claims": {},
+                       "labels": {"en": {"language": "en", "value": "Defamatory again"}}}}))
+        .unwrap();
+        let store = app.store();
+        let mut cx = store.begin().await.unwrap();
+        let refused = write_operation(store, app.pipeline(), &mut cx, &request, &op, registry)
+            .await
+            .expect_err("the ID is held");
+        assert!(
+            matches!(&refused, IngestError::Held(id) if id == LOADED),
+            "{refused}"
+        );
+        store.rollback(cx).await.unwrap();
+    }
+
+    // An item the source has never held is held before the first load that brings it.
+    // What the source's follower refused of it today goes all the same, and what another
+    // source's did stays: nothing was erased in the tenant.
+    const EARLY: &str = "lb:Q73000003";
+    follower_refused(&db, TENANT, "source", "lb", "Zzearly").await;
+    follower_refused(&db, TENANT, "source", "other", "Zzother").await;
+    let r = alice.rest("POST", &takedown(EARLY), Some(body(&t))).await;
+    let refused = refused_today(&db, TENANT, "lb").await;
+    assert!(!refused.contains("Zzearly"), "{refused}");
+    let refused = refused_today(&db, TENANT, "other").await;
+    assert!(refused.contains("Zzother"), "{refused}");
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(r.body["erase"].is_null(), "{}", r.body);
+    assert!(r.body["hold"]["offset"].is_u64(), "{}", r.body);
+    assert_eq!(held(EARLY).await, 1);
+
+    // The source says both again: the load skips the two held IDs and writes the third.
+    super::marker::load_source(
+        &database,
+        TENANT,
+        "again",
+        &[
+            (LOADED, "Defamatory again"),
+            (LOADED_OPEN, "An open item, renamed"),
+            (EARLY, "Held early"),
+        ],
+    )
+    .await;
+    drain(&database).await;
+    assert_eq!(source_records(&database, TENANT, LOADED).await, after);
+    assert!(source_records(&database, TENANT, EARLY).await.is_empty());
+    common::held_only(
+        &database,
+        &["Defamatory again", "Held early"],
+        &[],
+        "after a load",
+    )
+    .await;
+    assert_eq!(
+        labels_of(&mut alice, LOADED_OPEN).await.0.as_deref(),
+        Some("An open item, renamed")
+    );
+    mirror_rebuilds_alike(&database).await;
+
+    // Released, the next load writes it again; nothing erased comes back by itself.
+    let r = alice
+        .rest(
+            "POST",
+            &release,
+            Some(json!({"comment": "the notice was withdrawn", "token": t})),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["released"]["entity"], LOADED, "{}", r.body);
+    assert_eq!(source_records(&database, TENANT, LOADED).await, after);
+    super::marker::load_source(
+        &database,
+        TENANT,
+        "third",
+        &[
+            (LOADED, "Corrected label"),
+            (LOADED_OPEN, "An open item, renamed"),
+        ],
+    )
+    .await;
+    drain(&database).await;
+    assert_eq!(
+        labels_of(&mut alice, LOADED).await,
+        (Some("Corrected label".into()), Some("Le nôtre".into()))
+    );
+    mirror_rebuilds_alike(&database).await;
+}
+
+const BETA: &str = "beta";
+const BETA_HOST: &str = "beta.example";
+
+/// Another tenant of the instance, `beta`, with an owner of its own, and that owner's
+/// session at the tenant's host.
+async fn second_tenant(database: &str, name: &str) -> Client {
+    use triplespace_cli::tenant;
+    const AUTH: &str = "https://auth.example";
+    let pw = std::env::temp_dir().join(format!(
+        "tsmoderation-{}-{name}-beta.pw",
+        std::process::id()
+    ));
+    std::fs::write(&pw, "beta-secret-1234\n").unwrap();
+    tenant::run(tenant::TenantCommand::Create(tenant::Create {
+        database: database.to_string(),
+        key_file: key_file(database),
+        tenant: BETA.into(),
+        base: format!("https://{BETA_HOST}"),
+        name: None,
+        adopt: None,
+        owner: None,
+        owner_name: "Berta".into(),
+        owner_password_file: Some(pw.clone()),
+        operator: None,
+        auth_base: Some(AUTH.into()),
+        owner_login_of: None,
+    }))
+    .await
+    .expect("tenant create");
+    let _ = std::fs::remove_file(pw);
+    let app = App::new(
+        triplespace_db::scratch::pools(database, 4),
+        Secret::derive(&[7u8; 32]),
+        ServerConfig {
+            mode: Mode::Production,
+            trusted_proxies: vec![],
+            dev_tenant: None,
+            farm: triplespace_cli::common::farm_at(database).await.unwrap(),
+            auth_base: Some(AUTH.into()),
+            generator: "Triplespace test".into(),
+            version: None,
+        },
+    )
+    .unwrap();
+    // The client names the first tenant's host in every request; this router's requests
+    // are to the second's.
+    let router = router_with(app, triplespace_api_rest::routes()).layer(
+        axum::middleware::map_request(|mut r: Request<Body>| async move {
+            r.headers_mut()
+                .insert(header::HOST, BETA_HOST.parse().unwrap());
+            r
+        }),
+    );
+    let mut berta = Client {
+        router,
+        cookie: None,
+    };
+    let login =
+        berta.api("action=query&meta=tokens&type=login").await["query"]["tokens"]["logintoken"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let r = berta
+        .api_post(&format!(
+            "action=clientlogin&username=Berta&password=beta-secret-1234&logintoken={}&loginreturnurl=https://{BETA_HOST}/",
+            enc(&login)
+        ))
+        .await;
+    assert_eq!(r["clientlogin"]["status"], "PASS", "{r}");
+    berta
+}
+
+// 01 §5.4; 0126 A64: an entity source is its tenant's, so its takedown is asked at that
+// tenant, whether or not it is the primary one, and reaches that tenant's copy alone. A
+// mirror is the instance's: its takedown stays the primary tenant's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_is_taken_down_at_its_own_tenant() {
+    use super::marker::{LOADED, declare_source, load_source};
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, _app, mut alice) =
+        instance_mirroring("erasebeta", None, vec!["internetdomains".into()]).await;
+    let mut berta = second_tenant(&database, "erasebeta").await;
+    for (tenant, label) in [(TENANT, "Said to the first"), (BETA, "Said to the second")] {
+        declare_source(&database, tenant).await;
+        load_source(&database, tenant, "one", &[(LOADED, label)]).await;
+    }
+    drain(&database).await;
+    let db = direct(&database).await;
+    let body = |token: &str| json!({"reason": "legal", "authority": "notice:7", "token": token});
+    let bt = berta.csrf().await;
+    let path = format!("/entity/{LOADED}/mirror/erase");
+
+    // The mirror's data is the instance's, and so is an ID that names no source of the
+    // tenant's.
+    let r = berta
+        .rest("POST", "/entity/XDQ21/mirror/erase", Some(body(&bt)))
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    assert_eq!(r.body["code"], "permissiondenied", "{}", r.body);
+    let r = berta
+        .rest("POST", "/entity/zz:Q1/mirror/erase", Some(body(&bt)))
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    assert_eq!(r.body["code"], "ts-erase-not-mirrored", "{}", r.body);
+
+    // What reaches everything a tenant serves reaches the second's, and nothing of the
+    // first's (0126 A54, A55, A58, A64).
+    for (tenant, text) in [(TENANT, "Zzfirst"), (BETA, "Zzsecond")] {
+        follower_refused(&db, tenant, "source", "lb", text).await;
+    }
+    let l0 = |tenant: &'static str| {
+        let db = &db;
+        async move {
+            triplespace_projections::common::l0_epoch(db, tenant)
+                .await
+                .unwrap()
+        }
+    };
+    let (first, second) = (l0(TENANT).await, l0(BETA).await);
+    let since = super::battery::purge_mark(&db).await;
+    let r = berta.rest("POST", &path, Some(body(&bt))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let tags: Vec<(String, String)> = db
+        .query(
+            "SELECT DISTINCT tenant, tag FROM ops.purge WHERE id > $1 ORDER BY 1, 2",
+            &[&since],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    assert!(tags.iter().all(|(tenant, _)| tenant == BETA), "{tags:?}");
+    for tag in [format!("entity:{LOADED}"), format!("tenant:{BETA}")] {
+        assert!(tags.iter().any(|(_, t)| *t == tag), "`{tag}`: {tags:?}");
+    }
+    assert_eq!(l0(TENANT).await, first, "the first tenant's L0 epoch");
+    assert!(l0(BETA).await > second, "the second tenant's L0 epoch");
+    assert!(
+        refused_today(&db, TENANT, "lb").await.contains("Zzfirst"),
+        "the first tenant's follower"
+    );
+    assert!(
+        !refused_today(&db, BETA, "lb").await.contains("Zzsecond"),
+        "the second tenant's follower"
+    );
+    common::held_only(
+        &database,
+        &["Said to the second"],
+        &[],
+        "when the takedown answers",
+    )
+    .await;
+    drain(&database).await;
+    let erased = |records: Vec<(i64, bool)>| records.iter().map(|(_, e)| *e).collect::<Vec<_>>();
+    assert_eq!(
+        erased(source_records(&database, BETA, LOADED).await),
+        [true]
+    );
+    assert_eq!(
+        erased(source_records(&database, TENANT, LOADED).await),
+        [false]
+    );
+    assert_eq!(
+        labels_of(&mut alice, LOADED).await.0.as_deref(),
+        Some("Said to the first")
+    );
+    mirror_rebuilds_alike(&database).await;
+
+    // The hold is the second tenant's: a load of the first tenant's source writes the ID,
+    // and the second tenant's skips it until it is released there.
+    for tenant in [TENANT, BETA] {
+        load_source(&database, tenant, "two", &[(LOADED, "Said again")]).await;
+    }
+    assert_eq!(
+        erased(source_records(&database, TENANT, LOADED).await),
+        [false, false]
+    );
+    assert_eq!(
+        erased(source_records(&database, BETA, LOADED).await),
+        [true]
+    );
+    let t = alice.csrf().await;
+    let release = format!("/entity/{LOADED}/mirror/release");
+    let r = alice
+        .rest("POST", &release, Some(json!({"token": t})))
+        .await;
+    assert_eq!(r.body["code"], "ts-not-held", "{}", r.body);
+    let r = berta
+        .rest("POST", &release, Some(json!({"token": bt})))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+}
+
+// 01 §5.3; 0009 §7; 0078 §2; 0126 A64: an ID with a colon is a keyed entity's, whose change
+// sets are filed under its surrogate (`domain#3`), or a source's item's, whose own are
+// filed under the ID. A change set of the tenant's about either, once its content is
+// erased, leaves the entity's later states, as one of a local item does.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_erased_change_set_of_an_id_with_a_colon_leaves_the_later_states() {
+    use super::marker::LOADED_OPEN;
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, _app, mut alice) = instance("erasecolon").await;
+    super::marker::loaded_source(&database).await;
+    drain(&database).await;
+    let t = alice.csrf().await;
+    for (id, first, second) in [
+        (
+            "domain:example.org",
+            "Libel of a domain",
+            "The domain's own",
+        ),
+        (LOADED_OPEN, "Libel of an item", "The item's own"),
+    ] {
+        let mut revids = Vec::new();
+        // The first says a label the second does not touch.
+        for (field, text) in [("labels", first), ("descriptions", second)] {
+            let r = alice
+                .api_post(&format!(
+                    "action=wbeditentity&id={}&data={}&token={}",
+                    enc(id),
+                    enc(&json!({field: {"fr": {"language": "fr", "value": text}}}).to_string()),
+                    enc(&t)
+                ))
+                .await;
+            assert!(r.get("error").is_none(), "{id}: {r}");
+            revids.push(r["entity"]["lastrevid"].as_u64().expect("a revision"));
+        }
+        drain(&database).await;
+        common::held_first(&database, &[first]).await;
+        let record = record_of(&mut alice, revids[0]).await;
+        let r = erase(
+            &mut alice,
+            record,
+            json!({"parts": ["content"], "reason": "legal", "authority": "notice:3", "token": t}),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::OK, "{id}: {}", r.body);
+        common::held_only(&database, &[first], &[], "when the erasure answers").await;
+        drain(&database).await;
+        common::held_only(&database, &[first], &[], "after the worker ran").await;
+        let got = alice
+            .api(&format!("action=wbgetentities&ids={}", enc(id)))
+            .await;
+        assert_eq!(
+            got["entities"][id]["descriptions"]["fr"]["value"], second,
+            "{got}"
+        );
+    }
     mirror_rebuilds_alike(&database).await;
 }
 

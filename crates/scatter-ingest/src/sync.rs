@@ -893,7 +893,9 @@ async fn sync_job<S: IngestStore, H: BeforeCommit<S> + Send>(
         // operator's takedown erased it here, and it is written again once released. The
         // partition is locked first, as the unit's first append would lock it, so that a
         // takedown is either seen here or waits for the unit and erases what it wrote.
-        let unit = if matches!(graph, Graph::Mirror(_)) {
+        // A source's partition holds its tenant's holds as a mirror's does the instance's
+        // (0126 A64).
+        let unit = if graph.is_mirror() {
             store.lock_partition(&mut cx, partition).await?;
             // An item the adapter refused is about a key as well: why it was refused can
             // quote what upstream says of it (0126 §2).

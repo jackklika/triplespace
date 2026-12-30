@@ -668,25 +668,33 @@ fn with_decoded<T>(f: impl FnOnce(&mut Decoded) -> T) -> T {
         .unwrap_or_else(std::sync::PoisonError::into_inner))
 }
 
+/// Whether `name` is a keyed type (0009 §4), as `domain` is.
+fn keyed_type(name: &str) -> bool {
+    scatter_keyed::KeyedRegistry::default_registry()
+        .by_name(name)
+        .is_some()
+}
+
+/// Whether `id` is a keyed entity's, whose records are filed under a surrogate and not
+/// under the ID (0009 §7). An entity source's ID has the same shape, with a colon
+/// (0078 §2), but its prefix is no keyed type (0078 §3 rule 1 keeps the names apart),
+/// and its key is the ID itself.
+#[must_use]
+pub fn is_keyed(id: &EntityId) -> bool {
+    id.form() == IdForm::Keyed && id.keyed_parts().is_some_and(|(name, _)| keyed_type(name))
+}
+
 /// The header key a subject's records are filed under: the entity ID itself, or for a
-/// keyed entity its surrogate as `{type}#{n}` (0009 §7), looked up in
-/// `view.keyed_surrogate`. `None` for a keyed entity that has no surrogate yet. An
-/// entity source's ID is in the colon shape too (0078 §2) but its prefix is no keyed
-/// type (0078 §3 rule 1 keeps the names apart), and its key is the ID itself.
+/// keyed entity ([`is_keyed`]) its surrogate as `{type}#{n}` (0009 §7), looked up in
+/// `view.keyed_surrogate`. `None` for a keyed entity that has no surrogate yet.
 pub async fn header_key_for<C: PgClient>(
     client: &C,
     id: &EntityId,
 ) -> Result<Option<String>, String> {
-    if id.form() != IdForm::Keyed {
+    if !is_keyed(id) {
         return Ok(Some(id.as_str().to_string()));
     }
     let (keyed_type, key) = id.keyed_parts().ok_or("a keyed ID has a type and a key")?;
-    if scatter_keyed::KeyedRegistry::default_registry()
-        .by_name(keyed_type)
-        .is_none()
-    {
-        return Ok(Some(id.as_str().to_string()));
-    }
     let row = client
         .query_opt(
             "SELECT surrogate FROM view.keyed_surrogate WHERE tenant = '' AND keyed_type = $1 AND key = $2",
@@ -732,6 +740,50 @@ pub fn surrogate_key(keyed_type: &str, surrogate: i64) -> String {
 pub fn parse_surrogate_key(key: &str) -> Option<(&str, i64)> {
     let (t, n) = key.split_once('#')?;
     Some((t, n.parse().ok()?))
+}
+
+/// The keyed type and the surrogate number a header key is, where it is a keyed entity's.
+/// The model reads `domain#17` as an ID of its own kind of type letters, which it is not,
+/// so a key is asked here before it is parsed as an ID.
+fn keyed_key(key: &str) -> Option<(&str, i64)> {
+    parse_surrogate_key(key).filter(|(name, _)| keyed_type(name))
+}
+
+/// The entity a header key names by itself: every entity's but a keyed one, whose key is
+/// its surrogate and names it only through [`entity_named`]. `None` for a key that is no
+/// entity's, such as a page's ID.
+#[must_use]
+pub fn entity_of_key(key: &str) -> Option<EntityId> {
+    if keyed_key(key).is_some() {
+        return None;
+    }
+    EntityId::parse(key).ok()
+}
+
+/// The entity a header key names, a keyed one's found by its surrogate in
+/// `view.keyed_surrogate`: what [`header_key_for`] turned into the key. A record whose
+/// content is erased says what it was about in its key alone (01 §5.3). `None` for a key
+/// that is no entity's, and for a surrogate whose mapping is gone.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn entity_named<C: PgClient>(client: &C, key: &str) -> Result<Option<EntityId>, String> {
+    let Some((keyed_type, surrogate)) = keyed_key(key) else {
+        return Ok(entity_of_key(key));
+    };
+    let row = client
+        .query_opt(
+            "SELECT key FROM view.keyed_surrogate
+              WHERE tenant = '' AND keyed_type = $1 AND surrogate = $2",
+            &[&keyed_type, &surrogate],
+        )
+        .await
+        .map_err(|e| describe(&e))?;
+    // An erased mapping keeps its number and no key.
+    Ok(row
+        .and_then(|r| r.get::<_, Option<String>>(0))
+        .and_then(|key| EntityId::parse(&format!("{keyed_type}:{key}")).ok()))
 }
 
 /// A page's `random` (`page_random`, 03 §4.5), as SQL over the statement's `$1` (the
@@ -1059,6 +1111,15 @@ mod tests {
         assert_eq!(surrogate_key("domain", 17), "domain#17");
         assert_eq!(parse_surrogate_key("domain#17"), Some(("domain", 17)));
         assert_eq!(parse_surrogate_key("Q17"), None);
+        // 0009 §7; 0078 §2: a key names its entity but for a keyed one's, which is a
+        // surrogate; and only a keyed type's ID is filed under one.
+        let named = |key: &str| entity_of_key(key).map(|id| id.as_str().to_string());
+        assert_eq!(named("Q17").as_deref(), Some("Q17"));
+        assert_eq!(named("lb:Q17").as_deref(), Some("lb:Q17"));
+        assert_eq!(named("domain#17"), None);
+        assert_eq!(named("17"), None);
+        let keyed = |id: &str| is_keyed(&EntityId::parse(id).unwrap());
+        assert!(keyed("domain:example.org") && !keyed("lb:Q17") && !keyed("Q17"));
         assert_eq!(quote("it's"), "'it''s'");
     }
 

@@ -48,7 +48,6 @@ use scatter_log::body::{ATTESTATION, COMMENT, CONTENT};
 use scatter_log::record::Record;
 use scatter_log_postgres::PgClient;
 use scatter_projection::{BoxFuture, Step};
-use scatter_wikibase_ids::{IdForm, TriplespaceId};
 use scatter_wikibase_model::id::EntityId;
 use serde_json::{Value as Json, json};
 use triplespace_cache_control::{Subject, Tag, tags_of};
@@ -63,8 +62,9 @@ pub const PAYLOAD: &str = "scatter:v0/erase";
 /// The reason classes every instance has (01 §5.1); `site` configuration may add more.
 pub const REASONS: [&str; 4] = ["legal", "privacy", "upstream", "operational"];
 
-/// The partitions whose revisions the erase route reaches (0006 A38). In a mirror partition
-/// a takedown erases an entity whole, by its key (01 §5.4; 0006 A66), and never a revision.
+/// The partitions whose revisions the erase route reaches (0006 A38). In a mirror's
+/// partition or a source's, a takedown erases an entity whole, by its key (01 §5.4;
+/// 0006 A66; 0126 A64), and never a revision.
 #[must_use]
 pub fn reached(partition_name: &str) -> bool {
     matches!(partition_name, "local" | "pages")
@@ -321,6 +321,9 @@ pub struct Erasure<'a> {
     pub gone: Option<Gone>,
     /// The targets that hold a record, as they read once erased, in the order named.
     pub targets: Vec<Record>,
+    /// The entity each header key among the targets names ([`entities_named`]): an erased
+    /// change set says what it was about in its key alone.
+    pub entities: BTreeMap<String, EntityId>,
 }
 
 impl Erasure<'_> {
@@ -344,6 +347,11 @@ impl Erasure<'_> {
         })
     }
 
+    /// The entity a change set among the targets is about, by its key.
+    fn entity_of(&self, record: &Record) -> Option<&EntityId> {
+        self.entities.get(record.header().key.as_deref()?)
+    }
+
     /// The entities whose change sets lost their content, each once, in the targets'
     /// order: those folded and composed again.
     fn folded(&self) -> Vec<EntityId> {
@@ -351,10 +359,10 @@ impl Erasure<'_> {
         for record in &self.targets {
             if record.header().payload_type == PAYLOAD_CHANGESET
                 && text_erased(record)
-                && let Some(id) = entity_of(record)
-                && !out.contains(&id)
+                && let Some(id) = self.entity_of(record)
+                && !out.contains(id)
             {
-                out.push(id);
+                out.push(id.clone());
             }
         }
         out
@@ -707,9 +715,7 @@ mod run {
     use scatter_log_postgres::ids::partition_to_db;
     use triplespace_cache_control::Subject;
 
-    use super::{
-        Changed, Erasure, Gone, compose, entity_of, names_entity, partners_of, text_erased,
-    };
+    use super::{Changed, Erasure, Gone, compose, names_entity, partners_of, text_erased};
     use crate::backend::PgCx;
     use crate::common::{PAYLOAD_CHANGESET, PAYLOAD_LOGEVENT};
 
@@ -845,7 +851,7 @@ mod run {
             {
                 continue;
             }
-            if let Some(id) = entity_of(record) {
+            if let Some(id) = e.entity_of(record) {
                 let partners = changed.former.entry(id.as_str().to_string()).or_default();
                 for member in partners_of(cx, e.tenant, id.as_str()).await? {
                     if !partners.contains(&member) {
@@ -907,8 +913,13 @@ mod run {
             // The entities its statements are projected onto by an inverse rule, read
             // before its composition replaces those rows (06 §7.5).
             let onto = crate::inverse::targets_of(cx, e.tenant, id.as_str()).await?;
-            // 0126 §2 (A4): composed here, not queued for the worker.
+            // 0126 §2 (A4): composed here, not queued for the worker. When it was first
+            // seen is read from the change sets that are left, as the rest is.
+            crate::entities::reset_first_seen(cx, e.tenant, &id).await?;
             compose(cx, e.tenant, &id).await?;
+            // A record a load wrote has no activity row that says what it is about, so the
+            // entity is reported here and not from its targets alone (0126 A64).
+            changed.subject(Subject::Entity(id.as_str().to_string()));
             changed.recomposed.push(id.as_str().to_string());
             // The other members of its cluster each hold the fused body, and the
             // composition wrote theirs again with its own: what they showed held the
@@ -1043,12 +1054,14 @@ pub async fn dispatch(
             targets.push(record.clone());
         }
     }
+    let entities = entities_named(cx, &targets).await?;
     let erasure = Erasure {
         tenant,
         partition,
         erase_offset,
         gone,
         targets,
+        entities,
     };
     let mut changed = Changed::default();
     // What the answers that showed each target are about, read before any handler runs,
@@ -1214,7 +1227,9 @@ pub(crate) async fn partners_of(cx: &PgCx, tenant: &str, id: &str) -> Result<Vec
 /// rebuild derives, as [`dispatch`] does for a tenant's; then every tenant that overlays
 /// the entity composes it again without the mirror's state, with its generation bumped,
 /// and the entity's tag and the tenant's own are queued for every tenant and its L0 epoch
-/// moved, since each serves the shared rows (0126 A54, A55).
+/// moved, since each serves the shared rows (0126 A54, A55). The takedown of an item of a
+/// tenant's own entity source is no case of this: its rows are that tenant's, and
+/// [`dispatch`] does it.
 ///
 /// # Errors
 ///
@@ -1247,10 +1262,7 @@ pub async fn rederive_mirror(
         for tenant in crate::entities::EntityProjection::overlay_tenants(cx, &entity).await? {
             crate::generation::bump(cx, &tenant, std::slice::from_ref(sid), &[]).await?;
             if *sid == key {
-                // The row's `first_seen` is the earliest of its sources' and only ever
-                // moves back, so the mirror's, now erased, would stay: the composition
-                // sets it again from the sources that are left, as a rebuild does.
-                crate::entities::forget_first_seen(cx, &tenant, &key).await?;
+                crate::entities::reset_first_seen(cx, &tenant, &entity).await?;
             }
             compose(cx, &tenant, &entity).await?;
             crate::rdf_work::queue(cx, &tenant, &[sid.as_str()]).await?;
@@ -1360,22 +1372,25 @@ async fn queue(
     .await
 }
 
-/// Whether `id` is a keyed entity's, whose records are filed under a surrogate rather
-/// than the ID (0009 §7), which erasure by subject does not reach yet.
-#[must_use]
-pub fn keyed(id: &EntityId) -> bool {
-    id.form() == IdForm::Keyed
-}
-
-/// The entity a change set's header names: its key, where that is an entity ID and not a
-/// keyed entity's surrogate.
-fn entity_of(record: &Record) -> Option<EntityId> {
-    record
-        .header()
-        .key
-        .as_deref()
-        .and_then(|k| EntityId::parse(k).ok())
-        .filter(|id| id.form() != IdForm::Keyed)
+/// The entity each key among the change sets of `targets` names, a keyed entity's found
+/// by its surrogate (0009 §7): one of a tenant's `local` partition may be about any
+/// entity, a source's item and a keyed one among them.
+async fn entities_named(
+    cx: &PgCx,
+    targets: &[Record],
+) -> Result<BTreeMap<String, EntityId>, String> {
+    let mut out = BTreeMap::new();
+    for record in targets {
+        let h = record.header();
+        if h.payload_type == PAYLOAD_CHANGESET
+            && let Some(key) = h.key.as_deref()
+            && !out.contains_key(key)
+            && let Some(id) = crate::common::entity_named(cx, key).await?
+        {
+            out.insert(key.to_string(), id);
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -1425,12 +1440,18 @@ pub(crate) mod tests {
     }
 
     fn erasure(targets: Vec<Record>) -> Erasure<'static> {
+        let entities = targets
+            .iter()
+            .filter_map(|r| r.header().key.clone())
+            .filter_map(|k| crate::common::entity_of_key(&k).map(|id| (k, id)))
+            .collect();
         Erasure {
             tenant: "t",
             partition: 3,
             erase_offset: 8,
             gone: None,
             targets,
+            entities,
         }
     }
 

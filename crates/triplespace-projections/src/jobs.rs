@@ -87,9 +87,10 @@ pub(crate) async fn take_files(cx: &PgCx, tenant: &str) -> Result<(), String> {
 /// its unit of work (03 §9.10). A reject says why upstream's state of an entity was
 /// refused, which can quote it, and names no record an erasure could find it by, so each
 /// row the erasure can concern loses all of them: every row of `tenant`, its entity
-/// sources' followers; or, for a takedown in a mirror, which is the instance's (`tenant`
-/// is `""`), the row of the provider named. The day's open job and the one still
-/// compacting lose their rejects and keep their counts, how many were rejected with them.
+/// sources' followers; or, for a takedown, the row of the one `followed`, a provider's,
+/// which is the instance's (`tenant` is `""`), or that of a source of `tenant`'s (0126
+/// A64). The day's open job and the one still compacting lose their rejects and keep
+/// their counts, how many were rejected with them.
 /// A running follower holds its own copy: `rejects_taken` counts up, and the follower,
 /// which looks at it before it saves its row or closes its day, drops what it held.
 ///
@@ -98,13 +99,15 @@ pub(crate) async fn take_files(cx: &PgCx, tenant: &str) -> Result<(), String> {
 /// # Errors
 ///
 /// The database's.
-pub async fn take_rejects(cx: &PgCx, tenant: &str, provider: Option<&str>) -> Result<(), String> {
+pub async fn take_rejects(cx: &PgCx, tenant: &str, followed: Option<&str>) -> Result<(), String> {
     cx.execute(
         "UPDATE ops.repo_cursor
             SET job = job #- '{open,rejects}' #- '{closing,job,rejects}' #- '{rejects}',
                 rejects_taken = rejects_taken + 1
-          WHERE tenant = $1 AND ($2::text IS NULL OR (kind = 'provider' AND name = $2))",
-        &[&tenant, &provider],
+          WHERE tenant = $1
+            AND ($2::text IS NULL OR
+                 (kind = CASE WHEN $1 = '' THEN 'provider' ELSE 'source' END AND name = $2))",
+        &[&tenant, &followed],
     )
     .await
     .map_err(|e| sql(&e))?;

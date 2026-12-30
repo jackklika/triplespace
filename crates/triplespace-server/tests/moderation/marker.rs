@@ -74,7 +74,7 @@ const SET_ITEM_LABEL: &str = "setitemlabel8869";
 const LISTED_TITLE: &str = "Listedtitle8870";
 const UNNAMED_LABEL: &str = "unnamedlabel8871";
 const MAIN_TITLE: &str = "Sealedmain8872";
-const LOADED_LABEL: &str = "loadedlabel8873";
+pub(super) const LOADED_LABEL: &str = "loadedlabel8873";
 /// The confidential item's identifier: what `GET /identifiers` is asked for. A request
 /// carries it, so it is not looked for; the item's ID in the answer is.
 const SEALED_KEY: &str = "sealedkey8874";
@@ -2771,13 +2771,25 @@ pub(super) async fn exports(
 /// projection keeps no row for, and rows of `view.entity_source` that the mirror's status
 /// counts.
 pub(super) async fn loaded_source(database: &str) {
-    use triplespace_cli::{source, sync};
+    declare_source(database, TENANT).await;
+    load_source(
+        database,
+        TENANT,
+        "marker",
+        &[(LOADED, LOADED_LABEL), (LOADED_OPEN, "An open loaded item")],
+    )
+    .await;
+}
+
+/// Declares the entity source `lb` on `tenant` (0078 §1).
+pub(super) async fn declare_source(database: &str, tenant: &str) {
+    use triplespace_cli::source;
     source::run(source::SourceCommand::Add(source::Add {
         which: source::Which {
             at: source::At {
                 key_file: super::key_file(database),
                 database: database.to_string(),
-                tenant: TENANT.into(),
+                tenant: tenant.into(),
             },
             name: "lb".into(),
             reason: "the marker test".into(),
@@ -2794,31 +2806,38 @@ pub(super) async fn loaded_source(database: &str) {
     }))
     .await
     .expect("source add");
-    let item = |id: &str, label: &str| {
-        json!({"type": "item", "id": id.trim_start_matches("lb:"),
-            "labels": {"en": {"language": "en", "value": label}},
-            "descriptions": {}, "aliases": {}, "claims": {}, "sitelinks": {}})
-        .to_string()
-    };
+}
+
+/// Loads the source `lb` of `tenant` from a dump that holds `items`, each an ID and its
+/// English label, as `version` (0078 §4).
+pub(super) async fn load_source(
+    database: &str,
+    tenant: &str,
+    version: &str,
+    items: &[(&str, &str)],
+) {
+    use triplespace_cli::sync;
+    let lines: Vec<String> = items
+        .iter()
+        .map(|(id, label)| {
+            json!({"type": "item", "id": id.trim_start_matches("lb:"),
+                "labels": {"en": {"language": "en", "value": label}},
+                "descriptions": {}, "aliases": {}, "claims": {}, "sitelinks": {}})
+            .to_string()
+        })
+        .collect();
     // In the instance's own directory: the tests of this binary run together, and each
-    // removes its dump.
-    let dump = super::key_file(database).with_file_name("marker-dump.json");
-    std::fs::write(
-        &dump,
-        format!(
-            "[\n{},\n{}\n]\n",
-            item(LOADED, LOADED_LABEL),
-            item(LOADED_OPEN, "An open loaded item")
-        ),
-    )
-    .unwrap();
+    // load removes its dump.
+    let dump =
+        super::key_file(database).with_file_name(format!("marker-dump-{tenant}-{version}.json"));
+    std::fs::write(&dump, format!("[\n{}\n]\n", lines.join(",\n"))).unwrap();
     // A source's load runs as an account of its tenant (01 §1.4; 08 §8.1).
     let owner: String = triplespace_cli::common::connect(database)
         .await
         .unwrap()
         .query_one(
             "SELECT actor_key FROM view.membership WHERE tenant = $1 AND \"group\" = 'owner' ORDER BY actor_key LIMIT 1",
-            &[&TENANT],
+            &[&tenant],
         )
         .await
         .unwrap()
@@ -2827,10 +2846,10 @@ pub(super) async fn loaded_source(database: &str) {
         job_id: None,
         database: database.to_string(),
         provider: None,
-        tenant: Some(TENANT.into()),
+        tenant: Some(tenant.into()),
         source: Some("lb".into()),
         dump: Some(dump.clone()),
-        version: Some("marker".into()),
+        version: Some(version.into()),
         snapshot: false,
         threshold: 100,
         batch: 50,

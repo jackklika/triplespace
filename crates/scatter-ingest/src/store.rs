@@ -480,8 +480,9 @@ pub trait IngestStore: Backend {
         }
     }
 
-    /// Those of `keys` that are held in `partition` (01 §5.4; 0006 A66): keys of a mirror
-    /// that an operator's takedown erased, which no sync writes until they are released.
+    /// Those of `keys` that are held in `partition` (01 §5.4; 0006 A66; 0126 A64): keys of a
+    /// mirror or of a tenant's entity source that a takedown erased, which nothing writes
+    /// until they are released.
     /// The default holds none.
     fn held(
         &self,

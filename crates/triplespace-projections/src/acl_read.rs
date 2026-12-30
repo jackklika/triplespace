@@ -2006,8 +2006,9 @@ pub struct Kept<'a> {
 /// - an ACL record that put something behind a confidential `read` restriction that was
 ///   not behind one before (0118 A24), which its activity row says;
 /// - a takedown of a mirrored entity (0118 A25), which the dump of any tenant that saw
-///   the mirror's partition could hold: its hold's row, which stays when the hold is
-///   released.
+///   the mirror's partition could hold, or of an item of one of the tenant's own entity
+///   sources (0126 A64), which only that tenant's could: its hold's row, which stays when
+///   the hold is released.
 ///
 /// # Errors
 ///
@@ -2090,8 +2091,10 @@ pub async fn withdrawals<C: PgClient>(
                  SELECT h.partition, h.\"offset\",
                         to_char(h.held_at AT TIME ZONE 'UTC', '{NAME}'), NULL::text,
                         h.partition, 0::bigint
-                 FROM view.mirror_hold h",
+                 FROM view.mirror_hold h {hold_partition}
+                 WHERE hp.tenant IS NULL OR hp.tenant = $1",
                 record = crate::common::target_kind::RECORD,
+                hold_partition = scatter_log_postgres::registry::join("hp", "h.partition"),
             ),
             &[&tenant, &kept.oldest, &partitions, &nexts, &kept.held],
         )

@@ -42,7 +42,6 @@ use scatter_log::header::{CONFIG_PARTITION, Header};
 use scatter_log::record::Record;
 use scatter_projection::{Applied, Backend, BoxFuture, Projection, Step};
 use scatter_wikibase_changeset::Operation;
-use scatter_wikibase_ids::{IdForm, TriplespaceId};
 use scatter_wikibase_model::id::{EntityId, Subject};
 
 use crate::backend::PgCx;
@@ -66,6 +65,17 @@ struct Target {
     kind: Option<i16>,
     id: Option<String>,
     member: Option<String>,
+}
+
+impl Target {
+    /// An entity as a row's target.
+    fn entity(id: &EntityId) -> Self {
+        Self {
+            kind: Some(target_kind::ENTITY),
+            id: Some(id.as_str().to_string()),
+            member: None,
+        }
+    }
 }
 
 /// A row's content-derived columns.
@@ -300,29 +310,20 @@ fn changeset_columns(record: &Record, mirror: bool) -> Result<Columns, String> {
     let Some(op) = operation(record)? else {
         // The header outlives the content (01 §5.3): an entity's key is its ID, so its
         // history keeps the gap row (09 §6.6). A keyed entity's key is a surrogate, which
-        // names no entity without a lookup, and its row has no target.
+        // names no entity without a lookup ([`apply_record`] makes it).
         let id = record
             .header()
             .key
             .as_deref()
-            .and_then(|k| EntityId::parse(k).ok())
-            .filter(|id| id.form() != IdForm::Keyed);
+            .and_then(crate::common::entity_of_key);
         return Ok(Columns {
             kind: "erased",
-            target: Target {
-                kind: id.as_ref().map(|_| target_kind::ENTITY),
-                id: id.map(|id| id.as_str().to_string()),
-                member: None,
-            },
+            target: id.map_or_else(Target::default, |id| Target::entity(&id)),
             ..Columns::default()
         });
     };
     let target = match op.subject() {
-        Some(Subject::Entity(id)) => Target {
-            kind: Some(target_kind::ENTITY),
-            id: Some(id.to_string()),
-            member: None,
-        },
+        Some(Subject::Entity(id)) => Target::entity(&id),
         Some(Subject::Page(p)) => Target {
             kind: Some(target_kind::PAGE),
             id: Some(p.to_string()),
@@ -330,11 +331,7 @@ fn changeset_columns(record: &Record, mirror: bool) -> Result<Columns, String> {
         },
         // A hold carries no key, and is about its entity all the same (01 §5.4).
         None => match &*op {
-            Operation::Hold { id, .. } => Target {
-                kind: Some(target_kind::ENTITY),
-                id: Some(id.to_string()),
-                member: None,
-            },
+            Operation::Hold { id, .. } => Target::entity(id),
             _ => Target::default(),
         },
     };
@@ -1388,8 +1385,8 @@ async fn actor_columns(cx: &PgCx, record: &Record) -> Result<Option<Columns>, St
 /// never a row per entity (03 §4.6; 0013 §5.5, A61). The follower marks its jobs `follow` (0092 §5); a
 /// record with no job, or whose job is not projected, keeps its row. On a rebuild the job
 /// is projected before its records, as it was when they were written: a rebuild replays
-/// the log in append order, the instance `log` before the mirrors among records appended
-/// together (03 §6.1; 0013 A116).
+/// the log in append order, the instance `log` before the mirrors, and a tenant's before
+/// its entity sources, among records appended together (03 §6.1; 0013 A116; 0126 A64).
 async fn is_load(cx: &PgCx, tenant: &str, job: Option<u64>) -> Result<bool, String> {
     let Some(job) = job.and_then(|j| i64::try_from(j).ok()) else {
         return Ok(false);
@@ -1456,7 +1453,16 @@ pub(crate) async fn apply_record(cx: &PgCx, record: &Record) -> Result<Applied, 
         return Ok(Applied::rows(0));
     }
     let mut columns = if h.payload_type == PAYLOAD_CHANGESET {
-        changeset_columns(record, info.is_mirror())?
+        let mut c = changeset_columns(record, info.is_mirror())?;
+        if c.target.kind.is_none()
+            && record.body().content().is_erased()
+            && let Some(key) = h.key.as_deref()
+            && let Some(id) = crate::common::entity_named(cx, key).await?
+        {
+            // A keyed entity's erased change set: its history keeps the gap row too.
+            c.target = Target::entity(&id);
+        }
+        c
     } else if h.payload_type == scatter_pages::PAYLOAD_PAGE {
         page_columns(cx, record).await?
     } else if h.payload_type == PAYLOAD_RECLAIM {
