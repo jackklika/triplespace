@@ -9,11 +9,13 @@
 //!   restricted to nobody is not kept: only those who bypass the shared layers read it
 //!   (03 §9.1).
 //! - **Computed for the set's reader** ([`reader`]): a principal holding `read` and reading
-//!   in *V*'s groups and no other, so that what is kept is what the least of *V*'s readers
-//!   sees. Every reader who satisfies *V* sees at least that, since passing more groups never
-//!   hides more. An entry is kept only where that reader was refused nothing within the
-//!   target (no part, author, listing or thread left out or marked); otherwise some reader
-//!   satisfying *V* could see more than it holds, and each reader is answered for itself.
+//!   in *V*'s groups and no other, from whom every hidden part is withheld, as it is from a
+//!   member of those groups whose credential does not reach it (0126 A72), so that what is
+//!   kept is what the least of *V*'s readers sees. Every reader who satisfies *V* sees at
+//!   least that, since passing more groups never hides more. An entry is kept only where that
+//!   reader was refused nothing within the target (no part, author, listing or thread left
+//!   out or marked); otherwise some reader satisfying *V* could see more than it holds, and
+//!   each reader is answered for itself.
 //!   That case is kept as [`INEXACT`], so the set's reader is not asked again before the
 //!   key moves (0119 A9).
 //! - **A list across many targets** ([`of_index`]), `sug:`, has no one visibility set: what
@@ -27,7 +29,7 @@
 //! and every erasure moves (03 §9.4, §12.2; 0119 A9, A16, A17).
 
 use scatter_actors::acl::Visibility;
-use scatter_actors::evaluate::Effective;
+use scatter_actors::evaluate::{Effective, HiddenReads};
 use serde_json::Value;
 use triplespace_cache::key::Vis;
 use triplespace_projections::acl_read::Hidden;
@@ -52,7 +54,8 @@ pub fn segment(v: &Visibility, epoch: Option<i64>) -> Option<Vis> {
 }
 
 /// The reader an entry for visibility set `v` is computed for: holding `read`, and reading
-/// in `*` and `v`'s groups and no other; `None` for a target restricted to nobody.
+/// in `*` and `v`'s groups and no other, but nothing that is hidden for them (0126 A72);
+/// `None` for a target restricted to nobody.
 #[must_use]
 pub fn reader(v: &Visibility) -> Option<Effective> {
     if v.nobody {
@@ -63,6 +66,7 @@ pub fn reader(v: &Visibility) -> Option<Effective> {
     Some(Effective {
         groups,
         permissions: std::iter::once(scatter_actors::acl::READ.to_string()).collect(),
+        hidden_reads: HiddenReads::Nothing,
         ..Effective::default()
     })
 }

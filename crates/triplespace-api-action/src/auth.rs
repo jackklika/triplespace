@@ -147,16 +147,16 @@ impl Caller {
                 farm: false,
             }));
         }
+        if blocks.is_empty() {
+            return Ok(());
+        }
+        let suppression = triplespace_accounts::groups::suppress_group(client, tenant).await?;
         for block in blocks {
-            if let Some(list) = &block.removes {
-                for p in list {
-                    self.effective.permissions.remove(p);
-                    self.effective.scoped.remove(p);
-                }
-            } else {
-                self.effective.permissions.retain(|p| p == "read");
-                self.effective.scoped.retain(|p, _| p == "read");
-            }
+            let taken = |p: &str| match &block.removes {
+                Some(list) => list.iter().any(|r| r == p),
+                None => p != "read",
+            };
+            self.effective.take(taken, &suppression);
             // A refusal names one: a block set by hand before an autoblock, and among
             // each kind the first found (the tenant's before the farm's and the
             // narrowest range of each; the newest autoblock).

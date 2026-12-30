@@ -218,9 +218,9 @@ pub async fn by_title(
     Ok(queries::pages::by_title(db, tenant, hidden, title).await?)
 }
 
-/// The deleted pages that had a title, newest first, for a member of their deletion
-/// group: those whose chain the caller passes as `Removed` with the deletion's group among
-/// its own (09 §6.2); an absent one is left out (09 §5.3). Threads and talk pages included.
+/// The deleted pages that had a title, newest first, for those they are left to: a member
+/// of the group each is deleted for, whose credential reaches what is hidden (09 §6.2;
+/// 0126 A72); any other is left out (09 §5.3). Threads and talk pages included.
 pub async fn deleted_by_title(ctx: &Ctx, title: &PageTitle) -> Result<Vec<Page>, ApiError> {
     let tenant = &ctx.tenant.slug;
     let rows = queries::pages::deleted_by_title(ctx.db(), tenant, title).await?;
@@ -230,24 +230,10 @@ pub async fn deleted_by_title(ctx: &Ctx, title: &PageTitle) -> Result<Vec<Page>,
         let chain = triplespace_projections::acl_read::page_chain(ctx.db(), tenant, page.page_id)
             .await
             .map_err(ApiError::internal)?;
-        let who = &ctx.caller.effective;
-        match scatter_actors::read_decision(who, &chain, at) {
-            scatter_actors::ReadDecision::Absent => {}
-            scatter_actors::ReadDecision::Readable => out.push(page),
-            scatter_actors::ReadDecision::Removed { .. } => {
-                // The deletion's own group admits its members; a talk page deleted with
-                // its subject is the subject's deletion.
-                let admitted = chain.iter().any(|a| {
-                    a.read_kind == Some(scatter_actors::ReadKind::Moderation)
-                        && a.restrictions
-                            .get(scatter_actors::acl::READ)
-                            .and_then(|r| r.group.as_deref())
-                            .is_some_and(|g| who.in_group(g))
-                });
-                if admitted {
-                    out.push(page);
-                }
-            }
+        if scatter_actors::read_decision(&ctx.caller.effective, &chain, at)
+            == scatter_actors::ReadDecision::Readable
+        {
+            out.push(page);
         }
     }
     Ok(out)

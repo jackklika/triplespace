@@ -42,7 +42,7 @@ The MediaWiki names are the permission names. The Scatterbase names map onto the
 
 ### 1.3 Principals
 
-*Sources: [0056](../decisions/0056-security-model.md) §1.*
+*Sources: [0056](../decisions/0056-security-model.md) §1; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A72.*
 
 A principal is what a request acts as, after authentication:
 
@@ -50,7 +50,7 @@ A principal is what a request acts as, after authentication:
 |---|---|---|
 | Anonymous, or a request before a temporary account exists | `universe` | `universe`'s permissions |
 | A session of a tenant account | Its memberships, plus the global groups of its linked farm account where the policy has them (§3.7) | Effective permissions (§3.4) |
-| A subsidiary acting through an API key or an OAuth token | The subsidiary's memberships | Effective permissions ∩ the credential's grants ([07](07-actors-and-accounts.md)). A grant can withhold a capability; it cannot add a group, so it never widens what an ACL admits |
+| A subsidiary acting through an API key or an OAuth token | The subsidiary's memberships | Effective permissions ∩ the credential's grants ([07](07-actors-and-accounts.md)). A grant can withhold a capability, the reading of what is hidden among them (§5.2; 0126 A72); it cannot add a group, so it never widens what an ACL admits |
 | Another tenant, or another instance, reading this tenant as a provider, page repository, template repository or file repository | `universe` | Public form only (§5.4) |
 | A federation peer | `universe` for outbound; the `federated` surrogate's groups for inbound ([17](17-federation-and-publication.md)) | As anonymous |
 | The renderer, the indexer, the feed projection, the notifier | None of its own: a **derived-output** principal that carries the visibility of what it produces (§5.4) | Writes outputs tagged with their visibility; serves nothing itself |
@@ -224,9 +224,9 @@ A block is a record of payload type `scatter:v0/block` in the `actors` partition
 
 ### 3.4 Evaluation
 
-*Sources: [0016](../decisions/0016-permissions-and-access-control.md) §3; [0024](../decisions/0024-subsidiary-accounts.md) A27; [0025](../decisions/0025-oauth-server.md) §10; [0028](../decisions/0028-tenancy-policy.md) §3; [0056](../decisions/0056-security-model.md) §1.*
+*Sources: [0016](../decisions/0016-permissions-and-access-control.md) §3; [0024](../decisions/0024-subsidiary-accounts.md) A27; [0025](../decisions/0025-oauth-server.md) §10; [0028](../decisions/0028-tenancy-policy.md) §3; [0056](../decisions/0056-security-model.md) §1; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A72.*
 
-A block is the only negative rule in the model: an actor's effective permissions are the union of their groups' permissions, minus what their active blocks remove. A subsidiary's permissions are the union over its own groups, minus its own blocks and its operator's, so blocking a person blocks their bots; a block on a subsidiary does not reach its operator. A subsidiary acting through an API key or an OAuth token has its effective permissions intersected with the credential's grants: a grant can withhold a capability; it cannot add a group, so it never widens what an ACL admits ([07](07-actors-and-accounts.md)). An actor with status `pending` does not receive the implicit `user` membership. **An approved subsidiary is autoconfirmed** ([0024](../decisions/0024-subsidiary-accounts.md) A27): a subsidiary that holds the `bot` group, the flag a bureaucrat gives it after review, and is not pending, receives the implicit `autoconfirmed` membership as a person's account does, on top of what `bot` gives it, since its operator answers for it; one without the flag does not, whatever its key grants. On a farm with global groups, a tenant account's permissions also include the global groups of the farm account it is publicly linked to, and subtract that farm account's global blocks (§3.7). There is no revocation at the group level. Membership in a group, as a `read` restriction tests it, also counts the groups the actor's groups include (§3.2); every other ACL test, the lock-out of §4.5 and permissions count direct membership only ([0016](../decisions/0016-permissions-and-access-control.md) A37). A **scoped** group's permissions count only on targets its `within` encloses (§3.2): an actor holds a permission on target *T* when one of its groups grants it and is either unscoped or scoped to something enclosing *T*. A move needs the permission at its source and at its destination, so a scoped group cannot carry a page out of its scope. `meta=userinfo` reports a scoped group's permissions apart, under `ts-scopedrights` with their scopes, and leaves them out of MediaWiki's `rights`, which clients read as holding everywhere ([0016](../decisions/0016-permissions-and-access-control.md) A36).
+A block is the only negative rule in the model: an actor's effective permissions are the union of their groups' permissions, minus what their active blocks remove. A subsidiary's permissions are the union over its own groups, minus its own blocks and its operator's, so blocking a person blocks their bots; a block on a subsidiary does not reach its operator. A subsidiary acting through an API key or an OAuth token has its effective permissions intersected with the credential's grants: a grant can withhold a capability; it cannot add a group, so it never widens what an ACL admits ([07](07-actors-and-accounts.md)). What a block or a credential takes away includes the reading of what is hidden, where it takes the permission for that (§5.2; 0126 A72). An actor with status `pending` does not receive the implicit `user` membership. **An approved subsidiary is autoconfirmed** ([0024](../decisions/0024-subsidiary-accounts.md) A27): a subsidiary that holds the `bot` group, the flag a bureaucrat gives it after review, and is not pending, receives the implicit `autoconfirmed` membership as a person's account does, on top of what `bot` gives it, since its operator answers for it; one without the flag does not, whatever its key grants. On a farm with global groups, a tenant account's permissions also include the global groups of the farm account it is publicly linked to, and subtract that farm account's global blocks (§3.7). There is no revocation at the group level. Membership in a group, as a `read` restriction tests it, also counts the groups the actor's groups include (§3.2); every other ACL test, the lock-out of §4.5 and permissions count direct membership only ([0016](../decisions/0016-permissions-and-access-control.md) A37). A **scoped** group's permissions count only on targets its `within` encloses (§3.2): an actor holds a permission on target *T* when one of its groups grants it and is either unscoped or scoped to something enclosing *T*. A move needs the permission at its source and at its destination, so a scoped group cannot carry a page out of its scope. `meta=userinfo` reports a scoped group's permissions apart, under `ts-scopedrights` with their scopes, and leaves them out of MediaWiki's `rights`, which clients read as holding everywhere ([0016](../decisions/0016-permissions-and-access-control.md) A36).
 
 ### 3.5 Blocks on IP addresses
 
@@ -416,7 +416,7 @@ A `read` ACL written, changed or retired on a target, of either kind, bumps the 
 
 ### 5.2 Two kinds of `read` restriction, one record
 
-*Sources: [0056](../decisions/0056-security-model.md) §2; [0023](../decisions/0023-moderation.md) §1.*
+*Sources: [0056](../decisions/0056-security-model.md) §2; [0023](../decisions/0023-moderation.md) §1, A30; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A72.*
 
 The payload is `scatter:v0/acl` either way (§4.3); the intent, the right that sets it and what outsiders see differ.
 
@@ -430,7 +430,19 @@ The payload is `scatter:v0/acl` either way (§4.3); the intent, the right that s
 | In search, feeds, notifications | Not indexed, not fed, not delivered | Indexed, fed and delivered to the group, with the visibility set attached |
 | Log event | Public, naming the target, as MediaWiki's deletion and protection logs are | Readable only by principals that may read the target (§5.3) |
 
-**Restricting `read` to a group hides the target from everyone outside it.** The moderation kind means the target was removed, and outsiders see the notices of §6; the confidential kind hides even that the target exists. Where both apply, nothing new is evaluated: a deleted confidential page is seen by the intersection of its deletion group and its confidential group, which is what conjunction gives. **Suppression is a narrower group, not a different mechanism.** The same record with `suppress` in place of `sysop` hides the target from administrators too; MediaWiki's fourth RevisionDelete bit is this and nothing more. **Groups, not rights, name who may still see.** MediaWiki gates deleted content on the `deletedhistory` and `deletedtext` rights and suppressed content on `viewsuppressed`. Here the ACL names a group, and those rights are what membership in that group reports to `meta=userinfo`. The default deletion group is `site` configuration (`moderation.delete_group`, default `sysop`; `moderation.suppress_group`, default `suppress`), so an instance that wants a separate reviewers group can have one without a new mechanism.
+**Restricting `read` to a group hides the target from everyone outside it.** The moderation kind means the target was removed, and outsiders see the notices of §6; the confidential kind hides even that the target exists. Where both apply, nothing new is evaluated: a deleted confidential page is seen by the intersection of its deletion group and its confidential group, which is what conjunction gives. **Suppression is a narrower group, not a different mechanism.** The same record with `suppress` in place of `sysop` hides the target from administrators too; MediaWiki's fourth RevisionDelete bit is this and nothing more. **Groups, not rights, name who may still see.** MediaWiki gates deleted content on the `deletedhistory` and `deletedtext` rights and suppressed content on `viewsuppressed`. Here the ACL names a group, a session of a member reads what it hides whether or not the group holds those rights, and they are what membership in the default groups reports to `meta=userinfo`. The default deletion group is `site` configuration (`moderation.delete_group`, default `sysop`; `moderation.suppress_group`, default `suppress`), so an instance that wants a separate reviewers group can have one without a new mechanism.
+
+**What takes those rights away takes the reading** (0126 A72). A block removes permissions and no group, and a credential's grants cover permissions and name no group, so membership alone would give a key with the grant `basic`, or an administrator blocked from everything but `read`, all that is hidden, though `prop=deletedrevisions` refuses both. So a moderation restriction asks for two things: membership of its group, and that no block and no credential has taken the right from the caller:
+
+| Taken by a block, or not covered by the credential's grants | What the caller reads of what is hidden for its groups |
+|---|---|
+| Neither of the below | All of it |
+| `viewsuppressed` alone | What is not hidden for the suppression group: no suppressed part or page, no `suppress/*` event, no hidden name |
+| `deletedhistory` or `deletedtext`, one or both | Nothing |
+
+The default block removes `edit` and `createpage`, so an administrator under it reads as before; one that removes everything but `read` takes the reading with the rest. The operator's blocks count for a subsidiary, the farm's for its linked accounts, and the block on the request's address for whoever it holds for (§3.4, §3.5). A key, a token or a bot password reads what is hidden with the grant `viewdeleted`, and what is suppressed with none, since no grant covers `viewsuppressed` ([07](07-actors-and-accounts.md) §5.3). A group that includes the deletion group (§3.2) reads as it does, on the same terms. **A confidential restriction asks for the group alone**, whatever the credential: it says who the target is for, and the right to read an ordinary live target is `read`. The pages of a user whose name is hidden are the exception: they are absent as a confidential page is (§6.3), by a restriction that hides, and it asks for both.
+
+One function asks this, `Acl::left_to` of `scatter-actors`, and everything that reads a restriction goes through it: a target's chain and its index (§9.2), the hidden parts of a record, a hidden name wherever it is shown, a thread's posts, a block's reason, and a deleted page's records and revisions; the feeds' filter of the `suppress/*` events (§6.5) asks the same state in SQL. Undeleting asks for the right `undelete`, and for an entity the group (§4.3), and not for the reading, since it shows the caller nothing.
 
 ### 5.3 Absence: what a principal outside the group sees
 
@@ -582,7 +594,7 @@ Only local entities can be deleted: the ID must be in the local form of [04](04-
 
 ### 6.3 What hiding does
 
-*Sources: [0006](../decisions/0006-log-integrity-and-erasure.md) A78; [0023](../decisions/0023-moderation.md) §5, A16, A22, A23, A24, A26, A27, A28; [0056](../decisions/0056-security-model.md) A25; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A62, A63, A67, A68, A69; [0128](../decisions/0128-actors-and-credentials-reach-a-response-through-checked-types.md) A6, A10.*
+*Sources: [0006](../decisions/0006-log-integrity-and-erasure.md) A78; [0023](../decisions/0023-moderation.md) §5, A16, A22, A23, A24, A26, A27, A28; [0056](../decisions/0056-security-model.md) A25; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A62, A63, A67, A68, A69, A72; [0128](../decisions/0128-actors-and-credentials-reach-a-response-through-checked-types.md) A6, A10.*
 
 **Hiding one revision's parts.** A `record` ACL with `parts` sets the visibility bits that the API and `view.activity.visibility` carry:
 
@@ -592,14 +604,14 @@ Only local entities can be deleted: the ID must be in the local form of [04](04-
 | `comment` | The summary disappears from history, recent changes, diffs, the metadata graph and notifications | `commenthidden` |
 | `attestation` | The actor is shown as hidden; the row stays attributed to nobody, and the revision carries `scatter:attributionHidden` in RDF | `userhidden` |
 
-**The group a hiding names reads what it hides, by two reads** ([0023](../decisions/0023-moderation.md) A28; 0126 A63). `prop=revisions` (and `prop=deletedrevisions`, for a deleted page's) and `GET /record/{partition}/{offset}` give a hidden part to a member of the group the `record` ACL names, the deletion group or, for a suppression, the suppression group, and say that it is hidden:
+**The group a hiding names reads what it hides, by two reads** ([0023](../decisions/0023-moderation.md) A28; 0126 A63). `prop=revisions` (and `prop=deletedrevisions`, for a deleted page's) and `GET /record/{partition}/{offset}` give a hidden part to a member of the group the `record` ACL names, the deletion group or, for a suppression, the suppression group, and say that it is hidden. A member is not given it by a credential that does not cover the right for it, or under a block that removes it (§5.2; 0126 A72):
 
-- `prop=revisions` gives what MediaWiki gives a holder of `deletedtext`, `deletedhistory` or `viewsuppressed`: the flag of the table above and, beside it, the `content`, the `comment` and `parsedcomment`, or the `user` and `userid`. With `rvslots`, the slot carries `texthidden` too.
+- `prop=revisions` gives them what MediaWiki gives a holder of `deletedtext`, `deletedhistory` or `viewsuppressed`: the flag of the table above and, beside it, the `content`, the `comment` and `parsedcomment`, or the `user` and `userid`. With `rvslots`, the slot carries `texthidden` too.
 - The record's `parts` give the part's value with the state `hidden`. The bytes alone cannot say that a part is hidden, so `Accept: application/cbor` withholds it from everyone.
 - Such an answer is private, whatever else it holds ([03](03-storage-caches-and-search.md) §10.1), and nothing of it is kept in L1.
 - A holder of the deletion group's rights alone is given nothing of a suppressed part, a user whose name is hidden stays hidden from those who may not see the name, and an erased part is gone for everyone (§6.6).
 
-A thread's read gives the group a hidden post on the same terms, and a block its reason (below). Every other read answers the group as it answers anyone: the feeds withhold a hidden user from every viewer ([16](16-logs-feeds-and-notifications.md) §4.1), and an export, a bundle and a dump carry no hidden part, whoever asks.
+A thread's read gives the group a hidden post on the same terms, a block its reason (below), and `GET /record` a deleted page's record. Every other read answers the group as it answers anyone: the feeds withhold a hidden user from every viewer ([16](16-logs-feeds-and-notifications.md) §4.1), and an export, a bundle and a dump carry no hidden part, whoever asks.
 
 **A hidden text reaches no other route.** The text or state of the revision stays stored, so every read of it by revision asks the content bit first ([0023](../decisions/0023-moderation.md) A22):
 
@@ -996,9 +1008,9 @@ The handlers' own copies of these steps go. A route added without a registry ent
 
 ### 9.2 One viewer: the chain defines, the hidden set indexes
 
-*Sources: [0118](../decisions/0118-enforcement-below-the-handler.md) §3, A19.*
+*Sources: [0118](../decisions/0118-enforcement-below-the-handler.md) §3, A19; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A72.*
 
-**The chain defines.** A principal may read a target when `read_decision` over the target's enclosure chain (§4.4) says so: the principal holds `read`, and satisfies every confidential restriction on the chain, or the target is absent (§5.3), and every moderation restriction on it, or the target is removed (§6). Nothing else decides a read.
+**The chain defines.** A principal may read a target when `read_decision` over the target's enclosure chain (§4.4) says so: the principal holds `read`, and satisfies every confidential restriction on the chain, or the target is absent (§5.3), and every moderation restriction on it, or the target is removed (§6). Whether one is satisfied is asked in one place, which for a moderation restriction asks also what a block or the credential takes away (§5.2; 0126 A72). Nothing else decides a read.
 
 **The hidden set is the chain's index.** A list, a count and a search cannot build a chain per row. They filter with the hidden set ([03](03-storage-caches-and-search.md) §4.14), which is the same decision stated as a set, for one principal on one tenant. It is derived from the definition and must agree with it: for every target the set says absent exactly where the chain does, and it carries beside that what an enclosing moderation restriction removes, so that a thread homed on a deleted talk page is removed in a list as it is at its own address.
 
@@ -1017,7 +1029,7 @@ The handlers' own copies of these steps go. A route added without a registry ent
 
 **An entity is held, and its chain reads how.** Its namespace is that of its type as the instance holds it; the letters of an ID decide only for an ID nothing holds, since a source's ID (`lb:Q5`) spells no type. Its graphs are every graph that holds a record of it or of another member of its cluster, which is what its view is fused from: an entity with a local label on a source's item answers to the `local` graph and to the source's. A write is gated by the same graphs. A list is filtered by the entity's own records; where that differs is [0118](../decisions/0118-enforcement-below-the-handler.md) Q15. A record in an export is published or withheld by its own graph, and withheld where its entity is absent, whichever graph the record is in.
 
-**The viewer is built on a request's first read** and kept for the request, until the edge (§9.1) builds it. L0 remembers that nothing is hidden only for a principal no enclosing ACL of the tenant refuses, by its groups, the groups it reads as, the groups it is excluded from and whether it holds `read`.
+**The viewer is built on a request's first read** and kept for the request, until the edge (§9.1) builds it. L0 remembers that nothing is hidden only for a principal no enclosing ACL of the tenant refuses, by its groups, the groups it reads as, the groups it is excluded from, whether it holds `read`, and what a block or its credential leaves it of what is hidden (§5.2; 0126 A72).
 
 The agreement is tested (§5.8 case 9).
 

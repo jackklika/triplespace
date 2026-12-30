@@ -583,14 +583,16 @@ fn param(params: &mut Vec<Param>, p: Param) -> String {
 
 /// The SQL that keeps, of the rows `a`, the suppression events the viewer may see: a
 /// suppression's event is for the group it names, as MediaWiki's suppression log is for
-/// oversighters (09 §6.5); for a retirement, the group of the ACL it retired. Any other
-/// row is kept. A boolean expression over `a` alone, with its one parameter appended to
-/// `params`; null for a suppression that names no group, which a `WHERE` drops and a
-/// reader must `coalesce`.
+/// oversighters (09 §6.5); for a retirement, the group of the ACL it retired. It is for no
+/// one whose reading of what is suppressed a block or the request's credential takes away
+/// ([`scatter_actors::evaluate::HiddenReads`]). Any other row is kept. A boolean expression
+/// over `a` alone, with its one parameter appended to `params`; null for a suppression that
+/// names no group, which a `WHERE` drops and a reader must `coalesce`.
 #[must_use]
 pub fn visible_suppressions(viewer: &Viewer, params: &mut Vec<Param>) -> String {
     let named = "coalesce(a.params->'restrictions'->'read'->>'group', a.params->'previous'->'read'->>'group')";
-    if viewer.every {
+    let withheld = viewer.who.hidden_reads != scatter_actors::evaluate::HiddenReads::AsItsGroups;
+    if viewer.every && !withheld {
         // Every group but the excluded ones not also named.
         let excluded: Vec<String> = viewer
             .excluded
@@ -604,7 +606,12 @@ pub fn visible_suppressions(viewer: &Viewer, params: &mut Vec<Param>) -> String 
             params.len()
         )
     } else {
-        params.push(Box::new(viewer.groups.clone()));
+        let groups = if withheld {
+            Vec::new()
+        } else {
+            viewer.groups.clone()
+        };
+        params.push(Box::new(groups));
         format!(
             "(a.log_type IS DISTINCT FROM 'suppress' OR {named} = ANY(${}))",
             params.len()
@@ -1170,8 +1177,7 @@ async fn hidden_among<C: PgClient>(
         return Ok(std::collections::HashSet::new());
     }
     let at = scatter_actors::Timestamp(micros(SystemTime::now()));
-    let mut hidden =
-        crate::acl_read::hidden_actors(client, tenant, keys, |g| viewer.reads_in(g), at).await?;
+    let mut hidden = crate::acl_read::hidden_actors(client, tenant, keys, &viewer.who, at).await?;
     let here: std::collections::HashSet<String> =
         crate::queries::actors::names_here_or_shared(client, tenant, keys)
             .await

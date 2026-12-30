@@ -522,13 +522,13 @@ Both forms authenticate the same subsidiary with the same grants:
 
 ### 5.3 Grants
 
-*Sources: [0024](../decisions/0024-subsidiary-accounts.md) §4; [0025](../decisions/0025-oauth-server.md) §3; [0075](../decisions/0075-mcp-server.md) §5.*
+*Sources: [0024](../decisions/0024-subsidiary-accounts.md) §4; [0025](../decisions/0025-oauth-server.md) §3; [0075](../decisions/0075-mcp-server.md) §5; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A72.*
 
 **Grants** restrict what a key may do below what the subsidiary may do. The effective permissions of a request are the subsidiary's permissions (§4.5) **intersected with** the permissions its key's grants cover; the same rule applies to the grants of an OAuth token (§7.4). Grants use MediaWiki's names where MediaWiki has them, so a Pywikibot user recognises them:
 
 | Grant | Covers |
 |---|---|
-| `basic` | `read`, and every read route. Always included |
+| `basic` | `read`, and every read route. Always included. Nothing hidden: see below |
 | `highvolume` | Bot rate limits (§6) and the `bot` flag, if the subsidiary holds `bot` |
 | `editpage` | `edit` on document pages, threads and posts |
 | `createeditmovepage` | `editpage` plus `createpage` and `move`; `property-create`, where Wikibase puts it |
@@ -536,7 +536,7 @@ Both forms authenticate the same subsidiary with the same grants:
 | `editprotected` | Edits admitted by protection ACLs the subsidiary's groups satisfy ([0023](../decisions/0023-moderation.md) §1) |
 | `patrol` | `patrol` |
 | `delete`, `protect`, `blockusers` | The administrative permissions of those names |
-| `viewdeleted` | `deletedhistory`, `deletedtext` |
+| `viewdeleted` | `deletedhistory`, `deletedtext` and `browsearchive`, and with them the reading of what is hidden or deleted |
 | `uploadfile` | `upload` and `reupload-own`: new files, and new versions of files the subsidiary uploaded |
 | `uploadeditmovefile` | `uploadfile` plus `reupload`, `reupload-shared`, `upload_by_url` and `movefile` |
 | `ts-jobs` *(Triplespace)* | `ts-runjob`, `ts-revertjob`, `ts-viewrejects`, `ts-retain`, `ts-convert` |
@@ -544,6 +544,8 @@ Both forms authenticate the same subsidiary with the same grants:
 **A key uploads only with one of the two upload grants** ([0024](../decisions/0024-subsidiary-accounts.md) A37), which are MediaWiki's, with what MediaWiki's cover less `suppressredirect`, which `createeditmovepage` has. Before them no grant covered `upload`, so no key and no token could store a file. A credential registry's issuer takes `uploadeditmovefile`, since a status list is a file another issuer may have uploaded ([25](25-credential-registries.md) §4.2).
 
 **A key that creates entities takes `createeditmovepage` as well as `editentity`** ([0024](../decisions/0024-subsidiary-accounts.md) A29). Creating an item or a property asks `createpage` with `edit` ([0016](../decisions/0016-permissions-and-access-control.md) A54), and `createpage` is one permission for entities and document pages, which `createeditmovepage` covers and `editentity` does not. A key with `editentity` alone edits entities that exist and creates none, and a key made to create entities can create document pages too, as its counterpart on a stock Wikibase can.
+
+**A key reads what is hidden with the grant `viewdeleted` and not without it** (0126 A72). The group a hiding names decides who reads what it hides, and a grant adds no group and takes none away; but a key, a token or a bot password whose grants do not cover `deletedhistory` and `deletedtext` is given nothing hidden, whatever groups its account is in ([09](09-security-and-moderation.md) §5.2). No grant covers `viewsuppressed`, so no credential reads a suppressed part, a suppression's event or a hidden name: that takes a session. What a confidential restriction leaves to a group is read with `basic`, since `read` is all it asks beside the group.
 
 A grant covers a permission only if the subsidiary holds it; a grant is never a way to gain one. The set is registry data (`docs/registry/grants.toml`, [0015](../decisions/0015-record-format-and-partition-registry.md) §5; [23](23-configuration-and-registry.md)), so an instance may add a grant for a permission it adds.
 

@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use scatter_actors::actor::{ActorKind, ActorStatus};
-use scatter_actors::evaluate::{Credential, Effective, Principal, evaluate};
+use scatter_actors::evaluate::{Credential, Effective, HiddenReads, Principal, evaluate};
 use scatter_actors::grant::GrantRegistry;
 use tokio_postgres::GenericClient;
 
@@ -261,15 +261,19 @@ async fn effective<C: GenericClient>(
     if let Some(op) = &row.operator {
         principal.operator_blocked = blocked(client, tenant, op, all).await?.0;
     }
-    Ok((
-        evaluate(
-            &principal,
-            &groups_registry,
-            GrantRegistry::default_registry(),
-        ),
-        autoblock,
-        blocked_own,
-    ))
+    let mut effective = evaluate(
+        &principal,
+        &groups_registry,
+        GrantRegistry::default_registry(),
+    );
+    // The registry knows the tenant's suppression group only where a group includes `"*"`
+    // ([`crate::groups::registry_for`]). It is read here where a block or a credential
+    // takes away what is suppressed and nothing else that is hidden, which no plain
+    // session is.
+    if let HiddenReads::NotSuppressed(group) = &mut effective.hidden_reads {
+        *group = crate::groups::suppress_group(client, tenant).await?;
+    }
+    Ok((effective, autoblock, blocked_own))
 }
 
 /// What an account may do now in its own right, with no credential narrowing it: what a

@@ -164,10 +164,11 @@ impl Plan {
         part(
             &mut h,
             format!(
-                "{}|{}|{}",
+                "{}|{}|{}|{:?}",
                 e.groups.iter().cloned().collect::<Vec<_>>().join(","),
                 e.reads_as.iter().cloned().collect::<Vec<_>>().join(","),
-                e.reads_every
+                e.reads_every,
+                e.hidden_reads
             )
             .as_bytes(),
         );

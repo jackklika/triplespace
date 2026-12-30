@@ -70,12 +70,12 @@ sources = "[0016](../decisions/0016-permissions-and-access-control.md) §2; [001
 
 [[permission]]
 names = ["deletedhistory", "deletedtext"]
-allows = "Reported to MediaWiki clients by members of the deletion group, which is what decides who sees hidden revisions, hidden usernames and deleted pages; they gate no evaluation of their own (§5.2)"
-sources = "[0016](../decisions/0016-permissions-and-access-control.md) §2; [0023](../decisions/0023-moderation.md) §11"
+allows = "Reading what is hidden or deleted, for a member of the group the hiding names: that group is what decides who reads it, whether or not it holds these, but where a block or the request's credential takes one of them away, nothing hidden is read (§5.2). `deletedhistory` is also what `prop=deletedrevisions` and a deleted target's rows in `/activity` ask for"
+sources = "[0016](../decisions/0016-permissions-and-access-control.md) §2; [0023](../decisions/0023-moderation.md) §11, A30; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A72"
 
 [[permission]]
 names = ["browsearchive"]
-allows = "As `deletedhistory`: reported by members of the deletion group, gating nothing"
+allows = "Reported to MediaWiki clients by members of the deletion group, gating nothing"
 sources = "[0023](../decisions/0023-moderation.md) §11"
 
 [[permission]]
@@ -90,8 +90,8 @@ sources = "[0016](../decisions/0016-permissions-and-access-control.md) §2; [002
 
 [[permission]]
 names = ["viewsuppressed"]
-allows = "Seeing what the suppression group may see, and the `suppress/*` events"
-sources = "[0016](../decisions/0016-permissions-and-access-control.md) §2; [0023](../decisions/0023-moderation.md) §11"
+allows = "Reading what is hidden for the suppression group, hidden usernames and the `suppress/*` events among it, for a member of that group: as `deletedhistory` for what is hidden for any, it counts where a block or the request's credential takes it away (§5.2). No grant covers it"
+sources = "[0016](../decisions/0016-permissions-and-access-control.md) §2; [0023](../decisions/0023-moderation.md) §11, A30; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A72"
 
 [[permission]]
 names = ["hideuser"]

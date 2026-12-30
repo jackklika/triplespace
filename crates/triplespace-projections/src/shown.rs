@@ -182,8 +182,14 @@ impl Viewer {
         if keys.is_empty() {
             return Ok(HashMap::new());
         }
-        let hidden =
-            crate::acl_read::hidden_actors(client, &self.tenant, keys, |_| false, self.at).await?;
+        let hidden = crate::acl_read::hidden_actors(
+            client,
+            &self.tenant,
+            keys,
+            &scatter_actors::Effective::default(),
+            self.at,
+        )
+        .await?;
         shown(client, &self.tenant, keys, &hidden, self.at).await
     }
 

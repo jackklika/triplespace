@@ -297,7 +297,7 @@ fn as_users_page(acl: &Acl) -> Option<Acl> {
 fn unmet(acl: &Acl, who: &Effective, at: Timestamp) -> Option<ReadKind> {
     let mut found = None;
     for (kind, r) in acl.read_restrictions_at(at) {
-        if r.group.as_ref().is_some_and(|g| who.reads_in(g)) {
+        if acl.left_to(kind, r, who) {
             continue;
         }
         match kind {
@@ -1159,21 +1159,24 @@ impl Viewer {
         }
     }
 
-    /// Whether the viewer passes a `read` restriction naming `group`.
+    /// Whether `other` is shown the same: the same principal's reads under the same index.
+    /// What was read for the one is then as well read for the other, as a stream asks when
+    /// its reader's rights were read again.
     #[must_use]
-    pub fn reads_in(&self, group: &str) -> bool {
-        self.groups.iter().any(|g| g == group)
-            || (self.every && !self.excluded.iter().any(|g| g == group))
+    pub fn reads_alike(&self, other: &Self) -> bool {
+        principal_key(&self.who) == principal_key(&other.who) && self.hidden == other.hidden
     }
 
     /// Of these records, each its partition, its offset and its stored visibility bits, the
-    /// hidden parts that are left to this viewer (0023 §5; 09 §6.2; 0126 A62, A63): by
+    /// hidden parts that are left to this viewer (0023 §5; 09 §6.2; 0126 A62, A63, A72): by
     /// partition and offset, the MediaWiki bits of those parts. A `record` ACL leaves what
     /// it hides to the group it names, the deletion group or, for a suppression, the
     /// suppression group, so one who passes the deletion group alone is left nothing of a
-    /// suppressed part. A part erased in the log is left to nobody. A record with no hidden
-    /// part is not asked about, so an ordinary read costs nothing. One named twice, as a
-    /// revision and as the holder of a move's text, is asked for the parts of both.
+    /// suppressed part; and to a member only as far as no block and no credential takes
+    /// that reading away ([`scatter_actors::Acl::left_to`]). A part erased in the log is
+    /// left to nobody. A record with no hidden part is not asked about, so an ordinary read
+    /// costs nothing. One named twice, as a revision and as the holder of a move's text, is
+    /// asked for the parts of both.
     ///
     /// Whoever answers with such a part says that it is hidden, and lets no shared cache
     /// keep the answer.
@@ -1203,8 +1206,8 @@ impl Viewer {
             for (offset, acl) in record_acls(client, &self.tenant, partition, &offsets).await? {
                 let left = acl
                     .restriction_at(scatter_actors::acl::READ, self.at)
-                    .and_then(|r| r.group.as_deref())
-                    .is_some_and(|g| self.reads_in(g));
+                    .is_some()
+                    && unmet(&acl, &self.who, self.at).is_none();
                 let bits = hidden[&offset] & crate::moderation::visibility_bits(&acl, false);
                 if left && bits != 0 {
                     out.insert((partition, offset), bits);
@@ -1275,7 +1278,7 @@ impl Viewer {
         client: &C,
         keys: &[String],
     ) -> Result<std::collections::HashSet<String>, String> {
-        hidden_actors(client, &self.tenant, keys, |g| self.reads_in(g), self.at).await
+        hidden_actors(client, &self.tenant, keys, &self.who, self.at).await
     }
 }
 
@@ -1283,11 +1286,12 @@ impl Viewer {
 fn principal_key(who: &Effective) -> String {
     let join = |s: &BTreeSet<String>| s.iter().cloned().collect::<Vec<_>>().join(",");
     format!(
-        "{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{:?}|{}",
         join(&who.groups),
         join(&who.reads_as),
         who.reads_every,
         join(&who.reads_excluded),
+        who.hidden_reads,
         who.holds(scatter_actors::acl::READ),
     )
 }
@@ -1430,9 +1434,9 @@ pub async fn tenant_readable<C: Partitions>(
 }
 
 /// Which of these actors' names the principal may not see: those with an `actor` ACL
-/// whose `read` restriction is in force at `at` and names a group `reads` does not pass
-/// (09 §6.3). The decision is made per request from the ACL, so the
-/// suppression group keeps seeing the name and an expired hide lapses by itself. Asked
+/// whose `read` restriction is in force at `at` and does not leave the name to it
+/// ([`scatter_actors::Acl::left_to`]; 09 §6.3). The decision is made per request from the
+/// ACL, so the suppression group keeps seeing the name and an expired hide lapses by itself. Asked
 /// for the actors of the rows being served, never the tenant's whole list. It is this
 /// crate's alone: a caller outside asks its viewer ([`Viewer::hidden_names`],
 /// [`Viewer::actors`]), so that the question has one answer (09 §9.9; 0128 §1).
@@ -1440,7 +1444,7 @@ pub(crate) async fn hidden_actors<C: PgClient>(
     client: &C,
     tenant: &str,
     keys: &[String],
-    reads: impl Fn(&str) -> bool,
+    who: &Effective,
     at: Timestamp,
 ) -> Result<std::collections::HashSet<String>, String> {
     if keys.is_empty() {
@@ -1460,7 +1464,7 @@ pub(crate) async fn hidden_actors<C: PgClient>(
         let (key, acl) = acl_of(r)?;
         let refused = acl
             .read_restrictions_at(at)
-            .any(|(_, r)| !r.group.as_deref().is_some_and(&reads));
+            .any(|(kind, r)| !acl.left_to(kind, r, who));
         if refused && let Some(actor) = key.strip_prefix("acl:actor:") {
             out.insert(actor.to_string());
         }

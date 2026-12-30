@@ -7,7 +7,9 @@
 //! explicit memberships, and the global groups of the farm account it is linked to.
 //! Blocks subtract: its own, its operator's (so blocking a person blocks their bots), and
 //! its farm account's. A request made with a credential then keeps only what the
-//! credential's grants cover. There is no other negative rule.
+//! credential's grants cover. There is no other negative rule. What a block or a
+//! credential takes away is taken from the reading of hidden parts as well, which
+//! membership gives and no permission gates otherwise ([`HiddenReads`]).
 //!
 //! Everything here is a function of a [`Principal`], which the caller assembles from
 //! records as of a time ([`crate::membership`]), so that the write path, the projection
@@ -88,6 +90,31 @@ fn observed(permission: &str) {
     }
 }
 
+/// What a block or the request's credential leaves an actor of the hidden parts its groups
+/// read (09 §2.2, §6.3; 0126 A72): one test for every reader of them, asked through
+/// [`Effective::reads_hidden`]. A hiding names the group it leaves the part to, and a
+/// member reads it whether or not the group holds [`READS_HIDDEN`]; those permissions
+/// count where something **takes them away**. A later variant leaves less.
+// implements 0126 §2 (A72)
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum HiddenReads {
+    /// Whatever its groups read: a session that no block holds back.
+    #[default]
+    AsItsGroups,
+    /// What its groups read but for what is hidden for this group, the suppression group:
+    /// [`READS_SUPPRESSED`] is taken away, as by every credential, since no grant gives it.
+    NotSuppressed(String),
+    /// Nothing hidden: one of [`READS_HIDDEN`] is taken away.
+    Nothing,
+}
+
+/// The permissions that `prop=deletedrevisions` asks for: a block that removes one, or a
+/// credential whose grants cover less than both, takes the reading of every hidden part.
+pub const READS_HIDDEN: [&str; 2] = ["deletedhistory", "deletedtext"];
+
+/// The permission for what is suppressed, beside [`READS_HIDDEN`].
+pub const READS_SUPPRESSED: &str = "viewsuppressed";
+
 /// The result of evaluation.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Effective {
@@ -106,6 +133,8 @@ pub struct Effective {
     pub reads_every: bool,
     /// What `"*"` leaves out: `owner` and the suppression group.
     pub reads_excluded: BTreeSet<String>,
+    /// What a block or the credential leaves of the hidden parts those groups read.
+    pub hidden_reads: HiddenReads,
     /// Permissions held only on targets the listed namespaces and sets enclose, from
     /// scoped groups (09 §3.4), after blocks and grants.
     pub scoped: BTreeMap<String, BTreeSet<Target>>,
@@ -171,13 +200,53 @@ impl Effective {
         self.groups.contains(group)
     }
 
-    /// Whether the actor passes a `read` restriction naming the group: a member, or a
-    /// member of a group that includes it (09 §3.2, §3.4).
+    /// Whether the actor passes a confidential `read` restriction naming the group: a
+    /// member, or a member of a group that includes it (09 §3.2, §3.4). One that hides
+    /// something asks [`Self::reads_hidden`]; [`crate::acl::Acl::left_to`] tells them apart.
     #[must_use]
     pub fn reads_in(&self, group: &str) -> bool {
         self.in_group(group)
             || self.reads_as.contains(group)
             || (self.reads_every && !self.reads_excluded.contains(group))
+    }
+
+    /// Whether what is hidden, deleted or suppressed for the group is left to this actor:
+    /// one who [reads in](Self::reads_in) the group, except where a block or the request's
+    /// credential takes away the permission for reading what is hidden ([`HiddenReads`]).
+    /// So a credential gives no more than its grants, and nothing that
+    /// `prop=deletedrevisions` refuses the caller is given elsewhere (09 §6.3).
+    #[must_use]
+    pub fn reads_hidden(&self, group: &str) -> bool {
+        self.reads_in(group)
+            && match &self.hidden_reads {
+                HiddenReads::AsItsGroups => true,
+                HiddenReads::NotSuppressed(suppression) => group != suppression,
+                HiddenReads::Nothing => false,
+            }
+    }
+
+    /// Takes permissions away, as a block found after evaluation does, that of the request's
+    /// address: every one for which `taken` is true, held everywhere or on some targets,
+    /// and with them the reading of hidden parts. `suppression` is the suppression group.
+    pub fn take(&mut self, taken: impl Fn(&str) -> bool, suppression: &str) {
+        self.permissions.retain(|p| !taken(p));
+        self.scoped.retain(|p, _| !taken(p));
+        self.leave_hidden(taken, suppression);
+    }
+
+    /// Leaves of [`Self::hidden_reads`] what remains when the permissions for which `taken`
+    /// is true are taken away.
+    fn leave_hidden(&mut self, taken: impl Fn(&str) -> bool, suppression: &str) {
+        let left = if READS_HIDDEN.iter().any(|p| taken(p)) {
+            HiddenReads::Nothing
+        } else if taken(READS_SUPPRESSED) {
+            HiddenReads::NotSuppressed(suppression.to_string())
+        } else {
+            HiddenReads::AsItsGroups
+        };
+        if left > self.hidden_reads {
+            self.hidden_reads = left;
+        }
     }
 }
 
@@ -253,6 +322,7 @@ pub fn evaluate(p: &Principal, groups: &GroupRegistry, grants: &GrantRegistry) -
             scoped.remove(perm);
         }
         delegates &= !removed.contains("userrights");
+        e.leave_hidden(|perm| removed.contains(perm), groups.suppress_group());
     }
     e.edit_protected = match &p.credential {
         None => true,
@@ -261,6 +331,7 @@ pub fn evaluate(p: &Principal, groups: &GroupRegistry, grants: &GrantRegistry) -
             permissions.retain(|perm| covered.contains(perm));
             scoped.retain(|perm, _| covered.contains(perm));
             delegates &= covered.contains("userrights");
+            e.leave_hidden(|perm| !covered.contains(perm), groups.suppress_group());
             c.grants.contains(EDIT_PROTECTED)
         }
     };
@@ -787,5 +858,71 @@ mod tests {
                 .iter()
                 .any(|x| x.name != "owner" && x.permissions.contains("ts-keys"))
         );
+    }
+
+    /// 09 §2.2, §6.3 (0126 A72): what is hidden is left to a member of the group it is
+    /// hidden for, whatever the group holds, and a block or a credential that takes the
+    /// permission for it away takes the reading. What takes less leaves more.
+    #[test]
+    fn what_is_hidden_is_read_by_members_unless_it_is_taken_from_them() {
+        let (g, grants) = regs();
+        let of = |p: Principal| evaluate(&p, g, grants);
+        let member = |groups: &[&str]| Principal::registered(groups.iter().map(|s| (*s).into()));
+        let reads = |e: &Effective| (e.reads_hidden("sysop"), e.reads_hidden("suppress"));
+        let both = || member(&["sysop", "suppress"]);
+        assert_eq!(reads(&of(member(&[]))), (false, false));
+        assert_eq!(reads(&of(member(&["sysop"]))), (true, false));
+        assert_eq!(reads(&of(both())), (true, true));
+        // A group that includes the deletion group and holds no permission for it.
+        assert_eq!(reads(&of(member(&["read-all"]))), (true, false));
+
+        let with = |names: &[&str]| Principal {
+            credential: Some(Credential {
+                grants: names.iter().map(|s| (*s).to_string()).collect(),
+            }),
+            ..both()
+        };
+        for (grants, expected) in [
+            (&[][..], (false, false)),
+            (&["delete", "editpage"], (false, false)),
+            // No grant gives `viewsuppressed`.
+            (&["viewdeleted"], (true, false)),
+        ] {
+            let e = of(with(grants));
+            assert_eq!(reads(&e), expected, "{grants:?}");
+            assert!(e.reads_in("suppress"), "it is a member all the same");
+        }
+
+        for (removed, expected) in [
+            (&["edit", "createpage"][..], (true, true)),
+            (&["viewsuppressed"], (true, false)),
+            (&["deletedtext"], (false, false)),
+            (&["deletedhistory", "viewsuppressed"], (false, false)),
+        ] {
+            let removed: BTreeSet<String> = removed.iter().map(|s| (*s).to_string()).collect();
+            for p in [
+                Principal {
+                    blocked: removed.clone(),
+                    ..both()
+                },
+                Principal {
+                    operator_blocked: removed.clone(),
+                    ..both()
+                },
+                Principal {
+                    farm_blocked: removed.clone(),
+                    ..both()
+                },
+            ] {
+                assert_eq!(reads(&of(p)), expected, "{removed:?}");
+            }
+            let mut later = of(both());
+            later.take(|p| removed.contains(p), "suppress");
+            assert_eq!(reads(&later), expected, "of the address: {removed:?}");
+            assert!(!later.permissions.iter().any(|p| removed.contains(p)));
+            // What one takes away another does not give back.
+            later.take(|p| p == "edit", "suppress");
+            assert_eq!(reads(&later), expected, "and then another: {removed:?}");
+        }
     }
 }

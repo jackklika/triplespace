@@ -578,11 +578,7 @@ async fn next_change(
             .await
             .ok()?;
             sub.caller = caller;
-            if viewer.groups != sub.viewer.groups
-                || viewer.every != sub.viewer.every
-                || viewer.excluded != sub.viewer.excluded
-                || viewer.hidden != sub.viewer.hidden
-            {
+            if !viewer.reads_alike(&sub.viewer) {
                 sub.viewer = viewer;
                 (rows, next) = feed::since(
                     &**client,

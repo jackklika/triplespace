@@ -49,6 +49,8 @@ mod rebuild;
 mod shown_text;
 #[path = "moderation/viewer.rs"]
 mod viewer;
+#[path = "moderation/who_reads.rs"]
+mod who_reads;
 
 const TENANT: &str = "lbwiki";
 const REST: &str = "/w/rest.php/triplespace/v0";
