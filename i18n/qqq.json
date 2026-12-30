@@ -1677,6 +1677,7 @@
 	"ts-blocklist-col-reason": "Special:BlockList (19 §6.3). Column heading.",
 	"ts-blocklist-col-removes": "Special:BlockList (19 §6.3). Column heading: the rights the block removes.",
 	"ts-blocklist-hidden": "Special:BlockList (19 §6.3). Mark beside a hidden name, shown to the suppression group, which sees the name.",
+	"ts-blocklist-reason-hidden": "Special:BlockList (19 §6.3). In the reason column, where the reason of a block is hidden: in its place, or beside it for a viewer who may still read it.",
 	"ts-blocklist-all-but-read": "Special:BlockList (19 §6.3). The removes column for a block of everything but read.",
 	"ts-blocklist-with-autoblock": "Special:BlockList (09 §3.5). The removes column of a block that also autoblocks. $1 is the list of permissions removed.",
 	"ts-blocklist-automatic": "Special:BlockList and Special:AutoblockList (09 §3.5). The account column of an autoblock, whose address is never shown. $1 is its ID.",

@@ -86,9 +86,20 @@ fn reasons_of(section: &str) -> Reasons<'static> {
 /// The most unread items counted; Echo shows more as `99+`.
 const COUNT_CAP: i64 = 100;
 
-/// The items the caller may still see (16 §5.2): an item about a thread is left out when
-/// the thread does not read to them now, or its record is hidden in any part or erased.
-async fn visible(ctx: &Ctx, items: Vec<Item>) -> Result<Vec<Item>, ApiError> {
+/// The items the caller may still see (16 §5.2): an item is left out when its record is
+/// hidden in any part or erased, whatever it is about, and one about a thread also when the
+/// thread does not read to them now.
+async fn visible(ctx: &Ctx, mut items: Vec<Item>) -> Result<Vec<Item>, ApiError> {
+    if items.is_empty() {
+        return Ok(items);
+    }
+    // The hiding takes the item from the inbox as well, when it is addressed; until then,
+    // and where addressing came to the two in another order, it is withheld here (0126
+    // A73).
+    let parts: Vec<i64> = items.iter().map(|i| i.partition).collect();
+    let offs: Vec<i64> = items.iter().map(|i| i.offset).collect();
+    let hidden = queries::activity::withheld_among(ctx.db(), &parts, &offs).await?;
+    items.retain(|i| !hidden.contains(&(i.partition, i.offset)));
     let threads: Vec<&Item> = items
         .iter()
         .filter(|i| i.target_kind == Some(target_kind::PAGE))
@@ -96,9 +107,6 @@ async fn visible(ctx: &Ctx, items: Vec<Item>) -> Result<Vec<Item>, ApiError> {
     if threads.is_empty() {
         return Ok(items);
     }
-    let parts: Vec<i64> = threads.iter().map(|i| i.partition).collect();
-    let offs: Vec<i64> = threads.iter().map(|i| i.offset).collect();
-    let hidden = queries::activity::withheld_among(ctx.db(), &parts, &offs).await?;
     // What the reader may not see by page: a confidential page's, and a hidden user's
     // talk page, which a thread's home may be (09 §5.3, §6.3).
     let absent = &ctx.viewer().await?.hidden;
@@ -123,9 +131,6 @@ async fn visible(ctx: &Ctx, items: Vec<Item>) -> Result<Vec<Item>, ApiError> {
     let mut out = Vec::with_capacity(items.len());
     for i in items {
         if i.target_kind == Some(target_kind::PAGE) {
-            if hidden.contains(&(i.partition, i.offset)) {
-                continue;
-            }
             let id = i.target_id.clone().unwrap_or_default();
             let shown = pages.get(&id).is_some_and(|ps| {
                 ps.iter()

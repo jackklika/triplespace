@@ -465,8 +465,10 @@ const EVENT_READS: &[&str] = &[
 /// comment part of the job's start record, and no parameter of it. It is shown where it
 /// was: to the job's own actor and to a holder of `ts-viewrejects`, on the job's page, and
 /// in no output that shows other events' comments, to a reader with no account or with
-/// one. Erasing the event's comment takes it from the log, the job's row and the row the
-/// runner would run the job from again, and the job's status and counts stand.
+/// one. A moderator who hides the event's comment takes the reason from both, while the job
+/// runs as after it (A73). Erasing the event's comment takes it from the log, the job's row
+/// and the row the runner would run the job from again, and the job's status and counts
+/// stand.
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::too_many_lines)]
 async fn a_jobs_reason_goes_with_the_comment_of_its_start() {
@@ -588,6 +590,25 @@ async fn a_jobs_reason_goes_with_the_comment_of_its_start() {
     )
     .await
     .unwrap();
+    for (hide, shown) in [("hide", Value::Null), ("show", json!(WHY))] {
+        let r = alice
+            .api_post(&format!(
+                "action=revisiondelete&type=logging&ids={logid}&{hide}=comment&token={}",
+                enc(&at)
+            ))
+            .await;
+        assert_eq!(r["revisiondelete"]["status"], "Success", "{r}");
+        let own = alice.rest("GET", &format!("/jobs/{job}"), None).await;
+        assert_eq!(own.body["status"], "queued", "{}", own.body);
+        assert_eq!(own.body["params"]["summary"], shown, "{}", own.body);
+        let list = alice.rest("GET", "/jobs", None).await;
+        assert_eq!(
+            list.body.to_string().contains(WHY),
+            hide == "show",
+            "{}",
+            list.body
+        );
+    }
     let status = job_row(&db, job_id).await;
     let r = erase(
         &mut alice,

@@ -200,14 +200,19 @@ pub struct BlockRow {
     pub user: Option<Choice>,
     /// **Hidden** beside a hidden name, or the placeholder for it.
     pub hidden: Option<String>,
-    /// Who blocked.
+    /// Who blocked; empty where they are hidden from the viewer.
     pub by: String,
+    /// The mark that who blocked is hidden: in their place, or beside them for those the
+    /// hiding leaves them to (09 §6.3).
+    pub by_hidden: Option<String>,
     /// When.
     pub when: String,
     /// Until when.
     pub expiry: String,
-    /// Why.
+    /// Why; empty where the reason is hidden from the viewer.
     pub reason: String,
+    /// The mark that the reason is hidden, as `by_hidden` is.
+    pub reason_hidden: Option<String>,
     /// What it removes.
     pub removes: String,
     /// **Unblock**.
@@ -687,6 +692,7 @@ pub async fn list(
                     b.hidden.then(|| m.get("ts-blocklist-hidden"))
                 },
                 by: b.by.clone().unwrap_or_default(),
+                by_hidden: b.by_hidden.then(|| m.get("ts-changes-hidden-user")),
                 when: b.timestamp.clone(),
                 expiry: if b.expiry == "infinite" || b.expiry == "infinity" {
                     m.get("ts-protect-expiry-never")
@@ -694,6 +700,7 @@ pub async fn list(
                     b.expiry.clone()
                 },
                 reason: b.reason.clone(),
+                reason_hidden: b.reason_hidden.then(|| m.get("ts-blocklist-reason-hidden")),
                 removes: if b.removes == "all-but-read" {
                     m.get("ts-blocklist-all-but-read")
                 } else if b.autoblock {

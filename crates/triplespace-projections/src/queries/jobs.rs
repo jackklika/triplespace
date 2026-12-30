@@ -63,7 +63,7 @@ macro_rules! job_columns {
     () => {
         "j.job_id, j.actor_key, j.requested_by, j.source, j.source_version,
          j.adapter_version, j.mode, j.graph, j.params, j.status, j.started, j.finished, j.counts,
-         j.checkpoint_size, j.sweep_count, j.sweep_threshold, j.start_offset"
+         j.checkpoint_size, j.sweep_count, j.sweep_threshold"
     };
 }
 
@@ -111,29 +111,35 @@ fn job_of(
     }
 }
 
-/// The starts among `offsets` of the tenant's `log` whose comment is hidden: a moderator
-/// hid it, or it is erased. It says why the job is run, and the job's row holds it among
-/// the parameters, so a reader of the row is given it no more than a reader of the log is
-/// given another event's hidden comment (09 §6.2).
+/// Those of the tenant's jobs `ids` whose start has its comment hidden: a moderator hid it,
+/// or it is erased. It says why the job is run, and the job's row, and its row of the queue
+/// while it waits or runs, hold it among the parameters, so a reader of either is given it
+/// ([`withhold_reason`]) no more than a reader of the log is given another event's hidden
+/// comment (09 §6.2). A job that has not started has no such event.
 ///
-/// 0126 §2 (A60).
-async fn unexplained<C: Partitions>(
+/// 0126 §2 (A60, A73).
+///
+/// # Errors
+///
+/// The database's.
+pub async fn unexplained<C: Partitions>(
     client: &C,
     tenant: &str,
-    offsets: &[i64],
+    ids: &[i64],
 ) -> Result<std::collections::BTreeSet<i64>, String> {
     let Some(log) = crate::common::partition_of(client, tenant, "log").await? else {
         return Ok(std::collections::BTreeSet::new());
     };
     Ok(client
         .query(
-            "SELECT \"offset\" FROM view.activity
-             WHERE tenant = $1 AND partition = $2 AND \"offset\" = ANY($3)
-               AND visibility & $4 <> 0",
+            "SELECT j.job_id FROM view.job j
+             JOIN view.activity a ON a.tenant = j.tenant AND a.partition = $2
+              AND a.\"offset\" = j.start_offset
+             WHERE j.tenant = $1 AND j.job_id = ANY($3) AND a.visibility & $4 <> 0",
             &[
                 &tenant,
                 &scatter_log_postgres::ids::partition_to_db(log),
-                &offsets,
+                &ids,
                 &crate::activity::visibility::COMMENT,
             ],
         )
@@ -142,6 +148,13 @@ async fn unexplained<C: Partitions>(
         .iter()
         .map(|r| r.get(0))
         .collect())
+}
+
+/// Takes why a job of `mode` is run out of its parameters ([`unexplained`]).
+pub fn withhold_reason(params: &mut serde_json::Value, mode: Option<&str>) {
+    if let Some(params) = params.as_object_mut() {
+        params.remove(crate::jobs::why(mode));
+    }
 }
 
 /// The rows as `viewer` is shown them: each with its account as the viewer may see it, as
@@ -164,8 +177,8 @@ async fn shown<C: Partitions>(
     keys.sort();
     keys.dedup();
     let actors = viewer.actors(client, &keys).await?;
-    let starts: Vec<i64> = rows.iter().map(|r| r.get(16)).collect();
-    let unexplained = unexplained(client, &viewer.tenant, &starts).await?;
+    let ids: Vec<i64> = rows.iter().map(|r| r.get(0)).collect();
+    let unexplained = unexplained(client, &viewer.tenant, &ids).await?;
     let shown = |key: &str| actors.get(key).cloned().unwrap_or_else(ShownActor::hidden);
     Ok(rows
         .iter()
@@ -180,10 +193,8 @@ async fn shown<C: Partitions>(
                 operator,
                 requested_by,
             );
-            if unexplained.contains(&r.get(16))
-                && let Some(params) = job.params.as_object_mut()
-            {
-                params.remove(crate::jobs::why(job.mode.as_deref()));
+            if unexplained.contains(&job.job_id) {
+                withhold_reason(&mut job.params, job.mode.as_deref());
             }
             job
         })

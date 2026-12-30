@@ -302,14 +302,18 @@ pub struct BlockRow {
     pub user: Option<String>,
     /// Whether the name is hidden at all (shown to the suppression group).
     pub hidden: bool,
-    /// Who blocked.
+    /// Who blocked; `None` where they are hidden from the viewer.
     pub by: Option<String>,
+    /// Whether who blocked is hidden at all (shown to those the hiding leaves it to).
+    pub by_hidden: bool,
     /// When, ISO 8601.
     pub timestamp: String,
     /// `infinite` or a time.
     pub expiry: String,
-    /// The reason.
+    /// The reason; empty where it is hidden from the viewer.
     pub reason: String,
+    /// Whether the reason is hidden at all, as `by_hidden` is.
+    pub reason_hidden: bool,
     /// What it removes: `all-but-read`, or the permissions joined.
     pub removes: String,
     /// Whether this is an autoblock (09 §3.5): an address, never shown, blocked because
@@ -1255,9 +1259,11 @@ fn block_rows(rows: &Value, global: bool) -> Vec<BlockRow> {
                     hidden: b["ts-hidden"].as_bool().unwrap_or(false)
                         || b["userhidden"].as_bool().unwrap_or(false),
                     by: b["by"].as_str().map(str::to_string),
+                    by_hidden: b["byhidden"].as_bool().unwrap_or(false),
                     timestamp: b["timestamp"].as_str().unwrap_or_default().to_string(),
                     expiry: b["expiry"].as_str().unwrap_or("infinite").to_string(),
                     reason: b["reason"].as_str().unwrap_or_default().to_string(),
+                    reason_hidden: b["ts-reason-hidden"].as_bool().unwrap_or(false),
                     removes: match &b["ts-removes"] {
                         // A farm-wide block removes these, always (0028 §4).
                         Value::Null if global => "edit, createpage, createaccount".to_string(),

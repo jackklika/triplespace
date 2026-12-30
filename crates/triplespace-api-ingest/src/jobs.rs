@@ -41,12 +41,12 @@ use scatter_ingest::IngestStore as _;
 use scatter_ingest::job::{Counts, Job};
 use scatter_ingest::store::Sequence;
 use scatter_ingest::write::Attestation;
-use scatter_log_postgres::PgClient;
 use scatter_projection::{Backend as _, Pipeline};
 use scatter_wikibase_changeset::job::{JobHeader, Mode};
 use tokio_postgres::GenericClient;
 use triplespace_projections::PgCx;
 use triplespace_projections::acl_read::Viewer;
+use triplespace_projections::common::Partitions;
 use triplespace_projections::entities::EntityProjection;
 use triplespace_projections::shown::ShownActor;
 
@@ -460,7 +460,9 @@ pub type ShownJob = (QueuedJob<ShownActor>, bool);
 /// The rows as `viewer` is shown them: each with its submitter as the viewer may see them
 /// in place of the key, and as the reader's own where the key is `own`. The key decides
 /// that here, so that an account whose name is hidden from itself still reads its own job.
-async fn shown<C: PgClient>(
+/// A job that runs has a start in the log, and is told without why it is run where the
+/// comment of that start is hidden, as its record is (0126 A73).
+async fn shown<C: Partitions>(
     client: &C,
     viewer: &Viewer,
     own: Option<&str>,
@@ -470,9 +472,21 @@ async fn shown<C: PgClient>(
     keys.sort();
     keys.dedup();
     let actors = viewer.actors(client, &keys).await?;
+    let ids: Vec<i64> = rows
+        .iter()
+        .filter_map(|q| i64::try_from(q.job_id).ok())
+        .collect();
+    let unexplained =
+        triplespace_projections::queries::jobs::unexplained(client, &viewer.tenant, &ids).await?;
     Ok(rows
         .into_iter()
-        .map(|q| {
+        .map(|mut q| {
+            if i64::try_from(q.job_id).is_ok_and(|id| unexplained.contains(&id)) {
+                triplespace_projections::queries::jobs::withhold_reason(
+                    &mut q.params,
+                    Some(&q.kind),
+                );
+            }
             let is_own = own == Some(q.actor.as_str());
             let actor = actors
                 .get(&q.actor)
@@ -501,7 +515,7 @@ async fn shown<C: PgClient>(
 /// # Errors
 ///
 /// The store's.
-pub async fn queued_shown<C: PgClient>(
+pub async fn queued_shown<C: Partitions>(
     client: &C,
     viewer: &Viewer,
     own: Option<&str>,
@@ -518,7 +532,7 @@ pub async fn queued_shown<C: PgClient>(
 /// # Errors
 ///
 /// The store's.
-pub async fn queued_one_shown<C: PgClient>(
+pub async fn queued_one_shown<C: Partitions>(
     client: &C,
     viewer: &Viewer,
     own: Option<&str>,

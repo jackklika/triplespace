@@ -1677,6 +1677,7 @@
 	"ts-blocklist-col-reason": "Reason",
 	"ts-blocklist-col-removes": "Removes",
 	"ts-blocklist-hidden": "(name hidden)",
+	"ts-blocklist-reason-hidden": "(reason hidden)",
 	"ts-blocklist-all-but-read": "everything but reading",
 	"ts-blocklist-with-autoblock": "$1; and the addresses it writes from",
 	"ts-blocklist-automatic": "Autoblock #$1",

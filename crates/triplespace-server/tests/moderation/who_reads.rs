@@ -1,12 +1,13 @@
 //! Who reads what is hidden (09 §6.2, §6.3; 07 §5.3; 0126 A72): the members of the group
 //! the hiding names, and not where a block or the credential of the request took from them
 //! the permissions such a reading is made of. One wiki holds a hiding of each kind, and each
-//! reader sends every read that answers one.
+//! reader sends every read that answers one. And who is notified of what: a hidden event
+//! tells nobody (16 §5.2; 0126 A73).
 
 use std::collections::BTreeSet;
 
 use super::battery::ok;
-use super::erasure::record_of;
+use super::erasure::{drain, record_of};
 use super::moves::{moderated, save};
 use super::*;
 
@@ -413,4 +414,136 @@ async fn a_hidden_part_is_not_given_past_a_block_or_a_credentials_grants() {
         wrong.push(format!("from a blocked address: {given:?}"));
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// 16 §5.2; 09 §6.3; 0126 A73: an event about an account whose user or comment is hidden
+/// is notified to nobody. Hiding it takes the notification from the account's inbox;
+/// addressing that comes to the event after the hiding, as one that is behind does,
+/// delivers nothing; and an item that stands in an inbox all the same is not told when the
+/// inbox is read, nor counted. Shown again, it is told.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn a_hidden_event_is_notified_to_nobody() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice, token, _anon) = moderated("whonotified").await;
+    let t = enc(&token);
+    let mut bob = account(&alice.router, "Bob", "bob-secret-1234").await;
+    let told = async |c: &mut Client| -> (Vec<(String, String)>, Value) {
+        let r = c
+            .api("action=query&meta=notifications&notprop=list%7Ccount&notlimit=50")
+            .await;
+        let of = &r["query"]["notifications"];
+        let mut list: Vec<(String, String)> = of["list"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{r}"))
+            .iter()
+            .map(|n| {
+                (
+                    n["type"].as_str().unwrap_or_default().to_string(),
+                    n["agent"]["name"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect();
+        list.sort();
+        (list, of["rawcount"].clone())
+    };
+    let r = alice
+        .api_post(&format!("action=block&user=Bob&reason=Told&token={t}"))
+        .await;
+    let block = ok(&r)["block"]["id"].as_u64().expect("the block's log ID");
+    let rights = alice
+        .api("action=query&meta=tokens&type=userrights")
+        .await["query"]["tokens"]["userrightstoken"]
+        .as_str()
+        .expect("a token")
+        .to_string();
+    let r = alice
+        .api_post(&format!(
+            "action=userrights&user=Bob&add=bot&reason=Told&token={}",
+            enc(&rights)
+        ))
+        .await;
+    ok(&r);
+    let l = alice
+        .api("action=query&list=logevents&letype=rights&leprop=ids&lelimit=1")
+        .await;
+    let member = l["query"]["logevents"][0]["logid"]
+        .as_u64()
+        .expect("the membership's log ID");
+    app.catch_up_async().await.expect("addressing");
+    let (whole, counted) = told(&mut bob).await;
+    assert_eq!(whole.len(), 2, "{whole:?}");
+    assert!(whole.iter().all(|(_, by)| by == "Alice"), "{whole:?}");
+    assert_eq!(counted, 2);
+
+    let db = direct(&database).await;
+    db.batch_execute("CREATE TABLE public.kept AS SELECT * FROM private.inbox")
+        .await
+        .unwrap();
+    for (event, part) in [(block, "user"), (member, "comment")] {
+        let r = alice
+            .api_post(&format!(
+                "action=revisiondelete&type=logging&ids={event}&hide={part}&token={t}"
+            ))
+            .await;
+        assert_eq!(r["revisiondelete"]["items"][0]["status"], "Success", "{r}");
+    }
+    drain(&database).await;
+    app.catch_up_async().await.expect("the purge");
+    assert_eq!(told(&mut bob).await, (Vec::new(), json!(0)), "purged");
+
+    // Addressing that has not come to the events yet when they are hidden.
+    let behind = db
+        .execute(
+            "UPDATE ops.projection_state SET applied_offset = 0
+             WHERE projection = 'addressing' AND partition IN
+                   (SELECT partition FROM log.partition WHERE tenant = $1 AND name = 'actors')",
+            &[&TENANT],
+        )
+        .await
+        .unwrap();
+    assert_eq!(behind, 1);
+    app.catch_up_async().await.expect("addressing again");
+    let held: i64 = db
+        .query_one(
+            "SELECT count(*) FROM private.inbox i
+             JOIN view.activity a ON a.partition = i.partition AND a.\"offset\" = i.\"offset\"
+             WHERE a.tenant = $1 AND a.logid = ANY($2)",
+            &[
+                &TENANT,
+                &[block, member]
+                    .map(|id| i64::try_from(id).unwrap())
+                    .to_vec(),
+            ],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        told(&mut bob).await,
+        (Vec::new(), json!(0)),
+        "not delivered"
+    );
+    assert_eq!(held, 0, "no inbox holds one");
+
+    // One that an inbox holds all the same.
+    db.batch_execute(
+        "DELETE FROM private.inbox;
+         INSERT INTO private.inbox OVERRIDING SYSTEM VALUE SELECT * FROM public.kept",
+    )
+    .await
+    .unwrap();
+    assert_eq!(told(&mut bob).await, (Vec::new(), json!(0)), "not told");
+    for (event, part) in [(block, "user"), (member, "comment")] {
+        let r = alice
+            .api_post(&format!(
+                "action=revisiondelete&type=logging&ids={event}&show={part}&token={t}"
+            ))
+            .await;
+        assert_eq!(r["revisiondelete"]["items"][0]["status"], "Success", "{r}");
+    }
+    assert_eq!(told(&mut bob).await, (whole, json!(2)), "shown again");
 }
