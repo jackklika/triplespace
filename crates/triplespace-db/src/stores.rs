@@ -19,7 +19,7 @@
 //! The handlers the entries name are held against the handlers that exist by
 //! `triplespace_projections::erasure::check_handlers`, which is above this crate (0126 A28).
 //!
-//! implements 0126 §1 (A48)
+//! implements 0126 §1 (A66)
 
 use serde::Deserialize;
 use tokio_postgres::GenericClient;
@@ -154,7 +154,7 @@ impl Output {
     /// the battery that is not a test: the tests are `triplespace-server`'s `moderation`
     /// tests (`battery`, `hiding`).
     ///
-    /// implements 0126 §3 (A47)
+    /// implements 0126 §3 (A63)
     #[must_use]
     pub fn may_hold_after(&self, act: Act) -> Allowance {
         let reach = match act {

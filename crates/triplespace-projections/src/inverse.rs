@@ -674,7 +674,7 @@ pub async fn role_changed(cx: &PgCx, tenant: &str, role: &str) -> Result<u64, St
 /// private tenant's entities are as private as their targets ([`compose`]).
 ///
 /// Answers with the entities a statement was withdrawn from, whose answers named what the
-/// restriction hides: the dispatch of the hiding makes them stale (0126 A49). A
+/// restriction hides: the dispatch of the hiding makes them stale (0116 A8; 0126 A49). A
 /// namespace's and a graph's name none, since the restriction itself makes everything
 /// under the tenant stale.
 ///

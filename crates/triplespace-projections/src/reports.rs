@@ -349,8 +349,10 @@ pub async fn queue(
 }
 
 /// Whether work that a `read` restriction queued for a tenant's reports waits for the
-/// worker: a page's key or the tenant's, which only a hiding queues
-/// ([`crate::hiding::dispatch`]). The stored entries may then name what the restriction
+/// worker: a page's key or the tenant's. A hiding queues both
+/// ([`crate::hiding::dispatch`]); the tenant's is queued by an erasure too, in place of
+/// the work that named titles and categories (`unname_queued`; 0126 A57), and the reports
+/// are read the same way while it waits. The stored entries may name what a restriction
 /// hides, a wanted title or a category of a page made confidential among it. The
 /// worker takes the keys off the queue as it commits the entries, so a reader who finds
 /// none reads entries that hold nothing hidden (0126 A51).

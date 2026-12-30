@@ -18,7 +18,7 @@
 //! out of the stream in the same unit of work, so that no reader is answered with it for
 //! the worker's lag (0126 A51).
 //!
-//! implements 0126 §2 (A42)
+//! implements 0126 §2 (A66)
 
 use std::collections::BTreeSet;
 
@@ -255,7 +255,20 @@ pub(crate) mod run {
             Target::Page(p) => format!("page:{p}"),
             Target::Namespace(_) | Target::Set(_) | Target::Tenant(_) => "tenant".to_owned(),
             Target::Graph(g) if g == "pages" => "tenant".to_owned(),
-            _ => return Ok(()),
+            // The stored entries name pages and categories, by title, and count the links
+            // and the members of pages. A report that lists entities, of the `local` graph
+            // or of a mirror, stores none and is read under the restrictions as they stand.
+            Target::Graph(_)
+            | Target::Entity(_)
+            | Target::Statement(_)
+            | Target::Property(_)
+            // A page is listed or not by what restricts it whole. A part of a record that
+            // is hidden, the text of the latest revision among them, takes neither the
+            // page's row nor the links and categories the entries are counted from.
+            | Target::Record { .. }
+            // No entry names an account or a file.
+            | Target::Actor(_)
+            | Target::Blob(_) => return Ok(()),
         };
         let h = hiding.record.header();
         crate::reports::queue(cx, hiding.tenant, h.partition, h.offset, &[key].into()).await

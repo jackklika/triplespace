@@ -35,6 +35,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0006 A76](0006-log-integrity-and-erasure.md#a76-a-bundle-carries-the-records-its-own-rest-on-and-verify-checks-against-them) | 2026-12-28 | A bundle carries the records its own rest on, and `verify` checks against them |
 | [0006 A77](0006-log-integrity-and-erasure.md#a77-chapter-01-says-that-an-erased-uploads-bytes-are-destroyed) | 2026-12-28 | Chapter 01 says that an erased upload's bytes are destroyed |
 | [0006 A78](0006-log-integrity-and-erasure.md#a78-a-move-keeps-no-copy-of-its-pages-text) | 2026-12-29 | A move keeps no copy of its page's text |
+| [0006 A79](0006-log-integrity-and-erasure.md#a79-the-takedown-of-a-mirrored-entity-reaches-a-tenants-entity-source) | 2026-12-29 | The takedown of a mirrored entity reaches a tenant's entity source |
 | [0008 A55](0008-namespaces-and-document-pages.md#a55-the-site-is-told-the-wikis-names-for-registered-namespaces) | 2026-12-06 | The site is told the wiki's names for registered namespaces |
 | [0009 A17](0009-keyed-entity-types-and-domain.md#a17-only-same-as-with-a-keyword-or-notation-is-refused) | 2026-11-20 | Only `same-as` with a keyword or notation is refused |
 | [0010 A49](0010-site-ui.md#a49-the-compare-form-and-the-diff-views-the-calls-made-building-them) | 2026-11-04 | The compare form and the diff views: the calls made building them |
@@ -49,6 +50,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0012 A93](0012-api-requirements.md#a93-the-viewers-session-facts-are-one-call) | 2026-11-15 | The viewer's session facts are one call |
 | [0012 A99](0012-api-requirements.md#a99-a-loads-record-has-a-change-view) | 2026-12-05 | A load's record has a change view |
 | [0012 A100](0012-api-requirements.md#a100-the-referrers-route-lists-referrers-with-their-roles) | 2026-12-08 | The referrers route lists referrers with their roles |
+| [0012 A102](0012-api-requirements.md#a102-the-record-route-gives-a-hidden-part-to-the-group-the-hiding-leaves-it-to) | 2026-12-29 | The record route gives a hidden part to the group the hiding leaves it to |
 | [0013 A70](0013-postgres-storage.md#a70-how-a-load-enters-bootstrap-mode) | 2026-11-05 | How a load enters bootstrap mode |
 | [0013 A71](0013-postgres-storage.md#a71-bootstrap-projections-run-per-block-during-the-load) | 2026-11-05 | Bootstrap projections run per block, during the load |
 | [0013 A73](0013-postgres-storage.md#a73-a-bootstrap-load-refreshes-the-planners-statistics-as-its-tables-double) | 2026-11-05 | A bootstrap load refreshes the planner's statistics as its tables double |
@@ -83,6 +85,8 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0014 A41](0014-caches-and-search.md#a41-every-route-says-how-it-is-cached) | 2026-12-11 | Every route says how it is cached |
 | [0014 A42](0014-caches-and-search.md#a42-an-entitys-etag-is-not-shared-across-preferences) | 2026-12-12 | An entity's `ETag` is not shared across preferences |
 | [0014 A43](0014-caches-and-search.md#a43-a-configurable-s-maxage) | 2026-12-12 | A configurable `s-maxage` |
+| [0014 A51](0014-caches-and-search.md#a51-a-hiding-purges-what-derived-from-its-target-and-one-for-privacy-the-tenants-answers) | 2026-12-29 | A hiding purges what derived from its target, and one for privacy the tenant's answers |
+| [0014 A52](0014-caches-and-search.md#a52-an-erasure-moves-the-l0-epoch) | 2026-12-29 | An erasure moves the L0 epoch |
 | [0015 A70](0015-record-format-and-partition-registry.md#a70-the-instances-page-range) | 2026-12-08 | The instance's page range |
 | [0015 A78](0015-record-format-and-partition-registry.md#a78-revision-and-page-ids-are-taken-under-the-partitions-lock) | 2026-12-27 | Revision and page IDs are taken under the partition's lock |
 | [0018 A33](0018-tenants.md#a33-multi-tenant-round-1-the-assumptions-the-implementation-made) | 2026-10-30 | Multi-tenant round 1: the assumptions the implementation made |
@@ -104,6 +108,8 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0021 A27](0021-notifications.md#a27-the-preference-matrix-is-honoured-on-the-web-and-the-inbox-filters-by-reason) | 2026-11-10 | The preference matrix is honoured on the web, and the inbox filters by reason |
 | [0021 A28](0021-notifications.md#a28-mentions-in-document-pages-the-rename-reason-and-bundling) | 2026-11-10 | Mentions in document pages, the `rename` reason, and bundling |
 | [0021 A29](0021-notifications.md#a29-a-page-of-an-inbox-is-of-what-its-reader-may-see) | 2026-12-10 | A page of an inbox is of what its reader may see |
+| [0023 A27](0023-moderation.md#a27-a-blocks-reason-is-hidden-with-its-log-events-comment) | 2026-12-29 | A block's reason is hidden with its log event's comment |
+| [0023 A28](0023-moderation.md#a28-the-group-a-hiding-names-reads-a-hidden-part-by-proprevisions-and-by-the-record) | 2026-12-29 | The group a hiding names reads a hidden part by `prop=revisions` and by the record |
 | [0024 A23](0024-subsidiary-accounts.md#a23-the-account-pages-subsidiaries-section-and-its-routes) | 2026-11-19 | The account page's Subsidiaries section and its routes |
 | [0024 A24](0024-subsidiary-accounts.md#a24-a-subsidiarys-user-page-reads-its-operator-from-listusers) | 2026-11-19 | A subsidiary's user page reads its operator from `list=users` |
 | [0024 A25](0024-subsidiary-accounts.md#a25-the-contributions-headers-operator-relation) | 2026-11-19 | The Contributions header's operator relation |
@@ -118,6 +124,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0032 A23](0032-sparql-update-stream.md#a23-an-erased-entity-leaves-the-stream-as-a-hidden-one-does-in-the-erasures-unit-of-work) | 2026-12-24 | An erased entity leaves the stream as a hidden one does, in the erasure's unit of work |
 | [0032 A24](0032-sparql-update-stream.md#a24-an-erasure-reaches-the-stream-of-a-wiki-that-is-no-longer-public) | 2026-12-24 | An erasure reaches the stream of a wiki that is no longer public |
 | [0032 A25](0032-sparql-update-stream.md#a25-a-fill-records-the-shared-entities-the-tenant-hides) | 2026-12-26 | A fill records the shared entities the tenant hides |
+| [0032 A26](0032-sparql-update-stream.md#a26-a-hidden-entity-leaves-the-stream-before-the-restriction-is-answered-with-what-held-something-of-it) | 2026-12-29 | A hidden entity leaves the stream before the restriction is answered, with what held something of it |
 | [0033 A25](0033-backend-stack.md#a25-tls-to-postgres-when-the-url-says-sslmoderequire) | 2026-10-31 | TLS to Postgres when the URL says `sslmode=require` |
 | [0033 A28](0033-backend-stack.md#a28-dependabot-keeps-dependency-versions-current) | 2026-11-09 | Dependabot keeps dependency versions current |
 | [0033 A30](0033-backend-stack.md#a30-dependabot-ignores-a-major-release-that-cannot-be-taken-yet) | 2026-11-10 | Dependabot ignores a major release that cannot be taken yet |
@@ -143,6 +150,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0047 A46](0047-special-pages.md#a46-an-erasure-recomputes-the-reports-entries-in-its-own-unit-of-work) | 2026-12-23 | An erasure recomputes the reports' entries in its own unit of work |
 | [0047 A47](0047-special-pages.md#a47-a-pages-restriction-reaches-the-reports-through-the-threads-it-is-home-to) | 2026-12-29 | A page's restriction reaches the reports through the threads it is home to |
 | [0047 A48](0047-special-pages.md#a48-a-pages-restriction-reaches-the-reports-through-its-talk-page-too) | 2026-12-29 | A page's restriction reaches the reports through its talk page too |
+| [0047 A49](0047-special-pages.md#a49-a-report-lists-nothing-hidden-while-its-work-waits) | 2026-12-29 | A report lists nothing hidden while its work waits |
 | [0048 A7](0048-notation.md#a7-a-notation-propertys-only-scheme-is-filled-in) | 2026-11-30 | A notation property's only scheme is filled in |
 | [0051 A8](0051-page-redirects.md#a8-actionmove-the-calls-made-building-it) | 2026-10-30 | `action=move`: the calls made building it |
 | [0051 A10](0051-page-redirects.md#a10-a-move-over-a-redirect-is-logged-as-movemoveredir-and-its-record-names-what-it-displaced) | 2026-12-06 | A move over a redirect is logged as `move/move_redir`, and its record names what it displaced |
@@ -162,6 +170,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0077 A6](0077-special-version.md#a6-licensing-loose-ends-from-building-specialversion) | 2026-10-30 | Licensing: loose ends from building Special:Version |
 | [0078 A8](0078-entity-sources.md#a8-retiring-keeps-the-record-a-later-record-is-checked-against-it) | 2026-11-20 | Retiring keeps the record; a later record is checked against it |
 | [0078 A10](0078-entity-sources.md#a10-the-sources-namespace-its-resolution-and-minting-as-built) | 2026-11-23 | The source's namespace, its resolution and minting, as built |
+| [0078 A12](0078-entity-sources.md#a12-a-takedown-writes-to-a-sources-partition-too) | 2026-12-29 | A takedown writes to a source's partition too |
 | [0082 A2](0082-source-form-and-the-shared-view.md#a2-the-instances-content-languages) | 2026-11-04 | The instance's content languages |
 | [0083 A8](0083-write-path-in-three-tiers.md#a8-the-workers-commands-and-the-first-fan-out-on-the-queue) | 2026-11-23 | The worker's commands, and the first fan-out on the queue |
 | [0083 A9](0083-write-path-in-three-tiers.md#a9-the-write-in-two-transactions-as-built) | 2026-11-23 | The write in two transactions, as built |
@@ -178,6 +187,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0092 A11](0092-following-recent-changes.md#a11-a-lost-position-is-rebuilt-from-the-newest-revision-the-graph-holds) | 2026-11-20 | A lost position is rebuilt from the newest revision the graph holds |
 | [0092 A14](0092-following-recent-changes.md#a14-sync-asks-the-wiki-whether-a-follower-can-take-over) | 2026-11-20 | `sync` asks the wiki whether a follower can take over |
 | [0092 A15](0092-following-recent-changes.md#a15-get-providercodemirror-reports-the-follower-and-a-gap-is-recorded) | 2026-11-20 | `GET /provider/{code}/mirror` reports the follower, and a gap is recorded |
+| [0092 A20](0092-following-recent-changes.md#a20-a-follower-drops-the-days-rejects-an-erasure-took) | 2026-12-29 | A follower drops the day's rejects an erasure took |
 | [0097 A3](0097-versioning-and-skins.md#a3-fragments-are-compared-as-normalized-dom) | 2026-10-30 | Fragments are compared as normalized DOM |
 | [0097 A4](0097-versioning-and-skins.md#a4-drawings-are-svg-the-binary-makes) | 2026-10-30 | Drawings are SVG the binary makes |
 | [0097 A6](0097-versioning-and-skins.md#a6-a-part-of-a-later-group-is-carried-as-html-until-that-group-switches) | 2026-10-30 | A part of a later group is carried as HTML until that group switches |
@@ -210,12 +220,14 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0115 A8](0115-publishing-the-shared-crates.md#a8-the-first-breaking-release-scatter-providers-020) | 2026-11-23 | The first breaking release: `scatter-providers` 0.2.0 |
 | [0115 A10](0115-publishing-the-shared-crates.md#a10-a-crate-that-waits-on-a-new-crates-publication-is-not-checked-against-oldest-versions) | 2026-12-29 | A crate that waits on a new crate's publication is not checked against oldest versions |
 | [0116 A4](0116-inverse-properties.md#a4-an-acl-change-queues-what-it-encloses) | 2026-12-03 | An ACL change queues what it encloses |
+| [0116 A8](0116-inverse-properties.md#a8-no-cache-answers-for-a-target-after-its-source-is-restricted) | 2026-12-29 | No cache answers for a target after its source is restricted |
 | [0117 A4](0117-rollback.md#a4-rollback-from-the-diff-of-the-latest-revision) | 2026-12-06 | Rollback from the diff of the latest revision |
 | [0117 A6](0117-rollback.md#a6-a-rollback-names-no-hidden-user) | 2026-12-19 | A rollback names no hidden user |
 | [0118 A25](0118-enforcement-below-the-handler.md#a25-which-dumps-an-erasure-a-takedown-and-a-confidential-restriction-withdraw) | 2026-12-25 | Which dumps an erasure, a takedown and a confidential restriction withdraw |
 | [0118 A27](0118-enforcement-below-the-handler.md#a27-what-a-dump-says-it-saw-and-which-erasures-reach-a-dump) | 2026-12-25 | What a dump says it saw, and which erasures reach a dump |
 | [0118 A31](0118-enforcement-below-the-handler.md#a31-the-dump-writer-queues-a-withdrawn-dumps-purge-before-it-deletes-the-dump) | 2026-12-26 | The dump writer queues a withdrawn dump's purge before it deletes the dump |
 | [0118 A32](0118-enforcement-below-the-handler.md#a32-the-feed-holds-only-the-public-parameters-of-a-jobs-event) | 2026-12-27 | The feed holds only the public parameters of a job's event |
+| [0118 A35](0118-enforcement-below-the-handler.md#a35-the-feed-holds-no-comment-of-a-jobs-event) | 2026-12-29 | The feed holds no comment of a job's event |
 | [0119 A2](0119-the-shared-cache-in-valkey.md#a2-a-composition-draws-one-version-however-many-records-it-folds) | 2026-12-13 | A composition draws one version, however many records it folds |
 | [0119 A3](0119-the-shared-cache-in-valkey.md#a3-how-the-counters-and-spent-challenges-fall-back-and-how-they-are-keyed) | 2026-12-13 | How the counters and spent challenges fall back, and how they are keyed |
 | [0119 A4](0119-the-shared-cache-in-valkey.md#a4-how-an-external-login-flow-is-kept-in-valkey) | 2026-12-13 | How an external-login flow is kept in Valkey |
@@ -223,6 +235,8 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0119 A9](0119-the-shared-cache-in-valkey.md#a9-the-d-th-tp-and-sug-keys-and-what-a-vis-segment-is-computed-for) | 2026-12-14 | The `d:`, `th:`, `tp:` and `sug:` keys, and what a `{vis}` segment is computed for |
 | [0119 A14](0119-the-shared-cache-in-valkey.md#a14-an-entitys-tag-deletes-the-diffs-of-its-changes) | 2026-12-29 | An entity's tag deletes the diffs of its changes |
 | [0119 A15](0119-the-shared-cache-in-valkey.md#a15-an-erasure-that-reaches-a-page-queues-the-suggestion-lists-tag-too) | 2026-12-29 | An erasure that reaches a page queues the suggestion lists' tag too |
+| [0119 A16](0119-the-shared-cache-in-valkey.md#a16-a-read-restriction-reaches-the-suggestion-lists-by-the-l0-epoch-and-their-tag) | 2026-12-29 | A read restriction reaches the suggestion lists, by the L0 epoch and their tag |
+| [0119 A17](0119-the-shared-cache-in-valkey.md#a17-an-erasure-moves-the-epoch-in-a-suggestion-lists-key) | 2026-12-29 | An erasure moves the epoch in a suggestion list's key |
 | [0122 A3](0122-credential-registries.md#a3-a-random-name-is-drawn-when-the-account-is-made) | 2026-12-17 | A random name is drawn when the account is made |
 | [0122 A12](0122-credential-registries.md#a12-what-the-server-checks-before-it-serves-a-stored-credential) | 2026-12-18 | What the server checks before it serves a stored credential |
 | [0122 A20](0122-credential-registries.md#a20-an-award-is-a-create-under-its-requests-id-and-the-documents-the-registry-builds) | 2026-12-18 | An award is a create under its request's ID, and the documents the registry builds |
@@ -263,6 +277,24 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0126 A45](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a45-a-job-an-attestation-a-moderation-events-comment-and-a-notification-are-erased-by-the-battery) | 2026-12-29 | A job, an attestation, a moderation event's comment and a notification are erased by the battery |
 | [0126 A46](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a46-a-hiding-of-each-kind-of-target-is-tested-through-its-route-with-what-a-hiding-is-held-to) | 2026-12-29 | A hiding of each kind of target is tested through its route, with what a hiding is held to |
 | [0126 A47](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a47-the-batterys-searches-of-l1-as-their-first-runs-with-a-valkey-left-them) | 2026-12-29 | The battery's searches of L1, as their first runs with a Valkey left them |
+| [0126 A49](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a49-a-hiding-reaches-what-derives-from-what-it-hides) | 2026-12-29 | A hiding reaches what derives from what it hides |
+| [0126 A50](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a50-the-battery-looks-for-an-id-where-the-rules-withhold-it) | 2026-12-29 | The battery looks for an ID where the rules withhold it |
+| [0126 A51](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a51-no-hiding-waits-for-the-worker-in-the-stream-or-the-reports) | 2026-12-29 | No hiding waits for the worker, in the stream or the reports |
+| [0126 A52](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a52-a-restriction-makes-the-suggestion-lists-unreachable-and-deletes-them) | 2026-12-29 | A restriction makes the suggestion lists unreachable, and deletes them |
+| [0126 A53](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a53-what-is-hidden-for-privacy-queues-the-tenants-tag) | 2026-12-29 | What is hidden for privacy queues the tenant's tag |
+| [0126 A54](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a54-an-erasure-queues-its-tenants-tag) | 2026-12-29 | An erasure queues its tenant's tag |
+| [0126 A55](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a55-an-etag-from-before-an-erasure-is-current-in-no-process) | 2026-12-29 | An `ETag` from before an erasure is current in no process |
+| [0126 A56](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a56-a-suggestion-list-kept-before-an-erasure-is-not-served-after-it) | 2026-12-29 | A suggestion list kept before an erasure is not served after it |
+| [0126 A57](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a57-an-erasure-takes-the-titles-the-categories-and-the-errors-the-projections-queue-holds) | 2026-12-29 | An erasure takes the titles, the categories and the errors the projections' queue holds |
+| [0126 A58](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a58-an-erasure-takes-the-followers-open-rejects-and-a-running-follower-drops-its-own-copy) | 2026-12-29 | An erasure takes the followers' open rejects, and a running follower drops its own copy |
+| [0126 A59](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a59-erasing-a-settings-record-takes-the-logs-events-that-quote-its-value) | 2026-12-29 | Erasing a setting's record takes the log's events that quote its value |
+| [0126 A60](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a60-why-a-job-is-run-is-the-comment-of-its-start-record) | 2026-12-29 | Why a job is run is the comment of its start record |
+| [0126 A61](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a61-the-raw-value-of-a-surrogate-is-erased-by-its-record-and-the-surrogate-stays-as-an-opaque-actor) | 2026-12-29 | The raw value of a surrogate is erased by its record, and the surrogate stays as an opaque actor |
+| [0126 A62](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a62-a-blocks-reason-is-withheld-where-its-log-events-comment-is-hidden) | 2026-12-29 | A block's reason is withheld where its log event's comment is hidden |
+| [0126 A63](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a63-proprevisions-and-the-records-read-answer-a-hidden-part-to-the-group-the-hiding-leaves-it-to) | 2026-12-29 | `prop=revisions` and the record's read answer a hidden part to the group the hiding leaves it to |
+| [0126 A64](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a64-a-tenant-takes-down-an-item-of-its-own-entity-source) | 2026-12-29 | A tenant takes down an item of its own entity source |
+| [0126 A65](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a65-one-function-calls-the-handlers-above-the-projections-a-takedowns-too) | 2026-12-29 | One function calls the handlers above the projections, a takedown's too |
+| [0126 A66](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a66-the-declarations-say-what-an-attestation-leaves-and-the-stale-text-is-corrected) | 2026-12-29 | The declarations say what an attestation leaves, and the stale text is corrected |
 | [0127 A1](0127-one-cache-policy-for-every-response.md#a1-the-policy-and-tag-types-and-the-check-before-any-route-uses-them) | 2026-12-22 | The policy and tag types and the check, before any route uses them |
 | [0127 A2](0127-one-cache-policy-for-every-response.md#a2-the-l1-purge-reads-a-tag-by-its-type) | 2026-12-22 | The L1 purge reads a tag by its type |
 | [0127 A3](0127-one-cache-policy-for-every-response.md#a3-the-one-writer-with-the-private-and-unstorable-answers-on-it) | 2026-12-22 | The one writer, with the private and unstorable answers on it |
@@ -694,17 +726,6 @@ Every unsettled question in every ADR (24 §8), with its first sentence. Settle 
 | [0125 Q5](0125-hybrid-signatures.md) | The default for `--classical-until` | §6 leaves it unset. |
 | [0125 Q6](0125-hybrid-signatures.md) | Federation | ActivityPub's HTTP Signatures are RSA and outside this project's control; §6 says what a kept one is worth. |
 | [0125 Q7](0125-hybrid-signatures.md) | The instance's own recovery | 0081 Q4 asks whether the instance `config` chain should have recovery keys. |
-| [0126 Q8](0126-every-store-says-how-erasure-and-hiding-reach-it.md) | Whether an erasure reaches a follower's open rejects before its day closes | A follower keeps the lines it refused during a day in its row of `ops.repo_cursor` (an entity's ID and why it was refused, which can quote upstream content) and in memory while it runs, until the day's job closes and the… |
-| [0126 Q9](0126-every-store-says-how-erasure-and-hiding-reach-it.md) | Whether erasing a setting's record reaches the log's event of the change | A save of the settings writes the config record and, to the `log` partition, a `settings/change` event whose parameters hold each key's old and new value. |
-| [0126 Q10](0126-every-store-says-how-erasure-and-hiding-reach-it.md) | Whether the five seconds of a held version are accepted after an erasure | A server process keeps an entity's current versions for five seconds for readers with no account (03 §12.2; 0014 A40), so within them the `ETag` from before an erasure or a hiding still answers `304`, which tells a clien… |
-| [0126 Q11](0126-every-store-says-how-erasure-and-hiding-reach-it.md) | Whether an answer that drew an erased label as a label source is purged | An answer about one entity or page can hold another entity's label and description: the RDF of an item whose statement names it, the render of a page that links to it. |
-| [0126 Q12](0126-every-store-says-how-erasure-and-hiding-reach-it.md) | How the raw value of a surrogate leaves | An imported author who is no account of a registered issuer is given a surrogate, whose actor record holds the name (07 §1.4); an IP address that edited upstream is kept the same way. |
-| [0126 Q13](0126-every-store-says-how-erasure-and-hiding-reach-it.md) | Whether the reason a job's submitter gave is erasable | A job's summary is a parameter of its start event (`params.summary`), and of a job's events only the one that carries rejected lines loses more than its comment (A29, A32): so the free text a submitter typed stays in the… |
-| [0126 Q14](0126-every-store-says-how-erasure-and-hiding-reach-it.md) | Whether a hiding may wait for the worker in the reports and the stream | The handlers the registry names for a hiding of the stored reports and of the update stream queue their work, and a worker does it (03 §9.10): between a restriction's answer and the worker's next pass, `GET /reports/{nam… |
-| [0126 Q15](0126-every-store-says-how-erasure-and-hiding-reach-it.md) | Whether hiding a block's log comment hides the block's reason | `action=revisiondelete` on a block's log event with `hide=comment` hides the reason in `list=logevents` and the feeds; `list=blocks` still answers it, from the block's own row. |
-| [0126 Q16](0126-every-store-says-how-erasure-and-hiding-reach-it.md) | Whether any read answers a hidden part of a live revision to those it is left to | A part of a record hidden by `action=revisiondelete` is left to the deletion group, or to the suppression group (0023 §5; 09 §6.2). |
-| [0126 Q17](0126-every-store-says-how-erasure-and-hiding-reach-it.md) | Whether a suggestion list kept in L1 may answer after an erasure until L1's consumer has passed | A suggestion list's key names the reader's index and no entity or page, so nothing an erasure moves makes it unreachable; the erasure queues `suggest:{tenant}`, and L1's consumer, which looks at the queue every two secon… |
-| [0126 Q18](0126-every-store-says-how-erasure-and-hiding-reach-it.md) | Whether a hiding deletes the suggestion lists it made unreachable | A restriction on a page, an entity or a set's members moves the reader's index, which a suggestion list's key names, so no read asks again for a list kept before it; the list stays in Valkey with the hidden title or term… |
 | [0130 Q1](0130-leaving-for-mediawiki.md) | The item of a page's statements | §8 keeps the numbers and the namespace; what ties the item to its page is to be settled when page statements are built (0038 §2). |
 | [0130 Q2](0130-leaving-for-mediawiki.md) | Federated Items | Whether, once Triplespace's reference version is 1.47 or later, a value that names an item of Wikidata's is written by its URL instead of a stand-in. |
 | [0130 Q3](0130-leaving-for-mediawiki.md) | Files | The dump carries File pages and counts the files, but not their bytes. |
