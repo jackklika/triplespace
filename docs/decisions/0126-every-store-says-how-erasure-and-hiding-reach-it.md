@@ -1,6 +1,6 @@
 # 0126. Every store says how erasure and hiding reach it
 
-- **Status:** Accepted with proposed amendment (A70, A72, A73, A74, A75, A76)
+- **Status:** Accepted with proposed amendment (A70, A72, A73, A74, A75, A76, A77)
 - **Date:** 2026-12-18
 - **Updated:** 2026-12-30 (A77)
 - **Author:** James Hare / Claude Opus
