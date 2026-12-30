@@ -640,15 +640,10 @@ pub(super) struct Withheld {
 /// The reads of `ids`, each of which answers with every statement of the entity: its own,
 /// those an inverse rule projects onto it (06 §7.2) and those of the other members of its
 /// cluster. The generator asks for none of the entities these are sent for.
-///
-/// The RDF of a source's item that is not its cluster's canonical member is not asked for:
-/// `Special:EntityData/{id}.ttl` of one answers 500 (the document's `canonical` is a field
-/// its reader does not know), which names nothing and is no matter of erasure.
 fn statements_of(ids: &[String]) -> Vec<marker::Probe> {
     let mut out = Vec::new();
     for id in ids {
         let path = enc(id);
-        let of_a_source = id.contains(':');
         for (key, uri) in [
             (
                 "action=wbgetentities",
@@ -667,9 +662,6 @@ fn statements_of(ids: &[String]) -> Vec<marker::Probe> {
                 format!("/w/rest.php/triplespace/v0/entity/{path}/page"),
             ),
         ] {
-            if of_a_source && uri.ends_with(".ttl") {
-                continue;
-            }
             out.push(marker::Probe {
                 key: key.to_string(),
                 uri,
@@ -754,6 +746,7 @@ pub(super) async fn fill_withholding(
     fill_step(b, p, erased, Vec::new(), Some(withheld)).await
 }
 
+#[allow(clippy::too_many_lines)]
 async fn fill_step(
     b: &mut Battery,
     p: &Planted,

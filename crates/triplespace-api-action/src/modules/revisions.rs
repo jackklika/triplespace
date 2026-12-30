@@ -486,6 +486,7 @@ fn page_json(page: &PageAsk) -> Value {
 
 /// A revision row, from the activity row: MediaWiki's fields. A hidden part is its flag,
 /// with the part itself beside it where that is `left` to the caller.
+#[allow(clippy::too_many_lines)]
 fn revision_row(
     ctx: &Ctx,
     page: &PageAsk,

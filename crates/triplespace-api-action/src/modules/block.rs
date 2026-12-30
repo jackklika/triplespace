@@ -537,7 +537,7 @@ struct Told {
     reason_hidden: bool,
     /// Whether the blocker is hidden, and whether the caller is told all the same.
     by_hidden: bool,
-    by_told: bool,
+    by_given: bool,
 }
 
 impl Told {
@@ -556,7 +556,7 @@ impl Told {
                 .unwrap_or_default(),
             reason_hidden: hidden(visibility::COMMENT),
             by_hidden: hidden(visibility::USER),
-            by_told: told(visibility::USER),
+            by_given: told(visibility::USER),
         }
     }
 }
@@ -662,7 +662,7 @@ pub async fn list(
         }
         // A block whose event is gone names nobody as its setter, and says nothing.
         if let Some(by) = r.by.as_ref().and_then(|by| shown.get(by)) {
-            write_user(&mut b, Some(by), !told.by_told, named(Names::BY));
+            write_user(&mut b, Some(by), !told.by_given, named(Names::BY));
             if told.by_hidden {
                 b.insert("byhidden".into(), json!(true));
             }
@@ -748,7 +748,7 @@ pub async fn own(ctx: &Ctx) -> Result<Option<serde_json::Map<String, Value>>, Ap
     // Who set it, where the blocked account may see who that is (09 §9.9).
     if let Some(by) = r.by {
         let by = crate::activity::shown(ctx, &by).await?;
-        write_user(&mut u, Some(&by), !told.by_told, named(Names::BLOCKED_BY));
+        write_user(&mut u, Some(&by), !told.by_given, named(Names::BLOCKED_BY));
     }
     u.insert("blockreason".into(), json!(told.reason));
     if told.reason_hidden {

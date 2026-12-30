@@ -525,7 +525,7 @@ async fn a_saver_tells_of_the_rejects_an_erasure_took() {
         )
         .await
         .unwrap();
-    let mut cx = store.begin().await.unwrap();
+    let cx = store.begin().await.unwrap();
     triplespace_projections::jobs::take_rejects(&cx, "", Some("wikidata"))
         .await
         .unwrap();

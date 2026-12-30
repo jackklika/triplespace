@@ -3107,10 +3107,10 @@ async fn an_item_of_a_source_is_taken_down_and_held() {
     // An item the source has never held is held before the first load that brings it.
     // What the source's follower refused of it today goes all the same, and what another
     // source's did stays: nothing was erased in the tenant.
-    const EARLY: &str = "lb:Q73000003";
+    let early = "lb:Q73000003";
     follower_refused(&db, TENANT, "source", "lb", "Zzearly").await;
     follower_refused(&db, TENANT, "source", "other", "Zzother").await;
-    let r = alice.rest("POST", &takedown(EARLY), Some(body(&t))).await;
+    let r = alice.rest("POST", &takedown(early), Some(body(&t))).await;
     let refused = refused_today(&db, TENANT, "lb").await;
     assert!(!refused.contains("Zzearly"), "{refused}");
     let refused = refused_today(&db, TENANT, "other").await;
@@ -3118,7 +3118,7 @@ async fn an_item_of_a_source_is_taken_down_and_held() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert!(r.body["erase"].is_null(), "{}", r.body);
     assert!(r.body["hold"]["offset"].is_u64(), "{}", r.body);
-    assert_eq!(held(EARLY).await, 1);
+    assert_eq!(held(early).await, 1);
 
     // The source says both again: the load skips the two held IDs and writes the third.
     super::marker::load_source(
@@ -3128,13 +3128,13 @@ async fn an_item_of_a_source_is_taken_down_and_held() {
         &[
             (LOADED, "Defamatory again"),
             (LOADED_OPEN, "An open item, renamed"),
-            (EARLY, "Held early"),
+            (early, "Held early"),
         ],
     )
     .await;
     drain(&database).await;
     assert_eq!(source_records(&database, TENANT, LOADED).await, after);
-    assert!(source_records(&database, TENANT, EARLY).await.is_empty());
+    assert!(source_records(&database, TENANT, early).await.is_empty());
     common::held_only(
         &database,
         &["Defamatory again", "Held early"],
@@ -3253,6 +3253,7 @@ pub(super) async fn second_tenant(database: &str, name: &str) -> Client {
 // tenant, whether or not it is the primary one, and reaches that tenant's copy alone. A
 // mirror is the instance's: its takedown stays the primary tenant's.
 #[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
 async fn a_source_is_taken_down_at_its_own_tenant() {
     use super::marker::{LOADED, declare_source, load_source};
     if admin_config().is_none() {

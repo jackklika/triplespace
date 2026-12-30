@@ -226,15 +226,12 @@ async fn paged(api: &mut Client) -> Vec<(&'static str, Vec<Value>, Value)> {
             assert_eq!(status, StatusCode::OK, "{page}");
             let got = page["rows"].as_array().unwrap();
             rows.extend(got.iter().cloned());
-            match page["continue"].as_str() {
-                Some(next) => {
-                    assert_eq!(got.len(), 2, "a page with more after it is full: {page}");
-                    at = next.to_string();
-                }
-                None => {
-                    out.push((r.name, rows, page["report"]["row_count"].clone()));
-                    break;
-                }
+            if let Some(next) = page["continue"].as_str() {
+                assert_eq!(got.len(), 2, "a page with more after it is full: {page}");
+                at = next.to_string();
+            } else {
+                out.push((r.name, rows, page["report"]["row_count"].clone()));
+                break;
             }
         }
     }

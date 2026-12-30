@@ -708,7 +708,7 @@ pub async fn erase_own_record(
 /// # Errors
 ///
 /// The refusal, or the store's or a projection's error; the caller rolls back.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub async fn erase(
     store: &PgIngest,
     pipeline: &Pipeline<PgIngest>,

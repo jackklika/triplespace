@@ -534,8 +534,8 @@ async fn a_talk_page_taken_with_its_page_is_in_no_answer() {
         queued.contains(&talk_tag) && queued.contains(&thread_tag),
         "a restriction that takes the talk page queues its tag and its thread's: {queued:?}"
     );
-    let reached = hidden(&b, &filled, THREAD, &tags, InL1::Gone).await;
-    found(&reached, &[REPORTS], &[]);
+    let reached = hidden(&b, &filled, THREAD, &tags, TenantTag::Queued, InL1::Gone).await;
+    found(&reached, &[], &[]);
 }
 
 /// 0126 §3; 03 §9.11 step 2, hide, a page deleted: `action=delete` hides a page's texts
@@ -1038,7 +1038,7 @@ impl Read {
         (list, row, record)
     }
 
-    fn state<'a>(record: &'a Reply, part: usize) -> Option<&'a str> {
+    fn state(record: &Reply, part: usize) -> Option<&str> {
         record.body["parts"]
             .as_array()
             .and_then(|p| p.get(part))
@@ -1231,6 +1231,8 @@ async fn rows_naming(b: &Battery, rev: u64, name: &str) -> Rows {
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::too_many_lines)]
 async fn a_hidden_reason_is_told_by_no_read_of_a_block() {
+    // What a reader is told of the block: its reason, who set it, and the two flags.
+    type Told = (Option<String>, Option<String>, bool, bool);
     if admin_config().is_none() {
         eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
         return;
@@ -1254,8 +1256,6 @@ async fn a_hidden_reason_is_told_by_no_read_of_a_block() {
         .await;
     let event = ok(&r)["block"]["id"].as_u64().expect("the block's log ID");
 
-    // What a reader is told of the block: its reason, who set it, and the two flags.
-    type Told = (Option<String>, Option<String>, bool, bool);
     let told = |b: &Value, names: [&str; 4]| -> Told {
         let text = |k: &str| b[k].as_str().map(str::to_owned);
         (
