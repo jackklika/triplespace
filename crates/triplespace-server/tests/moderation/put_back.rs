@@ -3,7 +3,9 @@
 //! file's revert, whoever asks, and not in the window between the act's reading the text
 //! and its writing it.
 
-use super::erasure::{drain, erase, rebuilds_alike, record_of};
+use super::erasure::{
+    drain, erase, labels_of, mirror_dump, mirror_sync, rebuilds_alike, record_of,
+};
 use super::moves::{ask, moderated, move_page, save, text_of_revision};
 use super::*;
 
@@ -95,7 +97,7 @@ async fn pause() {
 }
 
 /// Runs the one job that waits.
-async fn run_job(app: &App) {
+pub(super) async fn run_job(app: &App) {
     let ran = triplespace_api_ingest::jobs::run_once(
         app.store(),
         app.pipeline(),
@@ -109,7 +111,7 @@ async fn run_job(app: &App) {
 }
 
 /// Closes a batch and asks for its revert; the revert's job.
-async fn ask_revert(c: &mut Client, token: &str, batch: u64) -> u64 {
+pub(super) async fn ask_revert(c: &mut Client, token: &str, batch: u64) -> u64 {
     for act in ["close", "revert"] {
         let r = c
             .rest(
@@ -134,7 +136,7 @@ async fn ask_revert(c: &mut Client, token: &str, batch: u64) -> u64 {
 }
 
 /// What a revert came to: how many records it took back, and the reasons of the rest.
-async fn reverted(c: &mut Client, revert: u64) -> (u64, Vec<String>) {
+pub(super) async fn reverted(c: &mut Client, revert: u64) -> (u64, Vec<String>) {
     let r = c.rest("GET", &format!("/jobs/{revert}"), None).await;
     let counts = &r.body["counts"];
     (
@@ -297,6 +299,85 @@ async fn a_revert_to_a_hidden_state_is_skipped() {
         Some(format!("A {LIBEL}."))
     );
     assert_eq!(last(&mut anon).await.1, format!("A {LIBEL}"));
+}
+
+/// 0104 §3 (A22); 01 §5.3: a revert deletes an entity only where the job's own record
+/// created it. Where what the entity was before the job is erased, the job is not what made
+/// it: it is left as it is, and listed. Where the job's record is the first the wiki wrote
+/// on an entity of a mirror, what was here before it is nothing, and the wiki's own
+/// statements are taken back to that; the entity stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revert_deletes_only_what_the_job_created() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice) =
+        instance_mirroring("putbackcreated", None, vec!["internetdomains".into()]).await;
+    mirror_sync(&database, "20261011", mirror_dump("Upstream", 71), true).await;
+    app.work_until_idle(100_000).await.unwrap();
+    grant(&app, "Alice", "suppress").await;
+    let token = alice.csrf().await;
+    let t = enc(&token);
+    let older = item(&mut alice, &format!("A {LIBEL}"), &t).await;
+    let first = alice
+        .api(&format!("action=wbgetentities&ids={older}"))
+        .await["entities"][&older]["lastrevid"]
+        .as_u64()
+        .unwrap();
+    let data = enc(r#"{"labels":{"en":{"language":"en","value":"Made"}}}"#);
+    let mut batch = None;
+    let mut made = String::new();
+    for act in [
+        format!("action=wbsetlabel&id={older}&language=en&value=Swept"),
+        "action=wbsetlabel&id=XDQ21&language=fr&value=Notre".to_string(),
+        format!("action=wbeditentity&new=item&data={data}"),
+    ] {
+        let r = alice
+            .api_post(&format!("{act}&batch=sweep&token={t}"))
+            .await;
+        assert_eq!(r["success"], 1, "{act}: {r}");
+        batch = r["batch"].as_u64();
+        if let Some(id) = r["entity"]["id"].as_str() {
+            made = id.to_string();
+        }
+    }
+    let record = record_of(&mut alice, first).await;
+    let r = erase(
+        &mut alice,
+        record,
+        json!({"parts": ["content"], "reason": "legal", "authority": "notice:4", "token": token}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    drain(&database).await;
+
+    // One who does not read what is deleted.
+    let mut anon = Client {
+        router: alice.router.clone(),
+        cookie: None,
+    };
+    let revert = ask_revert(&mut alice, &token, batch.expect("the batch's job")).await;
+    run_job(&app).await;
+    assert_eq!(
+        reverted(&mut alice, revert).await,
+        (2, vec!["the previous state is erased".to_string()])
+    );
+    assert_eq!(
+        labels_of(&mut anon, &older).await,
+        (Some("Swept".into()), None),
+        "changed by the job, and there before it"
+    );
+    assert_eq!(
+        labels_of(&mut anon, "XDQ21").await,
+        (Some("Upstream".into()), None),
+        "an entity of the mirror"
+    );
+    assert_eq!(
+        labels_of(&mut anon, &made).await,
+        (None, None),
+        "made by the job"
+    );
 }
 
 /// 0126 §2 (A67); 01 §5.1: a rollback and a job's revert that read a page's earlier text

@@ -47,7 +47,7 @@ use scatter_actors::acl::{Acl, Denied, READ, ReadKind, ReservedTitle, Restrictio
 use scatter_actors::evaluate::Effective;
 use scatter_projection::Backend as _;
 use serde_json::{Value, json};
-use triplespace_api_ingest::acl::{AclWrite, AclWriteError, Over, write};
+use triplespace_api_ingest::acl::{AclWrite, AclWriteError, Over, current_to_write, write};
 use triplespace_projections::queries::{self, activity::PageRevision};
 
 use crate::api::Ctx;
@@ -604,9 +604,12 @@ pub async fn undelete(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
     }})))
 }
 
-/// Writes an undeletion in one transaction: a `record` ACL to the deletion group on each
-/// of `kept` (the revision's content part named beside it), then the page ACL `acl`
-/// (its remaining restrictions, or `None` to retire it) over the one it was made from.
+/// Writes an undeletion in one transaction: a `record` ACL that hides each of `kept` whole
+/// (the revision's content part named beside it), then the page ACL `acl` (its remaining
+/// restrictions, or `None` to retire it) over the one it was made from. A revision's ACL is
+/// made from the one it has, read under the partition's lock: what is hidden of it stays
+/// hidden for the group it names, so that a suppression is not undone by the deletion
+/// group's (0023 A31), and one hidden whole is left alone.
 async fn restore(
     ctx: &Ctx,
     target: Target,
@@ -622,30 +625,45 @@ async fn restore(
         .clone()
         .ok_or_else(|| ApiError::permission_denied("undelete"))?;
     let enclosing = enclosing(ctx, &target, None).await?;
+    let tenant = &ctx.tenant.slug;
     let store = ctx.app.store();
     let pipeline = ctx.app.pipeline();
     let mut cx = store.begin().await.map_err(ApiError::internal)?;
-    let mut writes: Vec<AclWrite> = kept
-        .iter()
-        .map(|(record, content_part)| {
-            let mut a = Acl::read(record.clone(), ReadKind::Moderation, delete_group, None);
-            a.parts = vec![
-                (*content_part).to_string(),
-                "comment".into(),
-                "attestation".into(),
-            ];
-            AclWrite {
-                target: record.clone(),
-                acl: Some(a),
-                over: Over::Any,
-                reason: reason.to_string(),
-                suppress_group: suppress_group.to_string(),
-                reserve: None,
-                enclosing: enclosing.clone(),
-                job: None,
+    let mut writes: Vec<AclWrite> = Vec::with_capacity(kept.len() + 1);
+    for (record, content_part) in kept {
+        let standing = match current_to_write(store, &mut cx, tenant, record).await {
+            Ok(a) => a.filter(|a| a.restrictions.contains_key(READ)),
+            Err(e) => {
+                let _ = store.rollback(cx).await;
+                return Err(ApiError::internal(e));
             }
-        })
-        .collect();
+        };
+        let whole = [*content_part, "comment", "attestation"];
+        let hides = |a: &Acl, p: &str| a.parts.is_empty() || a.parts.iter().any(|x| x == p);
+        if standing
+            .as_ref()
+            .is_some_and(|a| whole.iter().all(|p| hides(a, p)))
+        {
+            continue;
+        }
+        let mut a = standing
+            .unwrap_or_else(|| Acl::read(record.clone(), ReadKind::Moderation, delete_group, None));
+        for p in whole {
+            if !a.parts.iter().any(|x| x == p) {
+                a.parts.push(p.to_string());
+            }
+        }
+        writes.push(AclWrite {
+            target: record.clone(),
+            acl: Some(a),
+            over: Over::Any,
+            reason: reason.to_string(),
+            suppress_group: suppress_group.to_string(),
+            reserve: None,
+            enclosing: enclosing.clone(),
+            job: None,
+        });
+    }
     writes.push(AclWrite {
         target,
         acl,
@@ -661,7 +679,7 @@ async fn restore(
             store,
             pipeline,
             &mut cx,
-            &ctx.tenant.slug,
+            tenant,
             &actor,
             &ctx.caller.effective,
             w,
@@ -718,8 +736,9 @@ fn no_deleted_revisions() -> ApiError {
 }
 
 /// `action=undelete` on an entity: an entity has one page and one ID, so there is nothing
-/// to choose among and no title to have been taken. The deletion group's members undelete;
-/// anyone else finds nothing deleted (09 §5.3).
+/// to choose among and no title to have been taken. Those who read in the deletion's group
+/// undelete, its members and those of a group that includes it; anyone else finds nothing
+/// deleted (09 §4.3, §5.3; 0023 A31).
 async fn undelete_entity(ctx: &Ctx, id: &str, title: &str) -> Result<ApiResponse, ApiError> {
     let target = Target::Entity(id.to_string());
     let existing = current(ctx, &target).await?;
@@ -750,13 +769,14 @@ async fn undelete_entity(ctx: &Ctx, id: &str, title: &str) -> Result<ApiResponse
             .await
             .map_err(ApiError::internal)?
     };
-    // The deletion restricts `read` to its group, which the undeleter must be in; the
-    // chain test is against the rest of the chain.
+    // The deletion restricts `read` to its group, which the undeleter must read in; the
+    // chain test is against the rest of the chain. Its credential need not reach what is
+    // hidden: undeleting shows it nothing (0126 A72).
     if !existing
         .as_ref()
         .and_then(|a| a.restrictions.get(READ))
         .and_then(|r| r.group.as_deref())
-        .is_some_and(|g| who.in_group(g))
+        .is_some_and(|g| who.reads_in(g))
     {
         return Err(none());
     }

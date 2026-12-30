@@ -2,12 +2,13 @@
 //! mode `revert`, naming the job it reverts, attributed to the holder of `ts-revertjob`
 //! who asked for it. For each record the job wrote, newest first, the inverse: the state
 //! before an entity record restored by the operations that take the current state back
-//! to it ([`crate::diff`]); a deletion for an entity or page the job created; the
+//! to it ([`crate::diff`]), nothing where the wiki had said nothing of a mirror's entity;
+//! a deletion for an entity or page whose record of the job's is its creation (A22); the
 //! previous text as an `edit` for a page revision, with the previous content model
 //! where the record changed it; a move back for a page move, where the title it left is
 //! free and nobody has moved it again, the redirect the move left being displaced under
 //! `delete-redirect` (A19); an undeletion for a deletion of a page or an
-//! entity, by a holder of `undelete` in the deletion's group, where the page's title is
+//! entity, by a holder of `undelete` who reads what was deleted, where the page's title is
 //! still free (A18). A record someone has
 //! changed since, whose key has a newer record that neither the reverted job nor this
 //! revert wrote, is skipped and listed, as is a record that has no inverse yet (a
@@ -23,7 +24,7 @@
 //! Reverting a job again writes nothing: every key's newest record is then the revert's
 //! own, so each record is skipped as changed since.
 //!
-//! implements 0104 §3 (A21)
+//! implements 0104 §3 (A22)
 
 use scatter_actors::acl::{Acl, READ, ReadKind, Target};
 use scatter_ingest::IngestError;
@@ -35,12 +36,12 @@ use scatter_pages::PageOp;
 use scatter_projection::{Backend as _, Pipeline};
 use scatter_providers::Registry;
 use scatter_wikibase_changeset::apply::LocalState;
-use scatter_wikibase_changeset::{JobHeader, Mode};
+use scatter_wikibase_changeset::{JobHeader, Mode, Operation};
 use scatter_wikibase_model::entity::Entity;
 use scatter_wikibase_model::id::EntityId;
 use tokio_postgres::GenericClient;
 use triplespace_projections::common::Partitions;
-use triplespace_projections::common::{attested, content, target_kind, to_jsonb};
+use triplespace_projections::common::{attested, content, operation, target_kind, to_jsonb};
 use triplespace_projections::pages::PAYLOAD as PAYLOAD_PAGE;
 use triplespace_projections::queries;
 use triplespace_projections::queries::entities::{Earlier, PutBack};
@@ -123,8 +124,9 @@ async fn records_of<C: GenericClient>(
 /// The state a record's key held before it, as the inverse may write it again
 /// ([`queries::entities::to_put_back`]). It is read under the partition's lock, which the
 /// unit of work then holds until the inverse is written, so that no erasure or hiding
-/// comes between (01 §5.1; 0126 A67); a key first written by the record is told without
-/// it, since the inverse is then a deletion, which another partition takes.
+/// comes between (01 §5.1; 0126 A67); a key with no state from before the record is told
+/// without it, since the inverse is then a deletion where the record created it, which
+/// another partition takes.
 async fn state_before(
     store: &PgIngest,
     cx: &mut triplespace_projections::PgCx,
@@ -831,8 +833,36 @@ async fn inverse_of<C: GenericClient + Partitions>(
                 PutBack::Hidden => {
                     return Ok(Inverse::Skip("the previous state is hidden".into()));
                 }
-                // The job created the entity: the inverse is its deletion.
-                PutBack::Absent => return Ok(Inverse::Delete(Target::Entity(key), false)),
+                // No state is held from before the record, which has three reasons.
+                PutBack::Absent => {
+                    match operation(&record).map_err(store_err)?.as_deref() {
+                        None => {
+                            return Ok(Inverse::Skip("the record's content is erased".into()));
+                        }
+                        // The job created the entity: the inverse is its deletion.
+                        Some(Operation::Create { .. } | Operation::Adopt { .. }) => {
+                            return Ok(Inverse::Delete(Target::Entity(key), false));
+                        }
+                        Some(_) => {}
+                    }
+                    // The entity was there, and every change set before the job's is
+                    // erased.
+                    let earlier = scatter_log_postgres::reads::keys_before(
+                        cx,
+                        r.partition,
+                        &[key.as_str()],
+                        r.offset,
+                    )
+                    .await
+                    .map_err(store_err)?;
+                    if !earlier.is_empty() {
+                        return Ok(Inverse::Skip("the previous state is erased".into()));
+                    }
+                    // The wiki had said nothing of an entity it has from elsewhere: a
+                    // mirror's, or a source's.
+                    store.lock_partition(cx, r.partition).await?;
+                    revision_state::encode(&LocalState::new())
+                }
                 PutBack::NotHeld => {
                     return Ok(Inverse::Skip("the previous state could not be read".into()));
                 }
@@ -1134,7 +1164,7 @@ async fn undeletion_of<C: GenericClient + Partitions>(
         ));
     }
     // As `action=undelete` tests it (09 §5.3): the deleted target must be one the person
-    // can read, and an entity's deletion group must be theirs.
+    // can read, and an entity's deletion group one they read in.
     let chain = match &target {
         Target::Page(id) => {
             triplespace_projections::acl_read::page_chain(client, tenant, *id).await
@@ -1151,7 +1181,7 @@ async fn undeletion_of<C: GenericClient + Partitions>(
             .restrictions
             .get(READ)
             .and_then(|x| x.group.as_deref())
-            .is_some_and(|g| who.in_group(g));
+            .is_some_and(|g| who.reads_in(g));
     if outside_group
         || scatter_actors::acl::read_decision(who, &chain, at)
             == scatter_actors::acl::ReadDecision::Absent

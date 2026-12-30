@@ -47,6 +47,8 @@ mod queues;
 mod rebuild;
 #[path = "moderation/shown_text.rs"]
 mod shown_text;
+#[path = "moderation/undeletion.rs"]
+mod undeletion;
 #[path = "moderation/viewer.rs"]
 mod viewer;
 #[path = "moderation/who_reads.rs"]

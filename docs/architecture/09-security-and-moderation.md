@@ -306,7 +306,7 @@ The current ACL per target is projected to `view.acl`, whose shape is `(target, 
 
 ### 4.3 The ACL record and its log events
 
-*Sources: [0023](../decisions/0023-moderation.md) §3, A29; [0016](../decisions/0016-permissions-and-access-control.md) §4.*
+*Sources: [0023](../decisions/0023-moderation.md) §3, A29, A31; [0016](../decisions/0016-permissions-and-access-control.md) §4.*
 
 | | |
 |---|---|
@@ -315,7 +315,7 @@ The current ACL per target is projected to `view.acl`, whose shape is `(target, 
 | Comment part | The reason. This is MediaWiki's deletion, protection or suppression reason, and a `record` ACL on this record's `comment` part hides it if the reason is itself abusive |
 | Attestation | Who acted, as for every record |
 
-**Undelete, unhide and unprotect are retirements.** A record with null content, same key. **Partial undeletion**, MediaWiki's restoring of some revisions but not others, is a retirement of the page ACL followed by `record` ACLs on the revisions that stay hidden; both are written in one request. **Expiry** applies to protection as MediaWiki's does; a deletion is written without one.
+**Undelete, unhide and unprotect are retirements.** A record with null content, same key. **Partial undeletion**, MediaWiki's restoring of some revisions but not others, is a retirement of the page ACL with `record` ACLs on the revisions that stay hidden; both are written in one request. **A revision kept back keeps what was hidden of it before** ([0023](../decisions/0023-moderation.md) A31): its ACL is made from the one that stands, read under the lock of its partition, with the parts that were still shown added to it and the group it names left as it is. So a suppression stays one, for the suppression group, and a revision hidden whole gets no new record. To hide more of a revision that is suppressed in part is to extend a suppression, for which the undeletion needs `suppressrevision` as any hiding does. **Who undeletes** holds `undelete`, and for an entity also reads in the group the deletion names, as a member or as one of a group that includes it (§3.4), by a job's revert as by `action=undelete`; anyone else is answered that nothing deleted is there. **Expiry** applies to protection as MediaWiki's does; a deletion is written without one.
 
 **A record replaces the ACL its writer read** ([0023](../decisions/0023-moderation.md) A29). The latest record per key is the whole ACL, so what changes one part of it, hides a second part, deletes a page that is confidential or protected, or lifts one restriction of two writes the rest again. The writer takes the lock of the target's partition, which an erasure of the target takes too, and looks at the ACL again: where another record was written since it was read, nothing is written and the request answers `editconflict`, 409 from `/acl`. A hiding is read and written again instead, since to hide one more part of a record contradicts no change to the others.
 

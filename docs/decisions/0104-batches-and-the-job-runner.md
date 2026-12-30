@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-11-08
-- **Updated:** 2026-12-30 (A21)
+- **Updated:** 2026-12-30 (A22)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0007](0007-actor-identity.md), [0024](0024-subsidiary-accounts.md), [0030](0030-edit-filters.md), [0047](0047-special-pages.md)
 
@@ -258,5 +258,14 @@ Replaced text: 16 §2.2.
 - **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-30; unconfirmed
 - **Change:** amends §3
 - **Summary:** A job's revert skips a record whose previous text or state is hidden from anyone and lists it with that reason, as it does where the previous text is erased. It wrote the hidden text as a new, public edit. The previous state is read under the lock of the write, and a deletion it lifts or a post it hides is written over the restrictions that stand then (0023 A29). The reasons are 0126 A67. Chapter text: 05 §3.3.
+
+Replaced text: none.
+
+### A22. A revert deletes an entity only where the job created it
+
+- **Date:** 2026-12-30
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-30 review of 0126's branch, 2026-12-30; unconfirmed
+- **Change:** amends §3
+- **Summary:** A job's revert took a record with no earlier state for the entity's creation and deleted the entity. There are three reasons for there being none, and the record's own operation tells the first from the rest. (1) The record is a `create` or an `adopt`: the job made the entity, and the inverse is its deletion, as before. (2) The wiki has earlier change sets of the entity and all of them are erased: the revert deleted an entity that the job had only changed. The record is now listed, with the reason a page's gets, that the previous state is erased. (3) The wiki has no earlier change set, and the entity is a mirror's or a source's: the job's was the first local statement about it, and the revert tried to delete an entity that is not the wiki's to delete. Now what the wiki said is taken back to nothing, by the operations that remove it, and the entity stays as its source has it. A record whose own content is erased is listed, since its operation is gone with it. An earlier state that is hidden was listed already (A21). Chapter text: 05 §3.3.
 
 Replaced text: none.

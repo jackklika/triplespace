@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-27
-- **Updated:** 2026-12-30 (A30)
+- **Updated:** 2026-12-30 (A31)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0002](0002-source-graphs-and-mass-ingest.md), [0006](0006-log-integrity-and-erasure.md), [0009](0009-keyed-entity-types-and-domain.md), [0017](0017-entity-id-grammar.md), [0018](0018-tenants.md), [0021](0021-notifications.md), [0022](0022-federation.md), [0028](0028-tenancy-policy.md), [0030](0030-edit-filters.md), [MediaWiki API contract](../api/mediawiki-compat.md)
 
@@ -378,5 +378,14 @@ Replaced text: none.
 - **Source:** Direct: Claude, while building the fixes of the 2026-12-30 review of 0126's branch, 2026-12-30; unconfirmed
 - **Change:** amends §1, §11
 - **Summary:** The group a hiding names still decides who reads what it hides, and `deletedhistory`, `deletedtext` and `viewsuppressed` now count where a block or the request's credential takes them away: the caller then reads nothing hidden, or for the last nothing suppressed. §11 had them reported and gating nothing, so a credential without the grant `viewdeleted` gave its account's groups' reading of all that is hidden, and a block of everything but `read` left it. A member whose group never held them reads as before. The rule and its reasons are 0126 A72. Chapter text: 09 §2.2, §5.2, §6.3.
+
+Replaced text: none.
+
+### A31. An undeletion undoes no suppression, and an entity is undeleted by whoever reads in the deletion's group
+
+- **Date:** 2026-12-30
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-30 review of 0126's branch, 2026-12-30; unconfirmed
+- **Change:** amends §3; corrects A29
+- **Summary:** Two faults of `action=undelete`. (1) A partial undeletion wrote on each revision it keeps back an ACL that hides it whole for the deletion group, over whatever ACL it had. A29 left it so, saying that it states the whole ACL. The latest record is the ACL, so when someone who may suppress restored other revisions of a page, one that had been suppressed became an ordinary hidden one: the administrators outside the suppression group read its text from then on, and neither the answer nor the suppression log said so. (One without `suppressrevision` could not do it, since replacing a suppression needs that right, and so was refused every such undeletion.) Now what is written is the ACL that stands with the missing parts added, for the group it names, read under the partition's lock, and nothing where the revision is hidden whole. So an administrator who may not suppress can restore the others where a revision is suppressed whole. Where it is suppressed in part, adding the rest extends the suppression and is refused to them as before: a record has one ACL, with one group, so the rest cannot be hidden for the deletion group beside it. (2) Undeleting a page asks for `undelete`, and undeleting an entity also that the caller is among those the deletion leaves it to, since anyone else is told that nothing is there. That was asked as direct membership of the group, where every read asks whether the caller reads in it (09 §3.2). So an owner, who reads as every group but the suppression group and is a member of `sysop` only if added, deleted an entity and was told that nothing was deleted (`cantundelete`); and a job's revert of the deletion of an entity skipped it for the same reason. Both ask whether the caller reads in the group now. Nothing stored is repaired: a suppression that a partial undeletion replaced before this is found in the log, as the `suppress/revision` event with a later `delete/revision` of the same record, and is suppressed again by hand. Chapter text: 09 §4.3.
 
 Replaced text: none.

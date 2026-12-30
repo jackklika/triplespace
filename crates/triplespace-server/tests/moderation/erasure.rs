@@ -1907,7 +1907,7 @@ async fn mirror_rebuilds_alike(database: &str) {
 }
 
 /// The English and French labels of an entity, as `wbgetentities` gives them.
-async fn labels_of(c: &mut Client, id: &str) -> (Option<String>, Option<String>) {
+pub(super) async fn labels_of(c: &mut Client, id: &str) -> (Option<String>, Option<String>) {
     let r = c
         .api(&format!("action=wbgetentities&ids={id}&props=labels"))
         .await;
