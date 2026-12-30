@@ -921,7 +921,8 @@ impl Asked<'_> {
 /// 09 §9.5; 07 §5.3; 0126 A78: a revert and a Nuke that a key asked for do what the key's
 /// grants allow and no more, whatever the account holds: each edit, move, deletion and
 /// undeletion needs the right it needs when it is asked for by itself. A full session is held
-/// to its account alone. A right the account lost while the job waited is lost to the job, and
+/// to its account alone, and moves a page back with `ts-revertjob` and no `move` (0104 A18).
+/// A right the account lost while the job waited is lost to the job, and
 /// one queued before jobs kept what their credential left does nothing and says so.
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::too_many_lines)]
@@ -1127,6 +1128,45 @@ async fn a_queued_job_does_no_more_than_its_key_allows() {
         reverted(&mut asked.reader, revert).await,
         (1, Vec::new()),
         "a session"
+    );
+
+    // In a session, one who may revert jobs and may not move a page takes a job's move back
+    // all the same (0104 A18). The wiki gives `move` to nobody but its administrators.
+    for (group, permissions) in [
+        ("reverters", json!(["ts-revertjob"])),
+        ("autoconfirmed", json!(["upload"])),
+    ] {
+        let r = alice
+            .rest(
+                "PUT",
+                &format!("/group/{group}"),
+                Some(json!({"permissions": permissions, "token": token})),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{group}: {}", r.body);
+    }
+    grant(&app, "Bob", "reverters").await;
+    let r = bob.api("action=query&meta=userinfo&uiprop=rights").await;
+    let rights = r["query"]["userinfo"]["rights"].to_string();
+    assert!(
+        rights.contains("\"ts-revertjob\"") && !rights.contains("\"move\""),
+        "{rights}"
+    );
+    let r = alice
+        .api_post(&format!(
+            "action=move&from=Project:Late&to=Project:Later&noredirect=1&batch=later&token={t}"
+        ))
+        .await;
+    let later = r["batch"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("the batch's job: {r}"));
+    close(&mut alice, &token, later).await;
+    let revert = ask_revert(&mut bob, &bobs, later).await;
+    run_job(&app).await;
+    assert_eq!(
+        reverted(&mut asked.reader, revert).await,
+        (1, Vec::new()),
+        "a session with no `move`"
     );
 }
 

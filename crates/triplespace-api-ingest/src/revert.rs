@@ -409,13 +409,17 @@ enum Inverse {
 impl Inverse {
     /// The inverse, where `who` may write it by itself, and otherwise left as it is with the
     /// right that is missing (09 §9.5; 0104 A23): an edit for an entity's state or a page's
-    /// text, a move for a move, a deletion for what the job created. An undeletion and a
-    /// hiding are tested where they are made. `target` is what the record was about.
+    /// text, a deletion for what the job created. An undeletion and a hiding are tested where
+    /// they are made. A move back needs nothing beyond `ts-revertjob` (0104 A18), but where
+    /// the request was `narrowed`, had less than its account, it needs what a move by itself
+    /// does, so that a credential moves nothing its grants do not cover. `target` is what the
+    /// record was about.
     async fn allowed<C: GenericClient + Partitions>(
         self,
         client: &C,
         tenant: &str,
         who: &scatter_actors::evaluate::Effective,
+        narrowed: bool,
         target: &str,
         now: u64,
     ) -> Result<Self, IngestError> {
@@ -430,14 +434,14 @@ impl Inverse {
             Self::PageText(page, ..) => {
                 lacks_to_edit(client, tenant, who, &Subject::Page(*page), &[], now).await?
             }
-            Self::MoveBack(page, ns, title, _) => {
+            Self::MoveBack(page, ns, title, _) if narrowed => {
                 lacks_to_move(client, tenant, who, *page, (*ns, title), now).await?
             }
             Self::Delete(_, own_redirect) => {
                 let may = who.holds("delete") || (*own_redirect && who.holds("delete-redirect"));
                 (!may).then(|| "needs the \"delete\" right".to_string())
             }
-            Self::Undelete(..) | Self::HidePost | Self::Skip(_) => None,
+            Self::MoveBack(..) | Self::Undelete(..) | Self::HidePost | Self::Skip(_) => None,
         };
         Ok(match lacks {
             Some(why) => Self::Skip(format!("taking it back {why}")),
@@ -478,6 +482,7 @@ pub async fn run_revert<C: GenericClient + Partitions>(
     let records = records_of(client, tenant, reverts).await?;
     let groups = groups(client, tenant).await?;
     let who = crate::authority::submitter(client, tenant, actor, authority).await?;
+    let narrowed = authority.narrowing != scatter_actors::evaluate::Narrowing::default();
 
     // The revert job's own record first, in its own unit of work.
     let mut cx = store.begin().await?;
@@ -548,7 +553,10 @@ pub async fn run_revert<C: GenericClient + Partitions>(
                 return Err(e);
             }
         };
-        let inverse = match inverse.allowed(client, tenant, &who, &target, now()).await {
+        let inverse = match inverse
+            .allowed(client, tenant, &who, narrowed, &target, now())
+            .await
+        {
             Ok(i) => i,
             Err(e) => {
                 let _ = store.rollback(cx).await;
