@@ -115,6 +115,8 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0023 A27](0023-moderation.md#a27-a-blocks-reason-is-hidden-with-its-log-events-comment) | 2026-12-29 | A block's reason is hidden with its log event's comment |
 | [0023 A28](0023-moderation.md#a28-the-group-a-hiding-names-reads-a-hidden-part-by-proprevisions-and-by-the-record) | 2026-12-29 | The group a hiding names reads a hidden part by `prop=revisions` and by the record |
 | [0023 A29](0023-moderation.md#a29-an-acl-is-written-over-the-one-its-writer-read) | 2026-12-30 | An ACL is written over the one its writer read |
+| [0023 A30](0023-moderation.md#a30-a-right-that-a-block-or-a-credential-takes-away-takes-the-reading-of-what-is-hidden) | 2026-12-30 | A right that a block or a credential takes away takes the reading of what is hidden |
+| [0023 A31](0023-moderation.md#a31-an-undeletion-undoes-no-suppression-and-an-entity-is-undeleted-by-whoever-reads-in-the-deletions-group) | 2026-12-30 | An undeletion undoes no suppression, and an entity is undeleted by whoever reads in the deletion's group |
 | [0024 A23](0024-subsidiary-accounts.md#a23-the-account-pages-subsidiaries-section-and-its-routes) | 2026-11-19 | The account page's Subsidiaries section and its routes |
 | [0024 A24](0024-subsidiary-accounts.md#a24-a-subsidiarys-user-page-reads-its-operator-from-listusers) | 2026-11-19 | A subsidiary's user page reads its operator from `list=users` |
 | [0024 A25](0024-subsidiary-accounts.md#a25-the-contributions-headers-operator-relation) | 2026-11-19 | The Contributions header's operator relation |
@@ -123,6 +125,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0024 A35](0024-subsidiary-accounts.md#a35-what-building-the-reservation-settled) | 2026-12-18 | What building the reservation settled |
 | [0024 A37](0024-subsidiary-accounts.md#a37-grants-for-uploading) | 2026-12-18 | Grants for uploading |
 | [0024 A38](0024-subsidiary-accounts.md#a38-a-change-to-a-signing-key-waits-for-the-writes-it-signs) | 2026-12-28 | A change to a signing key waits for the writes it signs |
+| [0024 A40](0024-subsidiary-accounts.md#a40-an-accounts-public-links-are-counted-in-the-link-class) | 2026-12-30 | An account's public links are counted in the `link` class |
 | [0026 A8](0026-sitelinks.md#a8-a-stray-does-not-gain-an-escape-from-a-decoded-digit) | 2026-11-06 | A stray `%` does not gain an escape from a decoded digit |
 | [0029 A11](0029-resolver-namespaces.md#a11-a-doi-is-percent-decoded-only-when-written-as-a-uri) | 2026-11-06 | A DOI is percent-decoded only when written as a URI |
 | [0029 A12](0029-resolver-namespaces.md#a12-resolver-pages-and-get-resolve-as-built) | 2026-11-22 | Resolver pages and `GET /resolve`, as built |
@@ -156,6 +159,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0047 A47](0047-special-pages.md#a47-a-pages-restriction-reaches-the-reports-through-the-threads-it-is-home-to) | 2026-12-29 | A page's restriction reaches the reports through the threads it is home to |
 | [0047 A48](0047-special-pages.md#a48-a-pages-restriction-reaches-the-reports-through-its-talk-page-too) | 2026-12-29 | A page's restriction reaches the reports through its talk page too |
 | [0047 A49](0047-special-pages.md#a49-a-report-lists-nothing-hidden-while-its-work-waits) | 2026-12-29 | A report lists nothing hidden while its work waits |
+| [0047 A50](0047-special-pages.md#a50-readers-of-a-report-that-is-computed-live-share-the-computation) | 2026-12-30 | Readers of a report that is computed live share the computation |
 | [0048 A7](0048-notation.md#a7-a-notation-propertys-only-scheme-is-filled-in) | 2026-11-30 | A notation property's only scheme is filled in |
 | [0051 A8](0051-page-redirects.md#a8-actionmove-the-calls-made-building-it) | 2026-10-30 | `action=move`: the calls made building it |
 | [0051 A10](0051-page-redirects.md#a10-a-move-over-a-redirect-is-logged-as-movemoveredir-and-its-record-names-what-it-displaced) | 2026-12-06 | A move over a redirect is logged as `move/move_redir`, and its record names what it displaced |
@@ -180,6 +184,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0082 A2](0082-source-form-and-the-shared-view.md#a2-the-instances-content-languages) | 2026-11-04 | The instance's content languages |
 | [0083 A8](0083-write-path-in-three-tiers.md#a8-the-workers-commands-and-the-first-fan-out-on-the-queue) | 2026-11-23 | The worker's commands, and the first fan-out on the queue |
 | [0083 A9](0083-write-path-in-three-tiers.md#a9-the-write-in-two-transactions-as-built) | 2026-11-23 | The write in two transactions, as built |
+| [0083 A13](0083-write-path-in-three-tiers.md#a13-work-that-hides-something-is-not-given-up) | 2026-12-30 | Work that hides something is not given up |
 | [0084 A2](0084-wikibase-writes-against-the-resolved-view.md#a2-the-refusal-of-a-value-change-names-its-statements-and-graphs-in-a-foreign-member-and-a-revert-is-not-refused) | 2026-12-05 | The refusal of a value change names its statements and graphs in a `foreign` member, and a revert is not refused |
 | [0086 A15](0086-theming.md#a15-control-boundaries-and-the-focus-outline-on-the-pages-canvas) | 2026-12-05 | Control boundaries and the focus outline on the page's canvas |
 | [0087 A6](0087-account-registration-and-challenges.md#a6-registration-loose-ends-from-building-the-challenge) | 2026-10-30 | Registration: loose ends from building the challenge |
@@ -213,6 +218,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0103 A19](0103-export-transfer-and-backup.md#a19-an-export-is-held-to-the-logs-root-and-a-restore-freezes-what-was-frozen) | 2026-12-27 | An export is held to the log's root, and a restore freezes what was frozen |
 | [0103 A22](0103-export-transfer-and-backup.md#a22-a-bundle-says-how-often-each-partition-was-signed) | 2026-12-27 | A bundle says how often each partition was signed |
 | [0104 A21](0104-batches-and-the-job-runner.md#a21-a-revert-puts-back-no-hidden-text-or-state) | 2026-12-30 | A revert puts back no hidden text or state |
+| [0104 A22](0104-batches-and-the-job-runner.md#a22-a-revert-deletes-an-entity-only-where-the-job-created-it) | 2026-12-30 | A revert deletes an entity only where the job created it |
 | [0106 A5](0106-create-entities-grid-and-drafts.md#a5-what-a-draft-needed-to-hold-the-tables-text-found-while-building) | 2026-11-10 | What a draft needed to hold the table's text, found while building |
 | [0106 A6](0106-create-entities-grid-and-drafts.md#a6-how-the-grid-and-the-mapping-step-are-built-found-while-building) | 2026-11-10 | How the grid and the mapping step are built, found while building |
 | [0106 A7](0106-create-entities-grid-and-drafts.md#a7-a-quantitys-unit-in-the-text-found-while-building) | 2026-11-10 | A quantity's unit in the text, found while building |
@@ -308,6 +314,11 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0126 A69](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a69-hiding-the-text-a-page-shows-takes-what-derives-from-it) | 2026-12-30 | Hiding the text a page shows takes what derives from it |
 | [0126 A70](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a70-a-history-shows-an-erasure-where-it-showed-the-thing-and-a-rebuild-agrees) | 2026-12-30 | A history shows an erasure where it showed the thing, and a rebuild agrees |
 | [0126 A71](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a71-a-takedown-holds-in-a-load-that-is-running) | 2026-12-30 | A takedown holds in a load that is running |
+| [0126 A72](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a72-what-a-block-or-a-credential-takes-away-includes-the-reading-of-what-is-hidden) | 2026-12-30 | What a block or a credential takes away includes the reading of what is hidden |
+| [0126 A73](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a73-four-corrections-to-who-is-told-of-what-is-hidden-and-one-to-the-partition-of-a-surrogate) | 2026-12-30 | Four corrections to who is told of what is hidden, and one to the partition of a surrogate |
+| [0126 A74](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a74-an-erasure-reaches-as-a-whole-only-what-can-hold-the-record) | 2026-12-30 | An erasure reaches as a whole only what can hold the record |
+| [0126 A75](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a75-what-a-hiding-queued-for-the-reports-is-applied-however-long-it-takes) | 2026-12-30 | What a hiding queued for the reports is applied, however long it takes |
+| [0126 A76](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a76-a-hidden-post-takes-its-links-a-message-taken-away-leaves-every-wiki-and-a-takedown-holds-in-a-syncs-record) | 2026-12-30 | A hidden post takes its links, a message taken away leaves every wiki, and a takedown holds in a sync's record |
 | [0127 A1](0127-one-cache-policy-for-every-response.md#a1-the-policy-and-tag-types-and-the-check-before-any-route-uses-them) | 2026-12-22 | The policy and tag types and the check, before any route uses them |
 | [0127 A2](0127-one-cache-policy-for-every-response.md#a2-the-l1-purge-reads-a-tag-by-its-type) | 2026-12-22 | The L1 purge reads a tag by its type |
 | [0127 A3](0127-one-cache-policy-for-every-response.md#a3-the-one-writer-with-the-private-and-unstorable-answers-on-it) | 2026-12-22 | The one writer, with the private and unstorable answers on it |
@@ -336,6 +347,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0129 A9](0129-one-owner-per-table-and-one-type-per-normal-form.md#a9-title-is-built-in-scatter-titles-and-the-servers-lookups-by-title-take-it) | 2026-12-29 | `Title` is built in `scatter-titles`, and the server's lookups by title take it |
 | [0129 A10](0129-one-owner-per-table-and-one-type-per-normal-form.md#a10-the-site-takes-title-where-it-compares-a-title-and-a-titles-underscores-are-read-in-one-function) | 2026-12-29 | The site takes `Title` where it compares a title, and a title's underscores are read in one function |
 | [0129 A11](0129-one-owner-per-table-and-one-type-per-normal-form.md#a11-every-read-of-an-identifiers-key-is-a-valuekey) | 2026-12-29 | Every read of an identifier's key is a `ValueKey` |
+| [0129 A15](0129-one-owner-per-table-and-one-type-per-normal-form.md#a15-the-handler-of-viewpost-is-its-owners) | 2026-12-30 | The handler of `view.post` is its owner's |
 | [0130 A1](0130-leaving-for-mediawiki.md#a1-the-readers-file-has-the-revisions-the-publics-file-lacks-of-a-page-both-hold) | 2026-12-29 | The reader's file has the revisions the public's file lacks of a page both hold |
 
 ## Open questions

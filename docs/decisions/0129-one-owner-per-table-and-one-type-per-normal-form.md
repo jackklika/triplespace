@@ -1,6 +1,6 @@
 # 0129. One owner per table, and one type per normal form
 
-- **Status:** Accepted
+- **Status:** Accepted with proposed amendment (A15)
 - **Date:** 2026-12-18
 - **Updated:** 2026-12-30 (A15)
 - **Author:** James Hare / Claude Opus
