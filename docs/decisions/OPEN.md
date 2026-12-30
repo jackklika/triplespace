@@ -37,6 +37,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0006 A78](0006-log-integrity-and-erasure.md#a78-a-move-keeps-no-copy-of-its-pages-text) | 2026-12-29 | A move keeps no copy of its page's text |
 | [0006 A79](0006-log-integrity-and-erasure.md#a79-the-takedown-of-a-mirrored-entity-reaches-a-tenants-entity-source) | 2026-12-29 | The takedown of a mirrored entity reaches a tenant's entity source |
 | [0008 A55](0008-namespaces-and-document-pages.md#a55-the-site-is-told-the-wikis-names-for-registered-namespaces) | 2026-12-06 | The site is told the wiki's names for registered namespaces |
+| [0008 A59](0008-namespaces-and-document-pages.md#a59-an-import-leaves-out-a-page-whose-hidden-text-it-would-write-again-and-passes-over-a-files-uploads) | 2026-12-30 | An import leaves out a page whose hidden text it would write again, and passes over a file's uploads |
 | [0009 A17](0009-keyed-entity-types-and-domain.md#a17-only-same-as-with-a-keyword-or-notation-is-refused) | 2026-11-20 | Only `same-as` with a keyword or notation is refused |
 | [0010 A49](0010-site-ui.md#a49-the-compare-form-and-the-diff-views-the-calls-made-building-them) | 2026-11-04 | The compare form and the diff views: the calls made building them |
 | [0010 A50](0010-site-ui.md#a50-a-document-pages-tabs-its-about-panel-and-its-format-selector-the-calls-made-building-them) | 2026-11-05 | A document page's tabs, its About panel and its Format selector: the calls made building them |
@@ -78,6 +79,8 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0013 A127](0013-postgres-storage.md#a127-a-loads-segments-are-signed-as-they-are-sealed) | 2026-12-27 | A load's segments are signed as they are sealed |
 | [0013 A128](0013-postgres-storage.md#a128-a-released-hold-keeps-its-row) | 2026-12-25 | A released hold keeps its row |
 | [0013 A130](0013-postgres-storage.md#a130-the-erasure-worker-vacuums-the-tables-of-private-as-the-accounts-services-role) | 2026-12-28 | The erasure worker vacuums the tables of `private`, as the accounts service's role |
+| [0013 A131](0013-postgres-storage.md#a131-records-written-together-are-replayed-in-the-order-their-partitions-depend-on) | 2026-12-30 | Records written together are replayed in the order their partitions depend on |
+| [0013 A132](0013-postgres-storage.md#a132-a-bootstrap-load-lets-other-writers-in-between-its-blocks) | 2026-12-30 | A bootstrap load lets other writers in between its blocks |
 | [0014 A36](0014-caches-and-search.md#a36-every-public-answer-carries-its-tenants-tag-and-the-pages-it-lists) | 2026-12-08 | Every public answer carries its tenant's tag, and the pages it lists |
 | [0014 A38](0014-caches-and-search.md#a38-how-l0-learns-of-a-change) | 2026-12-08 | How L0 learns of a change |
 | [0014 A39](0014-caches-and-search.md#a39-the-l0-epoch) | 2026-12-08 | The L0 epoch |
@@ -110,6 +113,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0021 A29](0021-notifications.md#a29-a-page-of-an-inbox-is-of-what-its-reader-may-see) | 2026-12-10 | A page of an inbox is of what its reader may see |
 | [0023 A27](0023-moderation.md#a27-a-blocks-reason-is-hidden-with-its-log-events-comment) | 2026-12-29 | A block's reason is hidden with its log event's comment |
 | [0023 A28](0023-moderation.md#a28-the-group-a-hiding-names-reads-a-hidden-part-by-proprevisions-and-by-the-record) | 2026-12-29 | The group a hiding names reads a hidden part by `prop=revisions` and by the record |
+| [0023 A29](0023-moderation.md#a29-an-acl-is-written-over-the-one-its-writer-read) | 2026-12-30 | An ACL is written over the one its writer read |
 | [0024 A23](0024-subsidiary-accounts.md#a23-the-account-pages-subsidiaries-section-and-its-routes) | 2026-11-19 | The account page's Subsidiaries section and its routes |
 | [0024 A24](0024-subsidiary-accounts.md#a24-a-subsidiarys-user-page-reads-its-operator-from-listusers) | 2026-11-19 | A subsidiary's user page reads its operator from `list=users` |
 | [0024 A25](0024-subsidiary-accounts.md#a25-the-contributions-headers-operator-relation) | 2026-11-19 | The Contributions header's operator relation |
@@ -166,6 +170,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0057 A21](0057-web-tier.md#a21-closing-the-gaps-an-audit-of-1-2-4-and-8-found) | 2026-12-05 | Closing the gaps an audit of §1, §2, §4 and §8 found |
 | [0057 A22](0057-web-tier.md#a22-a-tables-row-as-a-region-and-purges-counted) | 2026-12-05 | A table's row as a region, and purges counted |
 | [0057 A25](0057-web-tier.md#a25-what-a-private-tenant-answers-an-outsider-is-not-stable) | 2026-12-10 | What a private tenant answers an outsider is not stable |
+| [0057 A26](0057-web-tier.md#a26-an-answer-that-says-an-interface-override-is-not-stable) | 2026-12-30 | An answer that says an interface override is not stable |
 | [0066 A3](0066-lexemes.md#a3-the-part-suffix-belongs-to-the-lexeme-entity-type-not-to-a-grammar) | 2026-11-04 | The part suffix belongs to the lexeme entity type, not to a grammar |
 | [0077 A6](0077-special-version.md#a6-licensing-loose-ends-from-building-specialversion) | 2026-10-30 | Licensing: loose ends from building Special:Version |
 | [0078 A8](0078-entity-sources.md#a8-retiring-keeps-the-record-a-later-record-is-checked-against-it) | 2026-11-20 | Retiring keeps the record; a later record is checked against it |
@@ -206,6 +211,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0103 A13](0103-export-transfer-and-backup.md#a13-a-bundle-says-what-it-holds-and-no-table-is-held-whole) | 2026-11-13 | A bundle says what it holds, and no table is held whole |
 | [0103 A19](0103-export-transfer-and-backup.md#a19-an-export-is-held-to-the-logs-root-and-a-restore-freezes-what-was-frozen) | 2026-12-27 | An export is held to the log's root, and a restore freezes what was frozen |
 | [0103 A22](0103-export-transfer-and-backup.md#a22-a-bundle-says-how-often-each-partition-was-signed) | 2026-12-27 | A bundle says how often each partition was signed |
+| [0104 A21](0104-batches-and-the-job-runner.md#a21-a-revert-puts-back-no-hidden-text-or-state) | 2026-12-30 | A revert puts back no hidden text or state |
 | [0106 A5](0106-create-entities-grid-and-drafts.md#a5-what-a-draft-needed-to-hold-the-tables-text-found-while-building) | 2026-11-10 | What a draft needed to hold the table's text, found while building |
 | [0106 A6](0106-create-entities-grid-and-drafts.md#a6-how-the-grid-and-the-mapping-step-are-built-found-while-building) | 2026-11-10 | How the grid and the mapping step are built, found while building |
 | [0106 A7](0106-create-entities-grid-and-drafts.md#a7-a-quantitys-unit-in-the-text-found-while-building) | 2026-11-10 | A quantity's unit in the text, found while building |
@@ -223,6 +229,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0116 A8](0116-inverse-properties.md#a8-no-cache-answers-for-a-target-after-its-source-is-restricted) | 2026-12-29 | No cache answers for a target after its source is restricted |
 | [0117 A4](0117-rollback.md#a4-rollback-from-the-diff-of-the-latest-revision) | 2026-12-06 | Rollback from the diff of the latest revision |
 | [0117 A6](0117-rollback.md#a6-a-rollback-names-no-hidden-user) | 2026-12-19 | A rollback names no hidden user |
+| [0117 A7](0117-rollback.md#a7-a-rollback-to-a-hidden-text-or-state-is-refused) | 2026-12-30 | A rollback to a hidden text or state is refused |
 | [0118 A25](0118-enforcement-below-the-handler.md#a25-which-dumps-an-erasure-a-takedown-and-a-confidential-restriction-withdraw) | 2026-12-25 | Which dumps an erasure, a takedown and a confidential restriction withdraw |
 | [0118 A27](0118-enforcement-below-the-handler.md#a27-what-a-dump-says-it-saw-and-which-erasures-reach-a-dump) | 2026-12-25 | What a dump says it saw, and which erasures reach a dump |
 | [0118 A31](0118-enforcement-below-the-handler.md#a31-the-dump-writer-queues-a-withdrawn-dumps-purge-before-it-deletes-the-dump) | 2026-12-26 | The dump writer queues a withdrawn dump's purge before it deletes the dump |
@@ -295,6 +302,11 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0126 A64](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a64-a-tenant-takes-down-an-item-of-its-own-entity-source) | 2026-12-29 | A tenant takes down an item of its own entity source |
 | [0126 A65](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a65-one-function-calls-the-handlers-above-the-projections-a-takedowns-too) | 2026-12-29 | One function calls the handlers above the projections, a takedown's too |
 | [0126 A66](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a66-the-declarations-say-what-an-attestation-leaves-and-the-stale-text-is-corrected) | 2026-12-29 | The declarations say what an attestation leaves, and the stale text is corrected |
+| [0126 A67](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a67-no-act-puts-back-a-text-that-is-hidden-or-erased) | 2026-12-30 | No act puts back a text that is hidden or erased |
+| [0126 A68](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a68-a-page-used-by-others-is-used-by-nobody-while-its-text-is-hidden) | 2026-12-30 | A page used by others is used by nobody while its text is hidden |
+| [0126 A69](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a69-hiding-the-text-a-page-shows-takes-what-derives-from-it) | 2026-12-30 | Hiding the text a page shows takes what derives from it |
+| [0126 A70](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a70-a-history-shows-an-erasure-where-it-showed-the-thing-and-a-rebuild-agrees) | 2026-12-30 | A history shows an erasure where it showed the thing, and a rebuild agrees |
+| [0126 A71](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a71-a-takedown-holds-in-a-load-that-is-running) | 2026-12-30 | A takedown holds in a load that is running |
 | [0127 A1](0127-one-cache-policy-for-every-response.md#a1-the-policy-and-tag-types-and-the-check-before-any-route-uses-them) | 2026-12-22 | The policy and tag types and the check, before any route uses them |
 | [0127 A2](0127-one-cache-policy-for-every-response.md#a2-the-l1-purge-reads-a-tag-by-its-type) | 2026-12-22 | The L1 purge reads a tag by its type |
 | [0127 A3](0127-one-cache-policy-for-every-response.md#a3-the-one-writer-with-the-private-and-unstorable-answers-on-it) | 2026-12-22 | The one writer, with the private and unstorable answers on it |
@@ -368,6 +380,7 @@ Every unsettled question in every ADR (24 §8), with its first sentence. Settle 
 | [0013 Q4](0013-postgres-storage.md) | Statement rows for the local graph | Whether `statement_assertion` should also index property and rank for every local statement, so that per-property views of large local entities can be paged in SQL instead of from the blob. |
 | [0013 Q8](0013-postgres-storage.md) | Partition count at farm scale | and whether small tenants share physical child tables (0018 Q1). |
 | [0013 Q9](0013-postgres-storage.md) | The addressing projection's role | §7 runs it under the notifier's role because it writes to `private`; whether `ops.projection_state` should record its position like the others, or `private.inbox` should carry its own high-water mark, is an implementatio… |
+| [0013 Q13](0013-postgres-storage.md) | What an instance answers while a rebuild runs, and after one that stops | A rebuild empties the views in a transaction of its own and replays the log in batches (03 §6.1), so an instance is short of its log until the rebuild ends, and stays so where the rebuild stops; a tenant whose settings w… |
 | [0014 Q1](0014-caches-and-search.md) | TTL ceilings and `s-maxage` | in §4 and §6 are starting values. |
 | [0014 Q2](0014-caches-and-search.md) | Analysis configuration | Whether to vendor CirrusSearch's per-language analyzer settings, which are extensive and depend on plugins, or start from OpenSearch's built-in language analyzers and grow. |
 | [0014 Q3](0014-caches-and-search.md) | `statement_keywords` scope | Which properties are indexed for `haswbstatement:` at Wikidata scale; indexing all of them is what makes that field large. |

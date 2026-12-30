@@ -1,6 +1,6 @@
 # 0117. Rollback
 
-- **Status:** Accepted with proposed amendment (A2, A3)
+- **Status:** Accepted
 - **Date:** 2026-12-05
 - **Updated:** 2026-12-30 (A7)
 - **Author:** James Hare / Claude Fable
