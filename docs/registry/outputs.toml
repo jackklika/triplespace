@@ -52,7 +52,7 @@ stored = "view.rdf_delta, view.rdf_shown, view.rdf_node, view.rdf_overlay; serve
 holds = ["content"]
 erase = { rederive = "updates" }
 hide = { flag = "updates" }
-why = "The triples each entity's public form gained and lost. An erasure rewrites the entity's stored deltas to patterns in its unit of work (`triplespace_rdf::updates::erased`); a deletion or a read restriction on an entity or on a set queues the entity, and the consumer retracts it; a read restriction on a namespace or on a graph begins a new epoch, which empties what the stream stored for the tenant (09 §9.7; 0118 A11). Its tables are declared in `view-tables.toml`."
+why = "The triples each entity's public form gained and lost. An erasure rewrites the entity's stored deltas to patterns in its unit of work (`triplespace_rdf::updates::erased`); a deletion or a read restriction on an entity or on a set does the same before it is answered, for the entity, for what an inverse rule projected its statements onto and for the members of their clusters, and the consumer inserts again what is public of each (0126 A49, A51); a read restriction on a namespace or on a graph begins a new epoch, which empties what the stream stored for the tenant (09 §9.7; 0118 A11). Its tables are declared in `view-tables.toml`."
 
 [[output]]
 name = "query-store"
@@ -78,8 +78,8 @@ audience = "public"
 stored = "view.page_text"
 holds = ["content"]
 erase = { rederive = "pages" }
-hide = "read-time"
-why = "The search vector of each page's latest text. Postgres is the only index; the table is declared in `view-tables.toml`."
+hide = { flag = "pages" }
+why = "The search vector of each page's title and latest text. Postgres is the only index; the table is declared in `view-tables.toml`. A page whose text is hidden is found by the words of its title alone (0126 A69), and a restriction on the page is filtered at the read."
 
 [[output]]
 name = "search-terms"
@@ -97,7 +97,7 @@ stored = "view.report_entry"
 holds = ["content"]
 erase = { rederive = "reports" }
 hide = { flag = "reports" }
-why = "The stored reports' rows: titles and categories with counts. An erasure recomputes them in its unit of work; a page put behind a read restriction leaves once the worker has applied the key the ACL queued."
+why = "The stored reports' rows: titles and categories with counts. An erasure recomputes them in its unit of work. A page put behind a read restriction, and what a page's text named once it is hidden (0126 A69), leave the rows once the worker has applied the keys the ACL queued, and until then a report is read from the query that builds its rows, under the restriction, and gives no count of them (`reports::read`; 0126 A51). A stored row is given only while a public page bears its title, links it or is in its category (0126 A80)."
 
 [[output]]
 name = "statistics"
@@ -136,7 +136,7 @@ stored = "the blob store, {tenant}/job/{job}/export.xml and export.cbor"
 holds = ["content", "comment", "name"]
 erase = "withdrawn"
 hide = { expires = "export.keep_days" }
-why = "The file an export job wrote with its submitter's rights, kept for the submitter to fetch. An erasure on the tenant moves its export epoch in its unit of work, and a file is served only at the epoch its job read, so every kept file is refused from then on and its bytes are removed by the blob worker (03 §9.9; 0126 A25). A hiding leaves a file to `export.keep_days`: it holds what its submitter could read when it was written, and is the submitter's alone to fetch."
+why = "The file an export job wrote with its submitter's rights, as the request that queued it had them, kept for the submitter to fetch with a request that reads as much (09 §9.5; 0126 A78). An erasure on the tenant of what an export can write moves its export epoch in its unit of work (`erasure::Reach`; 0126 A74), and a file is served only at the epoch its job read, so every kept file is refused from then on and its bytes are removed by the blob worker (03 §9.9; 0126 A25). A hiding leaves a file to `export.keep_days`: it holds what its submitter could read when it was written, and is the submitter's alone to fetch."
 
 [[output]]
 name = "cache-l0"
@@ -145,7 +145,7 @@ stored = "each server process"
 holds = ["content"]
 erase = "purge"
 hide = "purge"
-why = "Lookups a request repeats: partitions, clusters, the registry, ACLs and sets, versions, and what a version's body was drawn from: what config and ACL records say, and IDs. It is in no purge queue, and `purge` here is its own ways, entry by entry (03 §12.2; 0126 A43). ACLs and sets are held under the tenant's L0 epoch, which the record that changes them moves in its transaction, so an entry under an older epoch is never asked for again. Clusters and the registry are dropped by a notice (`cluster:`, `registry:`) delivered when the change commits, and are served only while the process is listening for notices. An entity's current versions (numbers of its rows in `view.entity`) are kept five seconds. What a version's body was drawn from, the entity IDs its values name and the graphs that hold it, is filed under the version's stamp with no ceiling, and neither the epoch nor a notice drops it: an erasure and a hiding bump the generation of every subject they change (03 §9.6), which is part of the stamp, so the entry is asked for only while the five seconds of the versions last, and it is never served, only hashed into an `ETag` (03 §9.3). Partition rows are fixed at creation, hold no part of a record, and go neither way."
+why = "Lookups a request repeats: partitions, clusters, the registry, ACLs and sets, versions, and what a version's body was drawn from: what config and ACL records say, and IDs. It is in no purge queue, and `purge` here is its own ways, entry by entry (03 §12.2; 0126 A43). ACLs and sets are held under the tenant's L0 epoch, which the record that changes them moves in its transaction, and an erasure in its own (0014 A52), so an entry under an older epoch is never asked for again. Clusters and the registry are dropped by a notice (`cluster:`, `registry:`) delivered when the change commits, and are served only while the process is listening for notices. An entity's current versions (numbers of its rows in `view.entity`) are kept five seconds, and are only hashed into an `ETag`, with the L0 epoch, which each request reads from Postgres: an `ETag` from before an erasure or a hiding is current in no process, whatever versions it holds (0126 A55). What a version's body was drawn from, the entity IDs its values name and the graphs that hold it, is filed under the version's stamp with no ceiling, and neither the epoch nor a notice drops it: an erasure and a hiding bump the generation of every subject they change (03 §9.6), which is part of the stamp, so the entry is asked for only while the five seconds of the versions last, and it is never served, only hashed into an `ETag` (03 §9.3). Partition rows are fixed at creation, hold no part of a record, and go neither way."
 
 [[output]]
 name = "cache-l1"
@@ -154,7 +154,7 @@ stored = "Valkey, under the instance's cache epoch: the families e:, t:, prov:, 
 holds = ["content", "comment", "name"]
 erase = "purge"
 hide = "purge"
-why = "Composed entities, terms, provenance, diffs, threads and suggestions, each keyed as the public form, with what a viewer may not see taken out on every read. An erasure and a restriction move the generation, so the keys are unreachable at once, and queue the tags by which the purge pass deletes the bytes; every family has a ceiling of 24 hours or less (03 §12.1)."
+why = "Composed entities, terms, provenance, diffs, threads and suggestions, each keyed as the public form, with what a viewer may not see taken out on every read. An erasure and a restriction move the generation of what they reach and the tenant's L0 epoch, which the keys of threads, listings and suggestion lists name (03 §9.4; 0126 A52, A56), so the keys are unreachable at once, and queue the tags by which the purge pass deletes the bytes, the suggestion lists' own among them; a restriction on a namespace, a graph, the tenant or an account leaves what is unreachable, but for the suggestion lists, to the ceilings; every family has a ceiling of 24 hours or less (03 §12.1)."
 
 [[output]]
 name = "cache-l2"
@@ -163,7 +163,7 @@ stored = "the reverse proxy or CDN in front of the instance, and readers' browse
 holds = ["content", "comment", "name"]
 erase = "purge"
 hide = "purge"
-why = "Whole anonymous responses, kept by `Cache-Control` and named by `Cache-Tag`. The purge hook sends the queued tags to the proxy; one that cannot purge is given a short `s-maxage` instead (03 §9.6 step 3), which media bytes and a named dump file then have too, their long life being given only where a purge address is set (0127 A10). A browser keeps those two a day, which no purge reaches and is accepted (0126 A20)."
+why = "Whole anonymous responses, kept by `Cache-Control` and named by `Cache-Tag`. The purge hook sends the queued tags to the proxy. An erasure queues its tenant's tag beside its subjects', and a mirror's takedown every tenant's, so that an answer about something else that holds what was erased, and a list or a feed, goes too (0126 A54); one of a record that no such answer holds, an account's link or a login, queues its own tag alone (0126 A74). A confidential read restriction and a suppression queue the tenant's tag beside the target's for the same reason, an answer about one subject holding another's label and a list carrying the tenant's tag alone (0126 A53). Hiding the text a page shows queues it too, and every tenant's where the page is an interface message of the primary wiki (0126 A68, A69). An ordinary deletion or hiding of a part queues its subjects' tags and not the tenant's, being routine and reversible: an answer about another subject may show the hidden title or label until its `s-maxage` ends, and a list for six minutes at most, its `s-maxage` of 60 seconds and the 300 of `stale-while-revalidate`. A proxy that cannot purge is given a short `s-maxage` instead (03 §9.6 step 3), which media bytes and a named dump file then have too, their long life being given only where a purge address is set (0127 A10). A browser keeps those two a day, which no purge reaches and is accepted (0126 A20)."
 
 [[output]]
 name = "web-cache"

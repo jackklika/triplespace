@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-10-09
-- **Updated:** 2026-12-08 (A12)
+- **Updated:** 2026-12-30 (A13)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0082](0082-source-form-and-the-shared-view.md), [0084](0084-wikibase-writes-against-the-resolved-view.md)
 
@@ -180,3 +180,12 @@ Replaced text: 03 §6.2 ("A composition that fails is reported and left to the s
 - **Summary:** The ACL step of tier 1 is the one `authorize` of 09 §9.4, run on the appending transaction's connection, and an append under a principal to a key it did not admit is refused. §1 already placed the step inside the transaction; as built it ran in each handler, on a pooled connection, before the transaction opened. No lock orders ACL writes against content writes: a write that began before a restriction committed may land (James, 2026-12-08). Chapter text: 03 §6.2; 09 §9.4.
 
 Replaced text: none.
+
+### A13. Work that hides something is not given up
+
+- **Date:** 2026-12-30
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-30 review of 0126's branch, 2026-12-30; unconfirmed
+- **Change:** amends §6
+- **Summary:** An item of the work queue that `restricts` is never left out of the worker's leases for good. A4 bounds the attempts so that a poisoned key stops nobody, and reports what failed "rather than retried forever"; that holds for work whose loss leaves a page out of date, and not for work whose loss leaves what is hidden in a table. Such an item, once it has failed the five attempts, is stalled: leased one key at a time in a unit of work of its own, a second after the attempt that made it so and then after twice as long each time, to five minutes at most, which is A11's backoff. The alternative was to apply every such item alone from the start, and costs a unit of work for each title a hidden text named, where a batch takes five hundred. A tenant's stalled items take turns by their last attempt, so that one that cannot be applied holds up no other. The backend says which items they are (`scatter_projection::Backend::claim_stalled`), and has to: the method has no default, since a store that wraps another and forgot it would leave them to nobody. The column is the queue's (`ops.projection_work.restricts`), set by whoever queues; only the stored reports have such work now (0126 A75). `worker run --until-idle` stops with stalled items left, since the next attempt may be minutes away. Changed: 03 §6.1; the entry `projection_work` of `ops-tables.toml`.
+
+Replaced text: 03 §6.1 ("lists the failed items with `worker parked`").

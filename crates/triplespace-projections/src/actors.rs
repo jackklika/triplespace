@@ -7,7 +7,7 @@
 
 use crate::common::Partitions as _;
 use scatter_actors::acl::Acl;
-use scatter_actors::actor::ActorRecord;
+use scatter_actors::actor::{ActorKind, ActorRecord};
 use scatter_actors::iri::{IriContext, actor_iri};
 use scatter_actors::issuer::IssuerRegistry;
 use scatter_actors::key::ActorKey;
@@ -160,6 +160,77 @@ pub(crate) async fn unlink(cx: &PgCx, tenant: &str, record: &Record) -> Result<(
     Ok(())
 }
 
+/// Whether a record is a surrogate's actor record: one of an upstream author who is no
+/// account here, or of the address of an edit made with none (07 §1.4; 0126 A61). The
+/// record says so itself, by its key, `actor:{n}`, which is minted for surrogates alone,
+/// and, while it has a content, by the kind there; `view.actor` is not asked, since a view
+/// can be behind the log.
+#[must_use]
+pub fn is_surrogate(record: &Record) -> bool {
+    let h = record.header();
+    if h.payload_type != payload::ACTOR
+        || !h
+            .key
+            .as_deref()
+            .and_then(|k| ActorKey::parse(k).ok())
+            .is_some_and(|k| k.is_surrogate())
+    {
+        return false;
+    }
+    match content(record) {
+        Ok(None) => true,
+        Ok(Some(v)) => {
+            cbor::from_value::<ActorRecord>(v).is_ok_and(|actor| actor.kind.is_surrogate())
+        }
+        Err(_) => false,
+    }
+}
+
+/// What an erased actor record's row says the actor is, where the record itself no longer
+/// does. A surrogate is then an anonymous actor known by its key alone (07 §1.4), whether
+/// it was an address or a name; an account reads as a registered one.
+fn erased_kind(key: &ActorKey) -> ActorKind {
+    if key.is_surrogate() {
+        ActorKind::Anonymous
+    } else {
+        ActorKind::Registered
+    }
+}
+
+/// Takes the raw value out of the row of the surrogate whose actor record was erased, as
+/// the projection does when it replays the erased record: the erasure's handler for
+/// `view.actor` (03 §9.10; 0126 A61). The row keeps its key, which the actor's revisions
+/// are grouped by, and nothing that says who it was. A row a later record wrote is left as
+/// that record made it. Answers with the actor's key, whose answers have changed; `None`
+/// for a record that is no surrogate's.
+///
+/// # Errors
+///
+/// The database's, as text.
+pub(crate) async fn erased_surrogate(
+    cx: &PgCx,
+    tenant: &str,
+    record: &Record,
+) -> Result<Option<String>, String> {
+    if !is_surrogate(record) {
+        return Ok(None);
+    }
+    let key = actor_key_of(record.header())?;
+    cx.execute(
+        "UPDATE view.actor SET kind = $3, name = NULL, raw = NULL, status = 'vanished'
+         WHERE tenant = $1 AND actor_key = $2 AND \"offset\" = $4",
+        &[
+            &tenant,
+            &key.to_string(),
+            &erased_kind(&key).name(),
+            &offset_db(record)?,
+        ],
+    )
+    .await
+    .map_err(|e| sql(&e))?;
+    Ok(Some(key.to_string()))
+}
+
 /// `view.actor` and `view.account_link`.
 #[derive(Debug)]
 pub struct ActorProjection {
@@ -207,17 +278,19 @@ impl ActorProjection {
     ) -> Result<u64, String> {
         let Some(value) = content(record)? else {
             // An erased actor record: the name and raw value go (0013 §5.4), and the
-            // account reads as vanished (0010 A6). On a replay the record may be the
-            // first for its key, so the row is made if it is missing; its kind is then
-            // the default, since the erased content held it.
+            // account reads as vanished (0010 A6), a surrogate as an anonymous actor with
+            // no address (07 §1.4; 0126 A61). On a replay the record may be the first for
+            // its key, so the row is made if it is missing; its kind is then what the key
+            // says ([`erased_kind`]), since the erased content held it.
             let (iri, local) = self.placed(cx, key, tenant).await?;
             return cx.execute(
                     "INSERT INTO view.actor (tenant, actor_key, issuer, subject, kind, name, status, raw, iri, \"offset\", local)
-                     VALUES ($1, $2, $3, $4, 'registered', NULL, 'vanished', NULL, $5, $6, $7)
+                     VALUES ($1, $2, $3, $4, $8, NULL, 'vanished', NULL, $5, $6, $7)
                      ON CONFLICT (tenant, actor_key) DO UPDATE
                      SET name = NULL, raw = NULL, status = 'vanished', \"offset\" = EXCLUDED.\"offset\",
-                         local = EXCLUDED.local",
-                    &[&tenant, &key.to_string(), &key.issuer(), &key.subject(), &iri, &offset_db(record)?, &local],
+                         local = EXCLUDED.local,
+                         kind = CASE WHEN EXCLUDED.issuer = $9 THEN EXCLUDED.kind ELSE view.actor.kind END",
+                    &[&tenant, &key.to_string(), &key.issuer(), &key.subject(), &iri, &offset_db(record)?, &local, &erased_kind(key).name(), &scatter_actors::issuer::ACTOR],
                 )
                 .await
                 .map_err(|e| sql(&e));
@@ -749,6 +822,11 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for AclProjection {
         Box::pin(async move {
             let h = record.header();
             let tenant = tenant_of(cx, h.partition).await?;
+            // Every process's L0 stops serving this tenant's ACLs and sets as of the old
+            // epoch when this commits (03 §12.2; 0014 A39). Before any row of the views is
+            // written, as an erasure does, so that the two wait for each other in one order
+            // (03 §9.10; 0126 A74).
+            crate::common::bump_l0_epoch(&*cx, &tenant).await?;
             let target = h
                 .key
                 .as_deref()
@@ -818,9 +896,6 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for AclProjection {
                 }
                 crate::hiding::dispatch(cx, Step::Registry, &hiding).await?;
             }
-            // Every process's L0 stops serving this tenant's ACLs and sets as of the old
-            // epoch when this commits (03 §12.2; 0014 A39).
-            crate::common::bump_l0_epoch(&*cx, &tenant).await?;
             Ok(Applied::rows(usize::try_from(rows).unwrap_or(0)))
         })
     }

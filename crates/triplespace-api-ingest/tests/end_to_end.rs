@@ -2516,6 +2516,7 @@ async fn a_history_adoption_over_postgres() {
             triplespace_api_ingest::acl::AclWrite {
                 target: target.clone(),
                 acl,
+                over: triplespace_api_ingest::acl::Over::Any,
                 reason: "test".into(),
                 suppress_group: "suppress".into(),
                 reserve: None,

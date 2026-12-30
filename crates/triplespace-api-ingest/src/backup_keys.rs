@@ -13,11 +13,12 @@ use scatter_log::cbor::Value;
 use scatter_log::header::CONFIG_PARTITION;
 use scatter_log::registry::{PAYLOAD_CONFIG, config_key};
 use scatter_log::store::Draft;
+use scatter_log_postgres::PgClient;
 use scatter_projection::{Budget, Pipeline};
 use tokio_postgres::GenericClient;
 
 use crate::PgIngest;
-use triplespace_projections::PgCx;
+use triplespace_projections::{PgCx, common};
 
 /// The record's kind.
 pub const KIND: &str = "backup-keys";
@@ -37,22 +38,32 @@ pub struct Registered {
     pub actor: String,
 }
 
-/// The set in force, or `None` when none has been registered.
+/// The set in force, or `None` when none has been registered: the newest of its records
+/// that still has its content, read from the log, since a backup is made whatever state the
+/// views are in (0013 A133).
 ///
 /// # Errors
 ///
 /// The store's, or a record whose content is not a set.
-pub async fn current<C: GenericClient>(client: &C) -> Result<Option<Registered>, String> {
-    let row = triplespace_projections::queries::registry::instance_entry(client, KIND, CODE)
-        .await
-        .map_err(|e| e.to_string())?;
-    let Some((config, offset, actor)) = row else {
+pub async fn current<C: PgClient>(client: &C) -> Result<Option<Registered>, String> {
+    let records =
+        scatter_log_postgres::log::read_by_key(client, CONFIG_PARTITION, &config_key(KIND, CODE))
+            .await
+            .map_err(|e| e.to_string())?;
+    let Some((offset, record)) = records
+        .into_iter()
+        .rev()
+        .find(|(_, r)| !r.body().content().is_erased())
+    else {
+        return Ok(None);
+    };
+    let Some(config) = common::content(&record)? else {
         return Ok(None);
     };
     Ok(Some(Registered {
-        set: KeySet::from_json(&config).map_err(|e| e.to_string())?,
-        offset: u64::try_from(offset).map_err(|e| e.to_string())?,
-        actor: actor.unwrap_or_default(),
+        set: KeySet::from_json(&common::to_jsonb(&config)).map_err(|e| e.to_string())?,
+        offset,
+        actor: common::attested(&record).actor.unwrap_or_default(),
     }))
 }
 

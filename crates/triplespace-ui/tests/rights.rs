@@ -201,9 +201,16 @@ impl FakeApi {
             } else {
                 json!({"id": 41, "ts-address": true, "anononly": true, "ts-address-withheld": true, "by": "Alice", "timestamp": "2026-10-24T22:00:00Z", "expiry": "infinite", "reason": "open proxy", "ts-removes": ["edit", "createpage"]})
             };
+            // A block whose event has its reason and its user hidden (09 §6.3): the group
+            // the hiding leaves them to is given both, and told so.
+            let event = if s.as_deref() == Some("alice") {
+                json!({"id": 61, "user": "Trent", "userid": 12, "by": "Walter", "byhidden": true, "timestamp": "2026-10-24T23:00:00Z", "expiry": "infinite", "reason": "libel", "ts-reason-hidden": true, "ts-removes": ["edit"]})
+            } else {
+                json!({"id": 61, "user": "Trent", "userid": 12, "byhidden": true, "timestamp": "2026-10-24T23:00:00Z", "expiry": "infinite", "reason": "", "ts-reason-hidden": true, "ts-removes": ["edit"]})
+            };
             return (
                 StatusCode::OK,
-                json!({"query": {"blocks": [row, auto, range]}}),
+                json!({"query": {"blocks": [row, auto, range, event]}}),
             );
         }
         if q.contains("/activity") {
@@ -1191,6 +1198,37 @@ async fn address_blocks_hard_and_farm_wide() {
     assert_eq!(f["action"], "globalblock");
     assert_eq!(f["unblock"], "1");
     assert!(!f.contains_key("expiry"), "{f:?}");
+}
+
+/// 09 §6.3; 19 §6.3 (0126 A73): the list says that a block's reason or who set it is
+/// hidden, in the place of what is withheld and, for the group it is left to, beside it.
+#[tokio::test]
+async fn blocklist_says_what_is_hidden_of_a_block() {
+    let row = |body: &str| {
+        let at = body.find(">Trent<").unwrap_or_else(|| panic!("{body}"));
+        body[at..]
+            .split("</tr>")
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let hidden = |text: &str| format!("<span class=\"ts-blocklist__hidden\">{text}</span>");
+    let api = FakeApi::default();
+    let (_, body) = get(&api, "/wiki/Special:BlockList", None).await;
+    let told = row(&body);
+    for cell in [hidden("(username hidden)"), hidden("(reason hidden)")] {
+        assert!(told.contains(&format!("<td>{cell}</td>")), "{told}");
+    }
+    let (_, body) = get(&api, "/wiki/Special:BlockList", Some("alice")).await;
+    let told = row(&body);
+    for (text, mark) in [
+        ("Walter", hidden("(username hidden)")),
+        ("libel", hidden("(reason hidden)")),
+    ] {
+        assert!(told.contains(&format!("<td>{text} {mark}</td>")), "{told}");
+    }
+    // A block with nothing hidden has no such mark.
+    assert_eq!(body.matches("(reason hidden)").count(), 1, "{body}");
 }
 
 #[tokio::test]

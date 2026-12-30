@@ -35,7 +35,7 @@ use triplespace_projections::Farm;
 use triplespace_projections::common::PAYLOAD_LOGEVENT;
 use triplespace_projections::tenants;
 
-use crate::common::{connect, draft_attested, now};
+use crate::common::{connect, connect_to_log, draft_attested, now};
 use crate::provision::{Outcome, Provisioner, Refusal, Request};
 use crate::tenant::{project, provision, transaction};
 
@@ -147,7 +147,7 @@ impl Provisioner {
             }
         })
         .await?;
-        let projector = connect(&self.accounts_database).await?;
+        let projector = connect_to_log(&self.accounts_database).await?;
         project(
             &self.accounts_database,
             farm,
@@ -383,7 +383,7 @@ impl Provisioner {
                 .await
         })
         .await?;
-        let projector = connect(&self.accounts_database).await?;
+        let projector = connect_to_log(&self.accounts_database).await?;
         project(
             &self.accounts_database,
             farm,

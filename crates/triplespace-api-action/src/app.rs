@@ -130,6 +130,8 @@ struct Inner {
     entity_flights: triplespace_cache::Flights<Option<crate::entity_json::Composed>>,
     /// The answers kept in L1 as JSON being computed in this process (03 §9.4).
     json_flights: triplespace_cache::Flights<Option<serde_json::Value>>,
+    /// The reports being computed live in this process ([`crate::reports`]).
+    report_flights: triplespace_cache::Flights<crate::reports::Rows>,
     /// The in-process rate counters (07 §6.3).
     rates: crate::rate::Counters,
     stats: Arc<crate::rate::Stats>,
@@ -221,6 +223,7 @@ impl App {
                 l1: std::sync::OnceLock::new(),
                 entity_flights: triplespace_cache::Flights::default(),
                 json_flights: triplespace_cache::Flights::default(),
+                report_flights: triplespace_cache::Flights::default(),
                 rates: crate::rate::Counters::default(),
                 stats: Arc::default(),
             }),
@@ -302,6 +305,12 @@ impl App {
     #[must_use]
     pub fn json_flights(&self) -> &triplespace_cache::Flights<Option<serde_json::Value>> {
         &self.inner.json_flights
+    }
+
+    /// The reports being computed live in this process, by what is computed (21 §2.5).
+    #[must_use]
+    pub(crate) fn report_flights(&self) -> &triplespace_cache::Flights<crate::reports::Rows> {
+        &self.inner.report_flights
     }
 
     /// The in-process rate counters (07 §6.3).
@@ -426,6 +435,16 @@ impl App {
         Ok(read)
     }
 
+    /// [`App::catch_up_async`] for a request whose act is committed, so that what it took out
+    /// or addressed is in the inboxes when it is answered. The act is in the log and is
+    /// answered as done whatever becomes of this step (0013 A134): what fails is printed, and
+    /// is done by the server's next look at what is behind, or by the rebuild that refused it.
+    pub async fn catch_up_committed(&self) {
+        if let Err(e) = self.catch_up_async().await {
+            eprintln!("addressing what was just written: {e}; it is caught up later");
+        }
+    }
+
     /// Composes every partition whose composed projections are behind its head (03 §6.2;
     /// 0083 A9, A11). A write composes what it wrote when it commits; this is for what a
     /// request that died between its two transactions left, and for a composition that
@@ -467,6 +486,22 @@ impl App {
             .await
             .map_err(|e| e.to_string())?;
         triplespace_api_ingest::composition::stalled(&client)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// The queued work that keeps failing and is not given up (03 §6.1; 0126 A75).
+    ///
+    /// # Errors
+    ///
+    /// The store's.
+    pub async fn stalled_work(
+        &self,
+    ) -> Result<Vec<triplespace_api_ingest::worker::Stalled>, String> {
+        let client = crate::lease::get(self.pool())
+            .await
+            .map_err(|e| e.to_string())?;
+        triplespace_api_ingest::worker::stalled(&client, self.inner.worker.max_attempts)
             .await
             .map_err(|e| e.to_string())
     }

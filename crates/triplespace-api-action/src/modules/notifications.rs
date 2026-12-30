@@ -84,11 +84,26 @@ fn reasons_of(section: &str) -> Reasons<'static> {
 }
 
 /// The most unread items counted; Echo shows more as `99+`.
-const COUNT_CAP: i64 = 100;
+const COUNT_CAP: usize = 100;
 
-/// The items the caller may still see (16 §5.2): an item about a thread is left out when
-/// the thread does not read to them now, or its record is hidden in any part or erased.
-async fn visible(ctx: &Ctx, items: Vec<Item>) -> Result<Vec<Item>, ApiError> {
+/// How many unread rows a count reads at most, where the reader may see too few of them to
+/// reach [`COUNT_CAP`]: the bell is on every page.
+const COUNT_READS: usize = 2_000;
+
+/// The items the caller may still see (16 §5.2): an item is left out when its record is
+/// hidden in any part or erased, whatever it is about, and one about a thread also when the
+/// thread does not read to them now.
+async fn visible(ctx: &Ctx, mut items: Vec<Item>) -> Result<Vec<Item>, ApiError> {
+    if items.is_empty() {
+        return Ok(items);
+    }
+    // The hiding takes the item from the inbox as well, when it is addressed; until then,
+    // and where addressing came to the two in another order, it is withheld here (0126
+    // A73).
+    let parts: Vec<i64> = items.iter().map(|i| i.partition).collect();
+    let offs: Vec<i64> = items.iter().map(|i| i.offset).collect();
+    let hidden = queries::activity::withheld_among(ctx.db(), &parts, &offs).await?;
+    items.retain(|i| !hidden.contains(&(i.partition, i.offset)));
     let threads: Vec<&Item> = items
         .iter()
         .filter(|i| i.target_kind == Some(target_kind::PAGE))
@@ -96,9 +111,6 @@ async fn visible(ctx: &Ctx, items: Vec<Item>) -> Result<Vec<Item>, ApiError> {
     if threads.is_empty() {
         return Ok(items);
     }
-    let parts: Vec<i64> = threads.iter().map(|i| i.partition).collect();
-    let offs: Vec<i64> = threads.iter().map(|i| i.offset).collect();
-    let hidden = queries::activity::withheld_among(ctx.db(), &parts, &offs).await?;
     // What the reader may not see by page: a confidential page's, and a hidden user's
     // talk page, which a thread's home may be (09 §5.3, §6.3).
     let absent = &ctx.viewer().await?.hidden;
@@ -123,9 +135,6 @@ async fn visible(ctx: &Ctx, items: Vec<Item>) -> Result<Vec<Item>, ApiError> {
     let mut out = Vec::with_capacity(items.len());
     for i in items {
         if i.target_kind == Some(target_kind::PAGE) {
-            if hidden.contains(&(i.partition, i.offset)) {
-                continue;
-            }
             let id = i.target_id.clone().unwrap_or_default();
             let shown = pages.get(&id).is_some_and(|ps| {
                 ps.iter()
@@ -160,18 +169,24 @@ async fn visible(ctx: &Ctx, items: Vec<Item>) -> Result<Vec<Item>, ApiError> {
     Ok(out)
 }
 
-/// The unread items of a section the caller may see, up to [`COUNT_CAP`].
+/// The unread items of a section the caller may see, up to [`COUNT_CAP`]: rows are read on
+/// past those left out, as the list reads them ([`list_of`]), so that the count is not less
+/// than what the list shows, until the inbox ends or [`COUNT_READS`] are read (0126 A79).
 async fn unread(ctx: &Ctx, me: &str, reasons: Reasons<'_>) -> Result<i64, ApiError> {
-    let items = inbox::list(
-        ctx.accounts().await?,
-        me,
-        Filter::Unread,
-        reasons,
-        COUNT_CAP,
-        None,
-    )
-    .await?;
-    Ok(i64::try_from(visible(ctx, items).await?.len()).unwrap_or(COUNT_CAP))
+    let chunk = i64::try_from(COUNT_CAP).unwrap_or(i64::MAX);
+    let (mut seen, mut read, mut before) = (0, 0, None);
+    while seen < COUNT_CAP && read < COUNT_READS {
+        let db = ctx.accounts().await?;
+        let rows = inbox::list(db, me, Filter::Unread, reasons, chunk, before).await?;
+        let last = rows.len() < COUNT_CAP;
+        read += rows.len();
+        before = rows.last().map(|r| r.id);
+        seen += visible(ctx, rows).await?.len();
+        if last {
+            break;
+        }
+    }
+    Ok(i64::try_from(seen.min(COUNT_CAP)).unwrap_or(i64::MAX))
 }
 
 fn count_json(n: i64) -> Value {
@@ -443,7 +458,13 @@ pub async fn meta(ctx: &mut Ctx, query: &mut Map<String, Value>) -> Result<(), A
     ctx.cache_class = crate::http_cache::Keep::Private;
     // Addressing runs behind the write path; reading the inbox brings it up to date, so
     // the bell never lags a write the reader has just seen.
-    ctx.app.catch_up_async().await.map_err(ApiError::internal)?;
+    // Where a rebuild is about to empty the views nothing is brought up to date any more,
+    // and the inbox is shown as it stands (0013 A134).
+    if let Err(e) = ctx.app.catch_up_async().await
+        && !triplespace_db::rebuild::refused(&e)
+    {
+        return Err(ApiError::internal(e));
+    }
     let mut props = ctx.params.list("notprop");
     if props.is_empty() {
         props.push("list".into());

@@ -3,7 +3,8 @@
 //! asserted about, lists the item as a work it cites. Between two items the projected
 //! statement is in the target's resolved view, follows its source's rank, keeps its ID,
 //! fuses with the same statement asserted by hand, and goes when its source goes.
-//! Needs `TRIPLESPACE_TEST_DATABASE_URL`; vacuous without it.
+//! Needs `TRIPLESPACE_TEST_DATABASE_URL`; vacuous without it. The test that holds a
+//! restriction with L1 on needs `TRIPLESPACE_TEST_VALKEY_URL` beside it.
 
 use std::path::PathBuf;
 
@@ -91,9 +92,33 @@ async fn setup_with(name: &str, adopting: bool) -> Option<(String, PathBuf)> {
 }
 
 async fn site(database: &str, key_file: &std::path::Path) -> Router {
+    router_of(app_of(database, key_file).await)
+}
+
+/// [`site`] with L1 on, at the database's cache epoch as the server takes it at start
+/// (03 §9.4); `None` without a test Valkey.
+async fn site_with_l1(database: &str, key_file: &std::path::Path) -> Option<Router> {
+    let url = std::env::var("TRIPLESPACE_TEST_VALKEY_URL").ok()?;
+    let l1 = triplespace_cache::L1::new(&triplespace_cache::settings::Checked {
+        url,
+        password: None,
+        ca: None,
+        timeout: triplespace_cache::settings::DEFAULT_TIMEOUT,
+        failures: vec![],
+    })
+    .unwrap();
+    assert!(l1.probe().await, "the test Valkey answers");
+    let db = triplespace_cli::common::connect(database).await.unwrap();
+    l1.set_epoch(triplespace_cache::epoch::read(&db).await.unwrap());
+    let app = app_of(database, key_file).await;
+    assert!(app.set_l1(l1));
+    Some(router_of(app))
+}
+
+async fn app_of(database: &str, key_file: &std::path::Path) -> App {
     let farm = triplespace_cli::common::farm_at(database).await.unwrap();
     let signing = triplespace_cli::common::signing_key(key_file).unwrap();
-    let app = App::new(
+    App::new(
         triplespace_db::scratch::pools(database, 4),
         Secret::derive(&signing.to_bytes()),
         ServerConfig {
@@ -106,7 +131,10 @@ async fn site(database: &str, key_file: &std::path::Path) -> Router {
             version: None,
         },
     )
-    .unwrap();
+    .unwrap()
+}
+
+fn router_of(app: App) -> Router {
     let api = router_with(app, triplespace_api_rest::routes());
     api.clone()
         .fallback_service(triplespace_ui::router(triplespace_client::Client::new(
@@ -944,19 +972,39 @@ async fn values(who: &mut Browser, entity: &str, property: &str) -> Vec<String> 
 // withdraws what it projects, and lifting it brings that back, whichever ACL encloses
 // the source: its own, a set's it is a member of, or its namespace's.
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
 async fn a_read_restriction_on_the_source_withdraws_what_it_projects_until_it_is_lifted() {
     let Some((database, key_file)) = setup("tsinverse_acl_test").await else {
         eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
         return;
     };
     let site = site(&database, &key_file).await;
+    withdraws_until_lifted(&database, &key_file, site).await;
+}
+
+// 0126 §2 (A49); 0116 §2 rule 6 (A6); 03 §9.6: and the same with L1 on, which kept the
+// target's body, with the projected statement in it, under the generation it was read
+// at: the restriction moves the target's as it moves the source's.
+#[tokio::test]
+async fn a_read_restriction_on_the_source_withdraws_what_l1_keeps_of_its_targets() {
+    let Some((database, key_file)) = setup("tsinverse_acl_l1_test").await else {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    };
+    let Some(site) = site_with_l1(&database, &key_file).await else {
+        eprintln!("TRIPLESPACE_TEST_VALKEY_URL is not set; skipping");
+        return;
+    };
+    withdraws_until_lifted(&database, &key_file, site).await;
+}
+
+#[allow(clippy::too_many_lines)]
+async fn withdraws_until_lifted(database: &str, key_file: &std::path::Path, site: Router) {
     let (mut owner, csrf) = owner_of(&site).await;
     let mut reader = Browser {
         router: site.clone(),
         cookie: None,
     };
-    let (part_of, has_part) = part_of_and_has_part(&database, &key_file, &mut owner, &csrf).await;
+    let (part_of, has_part) = part_of_and_has_part(database, key_file, &mut owner, &csrf).await;
     let whole = new_item(&mut owner, &csrf, "A scrapbook").await;
     let part = new_item(&mut owner, &csrf, "A page of the scrapbook").await;
     new_claim(
@@ -967,7 +1015,7 @@ async fn a_read_restriction_on_the_source_withdraws_what_it_projects_until_it_is
         entity_value("item", &whole),
     )
     .await;
-    drain(&database).await;
+    drain(database).await;
     // The owner joins the group the restrictions name: an ACL's writer may not lock
     // itself out (09).
     let rights = owner.api("action=query&meta=tokens&type=userrights").await["query"]["tokens"]
@@ -990,7 +1038,7 @@ async fn a_read_restriction_on_the_source_withdraws_what_it_projects_until_it_is
     // while it is not. The owner may read the source throughout, and still is not told
     // the projected statement: the target's readers are not all the source's.
     let shown = async |owner: &mut Browser, reader: &mut Browser, what: &str| {
-        assert_eq!(count(&database, rows).await, 1, "{what}: the row");
+        assert_eq!(count(database, rows).await, 1, "{what}: the row");
         for who in [&mut *owner, &mut *reader] {
             assert_eq!(
                 values(who, &whole, &has_part).await,
@@ -1005,7 +1053,7 @@ async fn a_read_restriction_on_the_source_withdraws_what_it_projects_until_it_is
         );
     };
     let withdrawn = async |owner: &mut Browser, reader: &mut Browser, what: &str| {
-        assert_eq!(count(&database, rows).await, 0, "{what}: the row");
+        assert_eq!(count(database, rows).await, 0, "{what}: the row");
         for who in [&mut *owner, &mut *reader] {
             assert!(values(who, &whole, &has_part).await.is_empty(), "{what}");
         }
@@ -1020,10 +1068,30 @@ async fn a_read_restriction_on_the_source_withdraws_what_it_projects_until_it_is
         );
     };
     // The rows go in the transaction that applies a restriction, before any worker has
-    // composed anything, so no read falls between the two (0116 A6).
-    let at_once = async |reader: &mut Browser, what: &str| {
+    // composed anything, so no read falls between the two (0116 A6); and what caches keep
+    // of the target goes with them (0126 A49). An entity's restriction and a set's queue
+    // the target's tag and that of the page it is filed under. A namespace's queues the
+    // tenant's, which every answer carries, and no target's.
+    let tags = |id: &str| {
+        let id = id.to_string();
+        async move {
+            let db = triplespace_cli::common::connect(database).await.unwrap();
+            let page: i64 = db
+                .query_one(
+                    "SELECT page_id FROM view.entity WHERE tenant = $1 AND id = $2",
+                    &[&TENANT, &id],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            [format!("entity:{id}"), format!("page:{page}")]
+        }
+    };
+    let target = tags(&whole).await;
+    let mark = async || count(database, "SELECT coalesce(max(id), 0) FROM ops.purge").await;
+    let at_once = async |reader: &mut Browser, since: i64, wide: bool, what: &str| {
         assert_eq!(
-            count(&database, rows).await,
+            count(database, rows).await,
             0,
             "{what}: the row, before the worker runs"
         );
@@ -1031,10 +1099,35 @@ async fn a_read_restriction_on_the_source_withdraws_what_it_projects_until_it_is
             values(reader, &whole, &has_part).await.is_empty(),
             "{what}: before the worker runs"
         );
+        let db = triplespace_cli::common::connect(database).await.unwrap();
+        let queued: Vec<String> = db
+            .query(
+                "SELECT tag FROM ops.purge WHERE tenant = $1 AND id > $2",
+                &[&TENANT, &since],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        for tag in &target {
+            assert_eq!(
+                queued.contains(tag),
+                !wide,
+                "{what}: {tag} of the target among {queued:?}"
+            );
+        }
+        if wide {
+            assert!(
+                queued.contains(&format!("tenant:{TENANT}")),
+                "{what}: the tenant's tag among {queued:?}"
+            );
+        }
     };
     shown(&mut owner, &mut reader, "before any restriction").await;
 
     // The entity's own ACL.
+    let since = mark().await;
     let (status, body) = owner
         .rest(
             "PUT",
@@ -1044,11 +1137,11 @@ async fn a_read_restriction_on_the_source_withdraws_what_it_projects_until_it_is
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(
-        count(&database, queue).await > 0,
+        count(database, queue).await > 0,
         "the ACL queued the entity's composition"
     );
-    at_once(&mut reader, "the entity restricted").await;
-    drain(&database).await;
+    at_once(&mut reader, since, false, "the entity restricted").await;
+    drain(database).await;
     withdrawn(&mut owner, &mut reader, "the entity restricted").await;
     let (status, body) = owner
         .rest(
@@ -1058,11 +1151,12 @@ async fn a_read_restriction_on_the_source_withdraws_what_it_projects_until_it_is
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    drain(&database).await;
+    drain(database).await;
     shown(&mut owner, &mut reader, "the entity's restriction lifted").await;
 
     // A set's ACL: its members as they are once it is written, and as they were before
     // it is changed.
+    let since = mark().await;
     let (status, body) = owner
         .rest(
             "POST",
@@ -1078,8 +1172,8 @@ async fn a_read_restriction_on_the_source_withdraws_what_it_projects_until_it_is
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let set = body["id"].as_u64().expect("a set ID");
-    at_once(&mut reader, "a member of a restricted set").await;
-    drain(&database).await;
+    at_once(&mut reader, since, false, "a member of a restricted set").await;
+    drain(database).await;
     withdrawn(&mut owner, &mut reader, "a member of a restricted set").await;
     let (status, body) = owner
         .rest(
@@ -1089,8 +1183,9 @@ async fn a_read_restriction_on_the_source_withdraws_what_it_projects_until_it_is
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    drain(&database).await;
+    drain(database).await;
     shown(&mut owner, &mut reader, "taken out of the set").await;
+    let since = mark().await;
     let (status, body) = owner
         .rest(
             "POST",
@@ -1099,8 +1194,8 @@ async fn a_read_restriction_on_the_source_withdraws_what_it_projects_until_it_is
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    at_once(&mut reader, "added to the set").await;
-    drain(&database).await;
+    at_once(&mut reader, since, false, "added to the set").await;
+    drain(database).await;
     withdrawn(&mut owner, &mut reader, "added to the set").await;
     let (status, body) = owner
         .rest(
@@ -1110,10 +1205,11 @@ async fn a_read_restriction_on_the_source_withdraws_what_it_projects_until_it_is
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    drain(&database).await;
+    drain(database).await;
     shown(&mut owner, &mut reader, "the set retired").await;
 
     // A namespace's ACL, the items' (120): every entity that projects a statement.
+    let since = mark().await;
     let (status, body) = owner
         .rest(
             "PUT",
@@ -1122,8 +1218,8 @@ async fn a_read_restriction_on_the_source_withdraws_what_it_projects_until_it_is
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    at_once(&mut reader, "the namespace restricted").await;
-    drain(&database).await;
+    at_once(&mut reader, since, true, "the namespace restricted").await;
+    drain(database).await;
     withdrawn(&mut owner, &mut reader, "the namespace restricted").await;
     let (status, body) = owner
         .rest(
@@ -1133,7 +1229,7 @@ async fn a_read_restriction_on_the_source_withdraws_what_it_projects_until_it_is
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    drain(&database).await;
+    drain(database).await;
     shown(
         &mut owner,
         &mut reader,

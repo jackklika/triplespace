@@ -276,9 +276,9 @@ pub async fn partition_here<C: PgClient>(
     }))
 }
 
-/// One revision of a page.
+/// One revision of a page or an entity.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PageRevision {
+pub struct TargetRevision {
     /// Its revision ID.
     pub revid: u64,
     /// Its record's partition.
@@ -293,15 +293,30 @@ pub struct PageRevision {
 
 /// A page's revisions, oldest first: every record of the page with a revision ID. A
 /// write's read of its target.
-///
-/// # Errors
-///
-/// The database's.
 pub async fn page_revisions<C: PgClient>(
     client: &C,
     tenant: &str,
     page_id: u64,
-) -> Result<Vec<PageRevision>, Error> {
+) -> Result<Vec<TargetRevision>, Error> {
+    target_revisions(client, tenant, target_kind::PAGE, &page_id.to_string()).await
+}
+
+/// The revisions a tenant's own records made of an entity, oldest first, so not those of a
+/// mirror it has the entity from. A write's read of its target.
+pub async fn entity_revisions<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    id: &str,
+) -> Result<Vec<TargetRevision>, Error> {
+    target_revisions(client, tenant, target_kind::ENTITY, id).await
+}
+
+async fn target_revisions<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    kind: i16,
+    target_id: &str,
+) -> Result<Vec<TargetRevision>, Error> {
     Ok(client
         .query(
             "SELECT revid, partition, \"offset\", source,
@@ -309,11 +324,11 @@ pub async fn page_revisions<C: PgClient>(
              FROM view.activity
              WHERE tenant = $1 AND target_kind = $2 AND target_id = $3 AND revid IS NOT NULL
              ORDER BY \"offset\"",
-            &[&tenant, &target_kind::PAGE, &page_id.to_string()],
+            &[&tenant, &kind, &target_id],
         )
         .await?
         .iter()
-        .map(|r| PageRevision {
+        .map(|r| TargetRevision {
             revid: un(r.get(0)),
             partition: partition_from_db(r.get(1)),
             offset: un(r.get(2)),
@@ -842,4 +857,49 @@ pub async fn is_rename<C: PgClient>(
         )
         .await?
         .is_some())
+}
+
+/// What is hidden of these records of one partition, and who made each, whoever asks: the
+/// offset, the visibility bits (0023 §5) and the actor's key. An activity row answers for
+/// a record that has one, and a file version's row for an upload's record, which has none
+/// (12 §9). For a reader the hiding leaves the parts to
+/// ([`crate::acl_read::Viewer::left_parts`]; 0126 A63).
+///
+/// # Errors
+///
+/// The database's.
+pub async fn hiding_of<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    partition: u64,
+    offsets: &[u64],
+) -> Result<Vec<(u64, i16, Option<String>)>, Error> {
+    let offsets: Vec<i64> = offsets
+        .iter()
+        .map(|o| i64::try_from(*o).unwrap_or(i64::MAX))
+        .collect();
+    let rows = client
+        .query(
+            "SELECT a.\"offset\", a.visibility, a.actor_key FROM view.activity a
+             WHERE a.tenant = $1 AND a.partition = $2 AND a.\"offset\" = ANY($3)
+             UNION ALL
+             SELECT v.\"offset\", v.visibility, v.actor_key FROM view.file_version v
+             WHERE v.tenant = $1 AND v.partition = $2 AND v.\"offset\" = ANY($3)",
+            &[
+                &tenant,
+                &scatter_log_postgres::ids::partition_to_db(partition),
+                &offsets,
+            ],
+        )
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            (
+                u64::try_from(r.get::<_, i64>(0)).unwrap_or_default(),
+                r.get(1),
+                r.get(2),
+            )
+        })
+        .collect())
 }

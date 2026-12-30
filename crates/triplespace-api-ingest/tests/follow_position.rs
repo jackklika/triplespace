@@ -423,3 +423,114 @@ async fn the_newest_revision_a_graph_holds_rebuilds_a_lost_position() {
         "a version that is not a revision ID"
     );
 }
+
+/// 0126 §2 (A58): the row counts the erasures that took its rejects, and a follower's
+/// saver says once of each that it was made, so that the follower drops what it holds. A
+/// saver begun after the erasure has nothing to drop, and one whose follower has no row
+/// yet is told nothing.
+#[tokio::test]
+async fn a_saver_tells_of_the_rejects_an_erasure_took() {
+    use scatter_ingest::SavePosition;
+    use scatter_projection::Backend;
+    use triplespace_api_ingest::PgIngest;
+    use triplespace_api_ingest::follow::{KIND_SOURCE, Saved, Saver};
+
+    let Some(admin) = admin_config() else {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    };
+    let (client, name) = fresh_named(admin).await;
+    let url = std::env::var("TRIPLESPACE_TEST_DATABASE_URL").unwrap();
+    let url = url
+        .rsplit_once('/')
+        .map(|(head, _)| format!("{head}/{name}"))
+        .unwrap();
+    let pool = triplespace_db::pool::pool(&url, 2).unwrap();
+    let store = PgIngest::new(triplespace_projections::PgBackend::new(pool));
+    let lines = |text: &str| {
+        vec![scatter_ingest::Reject {
+            line: 1,
+            match_key: None,
+            reason: text.into(),
+        }]
+    };
+    let job = |id, text: &str| scatter_ingest::FollowJob {
+        id,
+        day: 20_776,
+        rejected_total: 1,
+        rejects: lines(text),
+        ..Default::default()
+    };
+    let state = scatter_ingest::FollowState {
+        open: Some(job(2, "open")),
+        closing: Some(scatter_ingest::Closing {
+            job: job(1, "closing"),
+            partition: 7,
+            to: 90,
+            at: 40,
+            removed: 3,
+        }),
+    };
+    let saver = |kind, name| Saver::new("", kind, name, || LATER);
+    let wikidata = saver(KIND_PROVIDER, "wikidata");
+    let mut cx = store.begin().await.unwrap();
+    assert!(
+        !wikidata.rejects_taken(&mut cx).await.unwrap(),
+        "no row yet"
+    );
+    let begun = Saved::at(LATER);
+    wikidata.save(&mut cx, Some(&begun), &state).await.unwrap();
+    // The rows an erasure of another provider's mirror, or of a source's, leaves alone.
+    for (kind, name) in [(KIND_PROVIDER, "openalex"), (KIND_SOURCE, "wikidata")] {
+        saver(kind, name)
+            .save(&mut cx, Some(&begun), &state)
+            .await
+            .unwrap();
+    }
+    store.commit(cx).await.unwrap();
+
+    let mut cx = store.begin().await.unwrap();
+    assert!(!wikidata.rejects_taken(&mut cx).await.unwrap());
+    triplespace_projections::jobs::take_rejects(&cx, "", Some("wikidata"))
+        .await
+        .unwrap();
+    store.commit(cx).await.unwrap();
+    let p = at(&client).await;
+    assert_eq!(p.rejects_taken, 1);
+    let mut emptied = state.clone();
+    for job in [
+        emptied.open.as_mut().unwrap(),
+        &mut emptied.closing.as_mut().unwrap().job,
+    ] {
+        job.rejects.clear();
+    }
+    assert_eq!(p.state, emptied, "the counts and the compaction stand");
+    for (kind, name) in [(KIND_PROVIDER, "openalex"), (KIND_SOURCE, "wikidata")] {
+        let other = position(&client, "", kind, name).await.unwrap();
+        assert_eq!((other.state, other.rejects_taken), (state.clone(), 0));
+    }
+
+    let later = saver(KIND_PROVIDER, "wikidata").since(p.rejects_taken);
+    let mut cx = store.begin().await.unwrap();
+    assert!(wikidata.rejects_taken(&mut cx).await.unwrap());
+    assert!(!wikidata.rejects_taken(&mut cx).await.unwrap(), "said once");
+    assert!(!later.rejects_taken(&mut cx).await.unwrap());
+    store.rollback(cx).await.unwrap();
+
+    // A row from before the open and the closing day were kept apart holds one job.
+    client
+        .execute(
+            "UPDATE ops.repo_cursor SET job = $1 WHERE kind = 'provider' AND name = 'wikidata'",
+            &[&serde_json::to_value(job(3, "alone")).unwrap()],
+        )
+        .await
+        .unwrap();
+    let cx = store.begin().await.unwrap();
+    triplespace_projections::jobs::take_rejects(&cx, "", Some("wikidata"))
+        .await
+        .unwrap();
+    store.commit(cx).await.unwrap();
+    let mut alone = job(3, "alone");
+    alone.rejects.clear();
+    assert_eq!(at(&client).await.state.open, Some(alone));
+}

@@ -1878,7 +1878,7 @@
       "post": {
         "operationId": "eraseMirroredEntity",
         "summary": "Take down a mirrored entity",
-        "description": "An operator's takedown of a mirrored entity (architecture 01 §5.4; ADR 0006 A66): erases every part of every record under the entity's key in its provider's mirror partition, in one unit of work, with one `erase` record that names the key, and holds the key, so that no sync writes it again until it is released. A mirror is the instance's and every tenant reads it: the request is made to the primary tenant and needs `ts-erase` there; anywhere else it is refused. A request made with a session cookie carries its CSRF token as `token` in the body. An entity the mirror has no record of is held all the same, and `erase` in the answer is `null`. Refused: `ts-erase-subject-parts` (400) where `parts` is given, `ts-erase-not-mirrored` (404) for an entity of no registered provider's mirror, `ts-erase-keyed` (400) for a keyed entity.",
+        "description": "The takedown of a mirrored entity (architecture 01 §5.4; ADR 0006 A66; ADR 0126 A64): erases every part of every record under the entity's key in the partition that mirrors it, in one unit of work, with one `erase` record that names the key, and holds the key, so that no sync, load or batch writes it again until it is released. A registered provider's mirror is the instance's and every tenant reads it: the request is made to the primary tenant and needs `ts-erase` there; anywhere else it is refused. An item of an entity source (`opencredit:Q8`) is the tenant's that declares the source: the request is made to that tenant and needs `ts-erase` there. A request made with a session cookie carries its CSRF token as `token` in the body. An entity the mirror has no record of is held all the same, and `erase` in the answer is `null`. Refused: `ts-erase-subject-parts` (400) where `parts` is given, `ts-erase-not-mirrored` (404) for an entity of no registered provider's mirror and of no entity source of the tenant's, `ts-erase-keyed` (400) for a keyed entity.",
         "parameters": [
           {
             "name": "id",
@@ -1988,7 +1988,7 @@
             }
           },
           "400": {
-            "description": "`missingparam`, `ts-erase-part`, `ts-erase-reason`, `ts-erase-subject-parts` (parts other than only `comment` and `attestation`) or `ts-erase-keyed`.",
+            "description": "`missingparam`, `invalid-entity-id`, `ts-erase-part`, `ts-erase-reason`, `ts-erase-subject-parts` (`parts` is given) or `ts-erase-keyed`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2008,7 +2008,7 @@
             }
           },
           "403": {
-            "description": "The caller lacks `ts-erase`, or the CSRF token is wrong.",
+            "description": "The caller lacks `ts-erase`, the CSRF token is wrong, or a provider's mirror is asked for at a tenant that is not the primary one.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2018,7 +2018,7 @@
             }
           },
           "404": {
-            "description": "No such subject the caller may read, or one with no revisions in the tenant's partition (`ts-erase-no-revisions`).",
+            "description": "`ts-erase-not-mirrored`: the ID is of no registered provider's mirror and of no entity source of the tenant's.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2034,7 +2034,7 @@
       "post": {
         "operationId": "releaseMirroredEntity",
         "summary": "Release a held mirrored entity",
-        "description": "Lifts the hold a takedown put on a mirrored entity's key (architecture 01 §5.4; ADR 0006 A66), so that syncs write the entity again, when upstream next changes it or a sync next reads it. Nothing erased comes back by the release itself. Made to the primary tenant, with `ts-erase` there. A key that is not held is refused with `ts-not-held` (409).",
+        "description": "Lifts the hold a takedown put on a mirrored entity's key (architecture 01 §5.4; ADR 0006 A66; ADR 0126 A64), so that a sync or a load writes the entity again, when upstream next changes it or a sync next reads it. Nothing erased comes back by the release itself. Made where the takedown is: to the primary tenant, or for an item of an entity source to the tenant that declares it, with `ts-erase` there. A key that is not held is refused with `ts-not-held` (409).",
         "parameters": [
           {
             "name": "id",
@@ -2103,7 +2103,7 @@
             }
           },
           "400": {
-            "description": "`missingparam`, `ts-erase-part`, `ts-erase-reason`, `ts-erase-subject-parts` (parts other than only `comment` and `attestation`) or `ts-erase-keyed`.",
+            "description": "`invalid-entity-id` or `ts-erase-keyed`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2123,7 +2123,7 @@
             }
           },
           "403": {
-            "description": "The caller lacks `ts-erase`, or the CSRF token is wrong.",
+            "description": "The caller lacks `ts-erase`, the CSRF token is wrong, or a provider's mirror is asked for at a tenant that is not the primary one.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2133,7 +2133,17 @@
             }
           },
           "404": {
-            "description": "No such subject the caller may read, or one with no revisions in the tenant's partition (`ts-erase-no-revisions`).",
+            "description": "`ts-erase-not-mirrored`: the ID is of no registered provider's mirror and of no entity source of the tenant's.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`ts-not-held`: the key is not held.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5385,7 +5395,7 @@
             }
           },
           "409": {
-            "description": "`ts-deleted`: the target is deleted, and its ACL changes only by undeleting it; `ts-no-acl` on a DELETE with nothing to retire.",
+            "description": "`ts-deleted`: the target is deleted, and its ACL changes only by undeleting it; `ts-no-acl` on a DELETE with nothing to retire; `editconflict`: the target's ACL changed while the request was being answered, and nothing was written.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5477,7 +5487,7 @@
             }
           },
           "409": {
-            "description": "`ts-deleted`: the target is deleted, and its ACL changes only by undeleting it; `ts-no-acl` on a DELETE with nothing to retire.",
+            "description": "`ts-deleted`: the target is deleted, and its ACL changes only by undeleting it; `ts-no-acl` on a DELETE with nothing to retire; `editconflict`: the target's ACL changed while the request was being answered, and nothing was written.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5605,7 +5615,7 @@
             }
           },
           "409": {
-            "description": "`ts-deleted`: the target is deleted, and its ACL changes only by undeleting it; `ts-no-acl` on a DELETE with nothing to retire.",
+            "description": "`ts-deleted`: the target is deleted, and its ACL changes only by undeleting it; `ts-no-acl` on a DELETE with nothing to retire; `editconflict`: the target's ACL changed while the request was being answered, and nothing was written.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5683,7 +5693,7 @@
             }
           },
           "409": {
-            "description": "`ts-deleted`: the target is deleted, and its ACL changes only by undeleting it; `ts-no-acl` on a DELETE with nothing to retire.",
+            "description": "`ts-deleted`: the target is deleted, and its ACL changes only by undeleting it; `ts-no-acl` on a DELETE with nothing to retire; `editconflict`: the target's ACL changed while the request was being answered, and nothing was written.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5820,6 +5830,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "`editconflict`: the set's ACL changed while the request was being answered, and nothing was written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -5904,6 +5924,16 @@
           },
           "404": {
             "description": "`ts-no-target`: no such set or member, or one the caller may not read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`editconflict`: the set's ACL changed while the request was being answered, and nothing was written.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7210,7 +7240,7 @@
       "get": {
         "operationId": "getRecord",
         "summary": "One record of a published partition",
-        "description": "The record as an export shows it to the caller (architecture 01 §8; ADR 0012 §5): the header decoded, each part with its leaf and its value when it is present, `withheld` naming the parts the caller may not read, which are reduced to their commitments as erased parts are, the canonical CBOR in `record`, and the attestation's signature where there is one. A record of a target a confidential restriction hides answers as a compacted one: its leaf alone, every other field null (ADR 0103 A1). `Accept: application/cbor` sends the record's canonical bytes alone. Served only for a partition published to the caller: the tenant's own, with export policy `public`, of no graph hidden from the caller (architecture 17 §1.1); any other answers `partition-not-found`.",
+        "description": "The record as an export shows it to the caller (architecture 01 §8; ADR 0012 §5): the header decoded, each part with its leaf and its value when it is present, `withheld` naming the parts the caller may not read, which are reduced to their commitments as erased parts are, a part hidden by revision deletion given with the state `hidden` to a member of the group the hiding leaves it to and to nobody else (architecture 09 \u00a76.3; such an answer is private), the canonical CBOR in `record`, and the attestation's signature where there is one. A record of a target a confidential restriction hides answers as a compacted one: its leaf alone, every other field null (ADR 0103 A1). `Accept: application/cbor` sends the record's canonical bytes alone, a hidden part withheld from everyone. Served only for a partition published to the caller: the tenant's own, with export policy `public`, of no graph hidden from the caller (architecture 17 §1.1); any other answers `partition-not-found`.",
         "parameters": [
           {
             "name": "partition",
@@ -7326,6 +7356,7 @@
                           "state": {
                             "enum": [
                               "present",
+                              "hidden",
                               "withheld",
                               "erased"
                             ]
@@ -7565,10 +7596,14 @@
                         },
                         "also": {
                           "type": "array",
-                          "description": "Present when the revision was a file's first version and lost its comment: the record that created the description page in the same request, with the parts it lost (`comment`, and `text` where the upload gave none and the page has a later revision) and, in `kept`, its text where that is the page's latest revision.",
+                          "description": "The other records the erasure reached, each with the parts it lost. Where the revision was a file's first version and lost its comment: the record that created the description page in the same request (`comment`, and `text` where the upload gave none and the page has a later revision), with its text in `kept` where that is the page's latest revision. Where a `config` record lost its content: each `settings/change` event of the tenant's `log` that quoted the value (`content`, and `comment` where the record lost the same one), with its `partition`. Where a job's start written before the comment part held the job's reason lost its comment: that same record, for its `content`.",
                           "items": {
                             "type": "object",
                             "properties": {
+                              "partition": {
+                                "type": "string",
+                                "description": "Where it is not the partition of the record named in the request."
+                              },
                               "offset": {
                                 "type": "integer"
                               },
@@ -7589,7 +7624,7 @@
             }
           },
           "400": {
-            "description": "`missingparam`, `ts-erase-partition` (not the tenant's `local`, `pages`, `actors`, `log` or `config`), `ts-erase-not-revision`, `ts-erase-structural` (a page record's `content`), `ts-erase-actor` (an account's record), `ts-erase-act` (more than the comment of an act; a job's event that carries rejected lines may lose its content too), `ts-erase-part` or `ts-erase-reason`.",
+            "description": "`missingparam`, `ts-erase-partition` (not the tenant's `local`, `pages`, `actors`, `log` or `config`), `ts-erase-not-revision`, `ts-erase-structural` (a page record's `content`), `ts-erase-actor` (an account's record), `ts-erase-act` (more than the comment of an act, or the attestation of the record of an imported author or an upstream IP address, which may lose its content; a job's event that carries rejected lines may lose its content too), `ts-erase-part` or `ts-erase-reason`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8099,7 +8134,7 @@
             }
           },
           "403": {
-            "description": "`permissiondenied` without the `read` right.",
+            "description": "`permissiondenied` without the `read` right; `export-reads-more` where the request reads less than the file was made with, by the grants of its key or by a block.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8357,7 +8392,7 @@
       "post": {
         "operationId": "revertJob",
         "summary": "Revert a job",
-        "description": "Queues a job of mode `revert` that appends the inverse of each record the job wrote, attributed to the caller, skipping and listing records changed since (ADR 0104 §3); the answer names the revert job, whose page lists what was skipped once it has run. A running job is rejected or closed first. Needs `ts-revertjob`.",
+        "description": "Queues a job of mode `revert` that appends the inverse of each record the job wrote, attributed to the caller, skipping and listing records changed since and those whose inverse needs a right the caller lacks or the credential does not cover (ADR 0104 §3; architecture 09 §9.5); the answer names the revert job, whose page lists what was skipped once it has run. A running job is rejected or closed first. Needs `ts-revertjob`.",
         "parameters": [
           {
             "name": "id",
@@ -8723,7 +8758,7 @@
       "post": {
         "operationId": "startNuke",
         "summary": "Start a Nuke",
-        "description": "Queues a job of mode `nuke` that deletes, rolls back and hides the selected candidates as they stand when it runs, every record carrying the job's ID; the job's page lists what was left alone (ADR 0047 §7). Needs `nuke`.",
+        "description": "Queues a job of mode `nuke` that deletes, rolls back and hides the selected candidates as they stand when it runs, every record carrying the job's ID; the job's page lists what was left alone, with the right it needs where that was the reason (ADR 0047 §7). Needs `nuke`, and for each deletion, rollback and hiding the right it needs by itself, held by the account and covered by the credential (architecture 09 §9.5).",
         "requestBody": {
           "required": true,
           "content": {
@@ -12785,9 +12820,16 @@
           },
           "stalled": {
             "type": "array",
-            "description": "The partitions whose composition has stopped at a record (chapter 03 §6.2; ADR 0083 A11): a projection could not apply the record, and the partition's later records wait behind it, in log order, until the cause is fixed. The server tries it again with backoff. Listed for the same tenants as `queues`; empty when nothing has stopped.",
+            "description": "What keeps failing and is not given up; the server tries each again with backoff. First the partitions whose composition has stopped at a record (chapter 03 §6.2; ADR 0083 A11): a projection could not apply the record, and the partition's later records wait behind it, in log order, until the cause is fixed. After them the queued work that hides something (chapter 03 §6.1; ADR 0083 A13), by consumer and tenant: until it is applied the tenant's reports are computed as they are read. Listed for the same tenants as `queues`; empty when nothing has stopped.",
             "items": {
-              "$ref": "#/components/schemas/StalledComposition"
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/StalledComposition"
+                },
+                {
+                  "$ref": "#/components/schemas/StalledWork"
+                }
+              ]
             }
           },
           "components_listed": {
@@ -15353,7 +15395,8 @@
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "description": "How many entries a projection report has; null for an index report, and while the work a restriction queued waits, when the rows are read without the stored entries."
           },
           "waiting": {
             "type": "integer",
@@ -15403,6 +15446,7 @@
           "consumer",
           "tenant",
           "waiting",
+          "stalled",
           "failed",
           "oldest_seconds"
         ],
@@ -15417,7 +15461,11 @@
           },
           "waiting": {
             "type": "integer",
-            "description": "Items not yet applied."
+            "description": "Items not yet applied, but for those counted in `failed`."
+          },
+          "stalled": {
+            "type": "integer",
+            "description": "Of those waiting, the items that have failed the worker's attempt limit and are not given up: each is tried again by itself, with backoff (`stalled`)."
           },
           "failed": {
             "type": "integer",
@@ -15472,6 +15520,47 @@
           "error": {
             "type": "string",
             "description": "What the projection said at the latest attempt; only for a holder of `ts-config`, since an error can quote what a tenant holds."
+          }
+        }
+      },
+      "StalledWork": {
+        "type": "object",
+        "required": [
+          "tenant",
+          "consumer",
+          "items",
+          "attempts",
+          "since_seconds",
+          "next_seconds"
+        ],
+        "properties": {
+          "tenant": {
+            "type": "string",
+            "description": "The tenant; empty for the instance."
+          },
+          "consumer": {
+            "type": "string",
+            "description": "The queue, as in `queues`."
+          },
+          "items": {
+            "type": "integer",
+            "description": "How many items of the queue are stalled."
+          },
+          "attempts": {
+            "type": "integer",
+            "description": "Failed attempts of the item tried most."
+          },
+          "since_seconds": {
+            "type": "integer",
+            "description": "Seconds since the oldest of them was queued."
+          },
+          "next_seconds": {
+            "type": "integer",
+            "description": "Seconds until one of them is tried again; 0 where one is due."
+          },
+          "error": {
+            "type": "string",
+            "description": "What the consumer said at the latest attempt; only for a holder of `ts-config`, since an error can quote what a tenant holds."
           }
         }
       },

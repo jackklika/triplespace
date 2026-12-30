@@ -199,8 +199,9 @@ async fn write_ops<S: IngestStore>(
                 tenant: owner.to_string(),
                 graph: graph.name(),
             })?;
-        // A held key of a mirror is not written (01 §5.4; 0006 A66), in a block either.
-        if matches!(graph, Graph::Mirror(_)) {
+        // A held key of a mirror or a source is not written (01 §5.4; 0006 A66; 0126 A64),
+        // in a block either.
+        if graph.is_mirror() {
             store.lock_partition(cx, partition).await?;
             let keys: Vec<String> = ops[from..to].iter().filter_map(|op| op.key()).collect();
             if let Some(key) = store.held(cx, partition, &keys).await?.into_iter().next() {

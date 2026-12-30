@@ -44,7 +44,8 @@ use scatter_pages::{PAYLOAD_PAGE, PageOp, validate};
 use scatter_projection::Backend as _;
 use scatter_titles::Namespaces;
 use serde_json::{Value, json};
-use triplespace_api_ingest::acl::{AclWrite, write as write_acl};
+use triplespace_api_ingest::acl::{AclWrite, AclWriteError, write as write_acl};
+use triplespace_projections::PgCx;
 
 use crate::api::Ctx;
 use crate::edit::now_micros;
@@ -322,6 +323,19 @@ fn moderation_missing(ctx: &Ctx) -> ApiError {
     }
 }
 
+/// Takes the locks of the partitions a move over a redirect writes to: the tenant's `log`,
+/// for the redirect's deletion, and then `pages`, the order of every write (03 §9.10; 0126
+/// A80).
+async fn lock_partitions(ctx: &Ctx, cx: &mut PgCx) -> Result<(), IngestError> {
+    let store = ctx.app.store();
+    for graph in ["log", "pages"] {
+        if let Some(partition) = store.partition(cx, &ctx.tenant.slug, graph).await? {
+            store.lock_partition(cx, partition).await?;
+        }
+    }
+    Ok(())
+}
+
 /// `action=move`.
 #[allow(clippy::too_many_lines)]
 pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
@@ -421,7 +435,9 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
     for step in &steps {
         if let Some(id) = step.displace {
             let target = Target::Page(id);
-            let mut acl = moderation::current(ctx, &target).await?.unwrap_or_else(|| {
+            let existing = moderation::current(ctx, &target).await?;
+            let read = moderation::over(existing.as_ref());
+            let mut acl = existing.unwrap_or_else(|| {
                 Acl::read(target.clone(), ReadKind::Moderation, &delete_group, None)
             });
             if acl.read_kind == Some(ReadKind::Confidential) {
@@ -431,7 +447,8 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
             acl.restrictions
                 .insert(READ.into(), Restriction::to_group(&delete_group, None));
             acl.read_kind = Some(ReadKind::Moderation);
-            displaced.push((id, acl, moderation::enclosing(ctx, &target, None).await?));
+            let enclosing = moderation::enclosing(ctx, &target, None).await?;
+            displaced.push((id, acl, read, enclosing));
         }
     }
     // Refused before the unit of work opens (09 §7.6).
@@ -446,6 +463,17 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
             return Err(e);
         }
     };
+    // Before the first page is written, whichever of them displaces a redirect: a write that
+    // opens a batch takes the two partitions in this order, an erasure of a page's record
+    // takes the pages' before the tenant's epochs, which the redirect's deletion moves, and a
+    // deletion of a page has the `log`'s when it comes to the page's row (03 §9.10; 0126 A74,
+    // A80).
+    if !displaced.is_empty()
+        && let Err(e) = lock_partitions(ctx, &mut cx).await
+    {
+        let _ = store.rollback(cx).await;
+        return Err(ApiError::new("failed-save", e.to_string()));
+    }
     let mut moved: Vec<Value> = Vec::new();
     let mut first_redirect: Option<u64> = None;
     let mut redirect_count = 0;
@@ -453,10 +481,10 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
         let now = now_micros();
         let old_prefixed = site.prefixed(step.page.ns, &step.page.title);
         let new_prefixed = site.prefixed(step.ns, &step.title);
-        if let Some((id, acl, enclosing)) = step
+        if let Some((id, acl, over, enclosing)) = step
             .displace
-            .and_then(|id| displaced.iter().find(|(d, _, _)| *d == id))
-            .map(|(id, acl, e)| (*id, acl.clone(), e.clone()))
+            .and_then(|id| displaced.iter().find(|(d, ..)| *d == id))
+            .cloned()
         {
             let out = write_acl(
                 store,
@@ -470,6 +498,7 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
                 AclWrite {
                     target: Target::Page(id),
                     acl: Some(acl),
+                    over,
                     reason: format!("Moved over redirect: {old_prefixed} to {new_prefixed}"),
                     suppress_group: suppress_group.clone(),
                     reserve: None,
@@ -481,7 +510,11 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
             .await;
             if let Err(e) = out {
                 let _ = store.rollback(cx).await;
-                return Err(ApiError::new("failed-save", e.to_string()));
+                let code = match e {
+                    AclWriteError::Changed(_) => "editconflict",
+                    _ => "failed-save",
+                };
+                return Err(ApiError::new(code, e.to_string()));
             }
         }
         let leaves_redirect =

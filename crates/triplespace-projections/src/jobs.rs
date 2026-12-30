@@ -5,7 +5,9 @@
 //! naming the hash finds the open batch (0104 §1). A job's rejects travel on its finish record as `params.rejects`, the first N for
 //! the job page (0010 §9); an import's own counts, as `params.import`, are kept under
 //! `counts.import`, and an export job's file, as `params.export`, under `counts.export`
-//! (0104 A9).
+//! (0104 A9). Why a job is run, where its submitter said, is the comment part of its start
+//! (0118 §6) and is kept among the row's `params`, where the job's page reads it: an event's
+//! comment is shown to everyone, and a job's reason is not, so `view.activity` leaves it out.
 
 use scatter_log::cbor::Value;
 use scatter_log::header::Header;
@@ -14,7 +16,7 @@ use scatter_projection::{Applied, Backend, BoxFuture, Projection, Step};
 
 use crate::backend::PgCx;
 use crate::common::{
-    PAYLOAD_LOGEVENT, attested, content, offset_db, partition_info, time_of, to_jsonb,
+    PAYLOAD_LOGEVENT, attested, comment, content, offset_db, partition_info, time_of, to_jsonb,
 };
 use scatter_log_postgres::PgClient;
 
@@ -25,6 +27,39 @@ fn sql(e: &tokio_postgres::Error) -> String {
 /// The action of the event that carries a job's rejected lines apart from its finish
 /// (0126 A32); `scatter-ingest` writes it.
 const REJECTED_LINES: &str = "rejected-lines";
+
+/// The parameter under which a job of `mode` shows why it is run: a revert's and a Nuke's
+/// `reason`, any other's `summary`. `scatter-ingest` writes the start's comment from it.
+pub(crate) fn why(mode: Option<&str>) -> &'static str {
+    match mode {
+        Some("revert" | "nuke") => "reason",
+        _ => "summary",
+    }
+}
+
+/// Whether a record is a job's start that holds in its content why the job is run, as
+/// every start written before the comment part held it does: an erasure of its comment
+/// takes that content too (01 §5.1).
+///
+/// 0126 §2 (A60).
+#[must_use]
+pub fn reason_in_content(record: &Record) -> bool {
+    if record.header().payload_type != PAYLOAD_LOGEVENT {
+        return false;
+    }
+    let Ok(Some(event)) = content(record) else {
+        return false;
+    };
+    let Some(params) = event.get("params") else {
+        return false;
+    };
+    event.get("type").is_some_and(|t| t.text_eq("job"))
+        && event.get("action").is_some_and(|a| a.text_eq("start"))
+        && params
+            .get("args")
+            .and_then(|a| a.get(why(text(params, "mode").as_deref())))
+            .is_some_and(|w| w.as_text().is_some())
+}
 
 /// Takes the uploaded file of every job of `tenant`, claimed or not, for an erasure in
 /// its unit of work (03 §9.9; 0126 A38, A48). The file is a copy of what the job writes as
@@ -42,6 +77,37 @@ pub(crate) async fn take_files(cx: &PgCx, tenant: &str) -> Result<(), String> {
         "UPDATE ops.job_queue SET payload = NULL
           WHERE tenant = $1 AND payload IS NOT NULL",
         &[&tenant],
+    )
+    .await
+    .map_err(|e| sql(&e))?;
+    Ok(())
+}
+
+/// Takes the rejects the followers' rows hold until their day closes, for an erasure in
+/// its unit of work (03 §9.10). A reject says why upstream's state of an entity was
+/// refused, which can quote it, and names no record an erasure could find it by, so each
+/// row the erasure can concern loses all of them: every row of `tenant`, its entity
+/// sources' followers; or, for a takedown, the row of the one `followed`, a provider's,
+/// which is the instance's (`tenant` is `""`), or that of a source of `tenant`'s (0126
+/// A64). The day's open job and the one still compacting lose their rejects and keep
+/// their counts, how many were rejected with them.
+/// A running follower holds its own copy: `rejects_taken` counts up, and the follower,
+/// which looks at it before it saves its row or closes its day, drops what it held.
+///
+/// 0126 §2 (A58).
+///
+/// # Errors
+///
+/// The database's.
+pub async fn take_rejects(cx: &PgCx, tenant: &str, followed: Option<&str>) -> Result<(), String> {
+    cx.execute(
+        "UPDATE ops.repo_cursor
+            SET job = job #- '{open,rejects}' #- '{closing,job,rejects}' #- '{rejects}',
+                rejects_taken = rejects_taken + 1
+          WHERE tenant = $1
+            AND ($2::text IS NULL OR
+                 (kind = CASE WHEN $1 = '' THEN 'provider' ELSE 'source' END AND name = $2))",
+        &[&tenant, &followed],
     )
     .await
     .map_err(|e| sql(&e))?;
@@ -80,9 +146,12 @@ async fn start(cx: &PgCx, ev: &Event<'_>, record: &Record) -> Result<u64, String
     } = ev;
     let (tenant, job_id, time, params, offset) = (*tenant, *job_id, *time, *params, *offset);
     let actor = attested(record).actor.unwrap_or_default();
-    let args = params
+    let mut args = params
         .get("args")
         .map_or_else(|| serde_json::json!({}), to_jsonb);
+    if let (Some(words), Some(args)) = (comment(record), args.as_object_mut()) {
+        args.insert(why(text(params, "mode").as_deref()).into(), words.into());
+    }
     let batch = params.get("args").and_then(|a| text(a, "batch"));
     cx.execute(
                 "INSERT INTO view.job (tenant, job_id, actor_key, requested_by, source, source_version, adapter_version,
@@ -242,7 +311,7 @@ pub fn carries_rejects(record: &Record) -> bool {
 
 /// The job a log event with no content is about: its key, which is all an erased event
 /// keeps of its job.
-fn job_of(record: &Record) -> Option<i64> {
+pub(crate) fn job_of(record: &Record) -> Option<i64> {
     record
         .header()
         .key
@@ -253,65 +322,143 @@ fn job_of(record: &Record) -> Option<i64> {
         .ok()
 }
 
-/// Replays a job's event that lost its content. The only job events an erasure takes are
-/// those that carry rejected lines ([`carries_rejects`]), so this is either the lines'
-/// own event, which the finish follows, or an older finish: the job is closed as `erased`,
+/// Replays a job's event that lost its content. The job events an erasure takes the
+/// content of are a start that held why the job was run ([`reason_in_content`]) and those
+/// that carry rejected lines ([`carries_rejects`]). The first opens the job with what its
+/// record still says, who ran it and when, and no source, graph or parameters; it is the
+/// one whose job has no row, or whose row it opened. The second is either the lines' own
+/// event, which the finish follows, or an older finish: the job is closed as `erased`,
 /// with no counts, where it is still running, and the finish that follows a lines' event
 /// then closes it as it would have (0126 A32).
+///
+/// 0126 §2 (A32, A60).
 async fn replay_erased(cx: &PgCx, record: &Record) -> Result<u64, String> {
     let Some(job_id) = job_of(record) else {
         return Ok(0);
     };
     let tenant = partition_info(cx, record.header().partition).await?.tenant;
+    let (time, offset) = (time_of(record.header().appended_at), offset_db(record)?);
+    let opened = cx
+        .execute(
+            "INSERT INTO view.job (tenant, job_id, actor_key, source, graph, params, status, started, start_offset)
+             VALUES ($1, $2, $3, '', '', '{}', 'running', $4, $5)
+             ON CONFLICT (tenant, job_id) DO UPDATE SET
+               actor_key = EXCLUDED.actor_key, requested_by = NULL, source = '', source_version = NULL,
+               adapter_version = NULL, mode = NULL, graph = '', params = '{}', batch = NULL,
+               started = EXCLUDED.started, status = 'running', finished = NULL, counts = NULL,
+               finish_offset = NULL
+             WHERE view.job.start_offset = EXCLUDED.start_offset",
+            &[
+                &tenant,
+                &job_id,
+                &attested(record).actor.unwrap_or_default(),
+                &time,
+                &offset,
+            ],
+        )
+        .await
+        .map_err(|e| sql(&e))?;
+    if opened > 0 {
+        return Ok(opened);
+    }
     cx.execute(
         "UPDATE view.job SET status = 'erased', finished = $3, counts = NULL, checkpoint_size = NULL,
                              sweep_count = NULL, sweep_threshold = NULL, finish_offset = $4
          WHERE tenant = $1 AND job_id = $2 AND status = 'running'",
-        &[
-            &tenant,
-            &job_id,
-            &time_of(record.header().appended_at),
-            &offset_db(record)?,
-        ],
+        &[&tenant, &job_id, &time, &offset],
     )
     .await
     .map_err(|e| sql(&e))
 }
 
-/// What an erasure of a job event's content does, in the erasure's unit of work (0126 §2,
-/// A32): the job's rejected lines go, and where the event is the one that closed the job,
-/// an older finish that held the lines, the job stays closed as `erased` with no counts,
-/// as a rebuild derives it ([`replay_erased`]).
+/// What an erasure of a part of a job's event does, in the erasure's unit of work: the
+/// job's rows are written again from the events under its key, as a rebuild writes them,
+/// so what the event no longer says is in neither: a start that lost its attestation
+/// names no account that ran the job. Why a job is run is in the row its runner runs it
+/// from too (`ops.job_queue.params`), which loses it here: a
+/// run that has begun holds its own copy until it ends, and the records it writes give it
+/// as their comment, which an erasure of each takes.
+///
+/// 0126 §2 (A32, A60, A66).
 ///
 /// # Errors
 ///
 /// The database's.
-pub(crate) async fn erased(cx: &PgCx, tenant: &str, record: &Record) -> Result<u64, String> {
-    let Some(job_id) = job_of(record) else {
+pub(crate) async fn erased(cx: &PgCx, tenant: &str, record: &Record) -> Result<(), String> {
+    let (Some(job_id), Some(key)) = (job_of(record), record.header().key.as_deref()) else {
+        return Ok(());
+    };
+    for delete in [
+        "DELETE FROM view.job_reject WHERE tenant = $1 AND job_id = $2",
+        "DELETE FROM view.job WHERE tenant = $1 AND job_id = $2",
+    ] {
+        cx.execute(delete, &[&tenant, &job_id])
+            .await
+            .map_err(|e| sql(&e))?;
+    }
+    let events = scatter_log_postgres::log::read_by_key(cx, record.header().partition, key)
+        .await
+        .map_err(|e| e.to_string())?;
+    for (_, event) in &events {
+        apply_event(cx, event).await?;
+    }
+    if !record.body().content().is_erased() && !record.body().comment().is_erased() {
+        return Ok(());
+    }
+    cx.execute(
+        "UPDATE ops.job_queue SET params = params - 'summary' - 'reason'
+          WHERE tenant = $1 AND job_id = $2 AND params ?| ARRAY['summary', 'reason']",
+        &[&tenant, &job_id],
+    )
+    .await
+    .map_err(|e| sql(&e))?;
+    Ok(())
+}
+
+/// Applies one record of a `log` partition, where it is a job's event.
+async fn apply_event(cx: &PgCx, record: &Record) -> Result<u64, String> {
+    let Some(event) = content(record)? else {
+        if record.body().content().is_erased() {
+            return replay_erased(cx, record).await;
+        }
         return Ok(0);
     };
-    let mut n = cx
-        .execute(
-            "DELETE FROM view.job_reject WHERE tenant = $1 AND job_id = $2",
-            &[&tenant, &job_id],
-        )
-        .await
-        .map_err(|e| sql(&e))?;
-    n += cx
-        .execute(
-            "UPDATE view.job SET status = 'erased', finished = $3, counts = NULL, checkpoint_size = NULL,
-                                 sweep_count = NULL, sweep_threshold = NULL
-             WHERE tenant = $1 AND job_id = $2 AND finish_offset = $4",
-            &[
-                &tenant,
-                &job_id,
-                &time_of(record.header().appended_at),
-                &offset_db(record)?,
-            ],
-        )
-        .await
-        .map_err(|e| sql(&e))?;
-    Ok(n)
+    if !event.get("type").is_some_and(|t| t.text_eq("job")) {
+        return Ok(0);
+    }
+    let tenant = partition_info(cx, record.header().partition).await?.tenant;
+    let action = event
+        .get("action")
+        .and_then(Value::as_text)
+        .ok_or("a log event has `action`")?;
+    let job_id = event
+        .get("target")
+        .and_then(|t| t.get("id"))
+        .and_then(Value::as_u64)
+        .ok_or("a job event's target is `{kind: job, id}`")?;
+    let ev = Event {
+        tenant: &tenant,
+        job_id: i64::try_from(job_id).map_err(|e| e.to_string())?,
+        time: time_of(
+            event
+                .get("time")
+                .and_then(Value::as_u64)
+                .unwrap_or(record.header().appended_at),
+        ),
+        params: &event
+            .get("params")
+            .cloned()
+            .unwrap_or_else(|| Value::map(Vec::new())),
+        offset: offset_db(record)?,
+    };
+    match action {
+        "start" => start(cx, &ev, record).await,
+        "finish" | "fail" | "revert" | "interrupt" | "reject" | "close" => {
+            close(cx, &ev, action).await
+        }
+        REJECTED_LINES => rejects(cx, ev.tenant, ev.job_id, ev.params).await,
+        other => Err(format!("unknown job action `{other}`")),
+    }
 }
 
 impl<B: Backend<Cx = PgCx>> Projection<B> for JobProjection {
@@ -333,70 +480,7 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for JobProjection {
         record: &'a Record,
     ) -> BoxFuture<'a, Result<Applied, String>> {
         Box::pin(async move {
-            let Some(event) = content(record)? else {
-                if record.body().content().is_erased() {
-                    let n = replay_erased(cx, record).await?;
-                    return Ok(Applied::rows(usize::try_from(n).unwrap_or(0)));
-                }
-                return Ok(Applied::default());
-            };
-            if !event.get("type").is_some_and(|t| t.text_eq("job")) {
-                return Ok(Applied::default());
-            }
-            let tenant = partition_info(cx, record.header().partition).await?.tenant;
-            let action = event
-                .get("action")
-                .and_then(Value::as_text)
-                .ok_or("a log event has `action`")?;
-            let job_id = event
-                .get("target")
-                .and_then(|t| t.get("id"))
-                .and_then(Value::as_u64)
-                .ok_or("a job event's target is `{kind: job, id}`")?;
-            let job_id = i64::try_from(job_id).map_err(|e| e.to_string())?;
-            let time = time_of(
-                event
-                    .get("time")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(record.header().appended_at),
-            );
-            let params = event
-                .get("params")
-                .cloned()
-                .unwrap_or_else(|| Value::map(Vec::new()));
-            let offset = offset_db(record)?;
-            let n = match action {
-                "start" => {
-                    start(
-                        cx,
-                        &Event {
-                            tenant: &tenant,
-                            job_id,
-                            time,
-                            params: &params,
-                            offset,
-                        },
-                        record,
-                    )
-                    .await?
-                }
-                "finish" | "fail" | "revert" | "interrupt" | "reject" | "close" => {
-                    close(
-                        cx,
-                        &Event {
-                            tenant: &tenant,
-                            job_id,
-                            time,
-                            params: &params,
-                            offset,
-                        },
-                        action,
-                    )
-                    .await?
-                }
-                REJECTED_LINES => rejects(cx, &tenant, job_id, &params).await?,
-                other => return Err(format!("unknown job action `{other}`")),
-            };
+            let n = apply_event(cx, record).await?;
             Ok(Applied::rows(usize::try_from(n).unwrap_or(0)))
         })
     }

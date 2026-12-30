@@ -23,12 +23,18 @@ const DB: &str = "tsmoderation_test";
 const HOST: &str = "librarybase.org";
 mod common;
 // The crate's root is this file, so the module's place is said.
+#[path = "moderation/activity_rows.rs"]
+mod activity_rows;
 #[path = "moderation/battery.rs"]
 mod battery;
 #[path = "moderation/erasure.rs"]
 mod erasure;
+#[path = "moderation/hidden_posts.rs"]
+mod hidden_posts;
 #[path = "moderation/hiding.rs"]
 mod hiding;
+#[path = "moderation/imported_again.rs"]
+mod imported_again;
 #[path = "moderation/integrity.rs"]
 mod integrity;
 #[path = "moderation/l1.rs"]
@@ -39,8 +45,22 @@ mod marker;
 mod moves;
 #[path = "moderation/names.rs"]
 mod names;
+#[path = "moderation/put_back.rs"]
+mod put_back;
+#[path = "moderation/queues.rs"]
+mod queues;
+#[path = "moderation/rebuild.rs"]
+mod rebuild;
+#[path = "moderation/shown_text.rs"]
+mod shown_text;
+#[path = "moderation/undeletion.rs"]
+mod undeletion;
 #[path = "moderation/viewer.rs"]
 mod viewer;
+#[path = "moderation/waits.rs"]
+mod waits;
+#[path = "moderation/who_reads.rs"]
+mod who_reads;
 
 const TENANT: &str = "lbwiki";
 const REST: &str = "/w/rest.php/triplespace/v0";
@@ -1970,7 +1990,8 @@ async fn a_page_response_and_its_purge_share_a_tag() {
         .collect();
     assert_eq!(purged, [carried.as_str(); 2], "{}", q.body);
 
-    // The queue: a read ACL on the page.
+    // The queue: a read ACL on the page. One confidential to a group queues the tenant's
+    // tag and that of its suggestion lists with the page's own (0126 A52, A53).
     let r = alice
         .rest(
             "PUT",
@@ -1981,14 +2002,21 @@ async fn a_page_response_and_its_purge_share_a_tag() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let q = alice.rest("GET", "/purges", None).await;
     assert_eq!(q.status, StatusCode::OK, "{}", q.body);
-    let queued: Vec<&str> = q.body["purges"]
+    let mut queued: Vec<&str> = q.body["purges"]
         .as_array()
         .unwrap()
         .iter()
         .filter(|p| p["reason"] == "acl")
         .filter_map(|p| p["tag"].as_str())
         .collect();
-    assert_eq!(queued, [carried.as_str()], "{}", q.body);
+    queued.sort_unstable();
+    let suggest = format!("suggest:{TENANT}");
+    assert_eq!(
+        queued,
+        [carried.as_str(), suggest.as_str(), tenant_tag.as_str()],
+        "{}",
+        q.body
+    );
 
     // 0057 §14: a target the caller may not read answers as missing, exactly as a title
     // that names nothing does, and queues nothing; who may read it still purges it.
@@ -2792,6 +2820,10 @@ async fn a_partition_rebuild_keeps_the_other_partitions_acls() {
             .rebuild(app.accounts_store(), &log_store, &[partition], 500)
             .await
             .unwrap();
+        // The views are whole again, for what this looks at: the other partitions' are
+        // still empty, and are not asked about (0013 A133, A134).
+        let backend = app.accounts_store().backend();
+        assert_eq!(backend.rebuilt(&[]).await.unwrap(), []);
         assert_eq!(targets().await, before, "after rebuilding {partition:#x}");
     }
 }

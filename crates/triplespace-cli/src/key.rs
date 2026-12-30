@@ -161,6 +161,7 @@ pub async fn rotate(args: &Rotate) -> Result<Rotated> {
     let old = current_key(&client, &args.key_file).await?;
     let founding = instance_founding(&client).await?;
     let tx = client.transaction().await?;
+    crate::common::hold_views(&tx).await?;
     hold_key(&tx, &old).await?;
     let configs = tenant_configs(&tx).await?;
     let public = old.verifying_key().to_bytes();
@@ -254,6 +255,7 @@ pub async fn repair(args: &Repair) -> Result<Vec<Repaired>> {
     let mut client = connect(&args.database).await?;
     let farm = farm_of(&client).await?;
     let tx = client.transaction().await?;
+    crate::common::hold_views(&tx).await?;
     log::lock_partition(&tx, CONFIG_PARTITION).await?;
     let links = key_records(&tx, CONFIG_PARTITION).await?;
     let instance = KeyChain::from_records(&links)

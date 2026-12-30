@@ -13,9 +13,12 @@
 //! A handler reports what it changed ([`Shown`]), and the dispatch, not the handler, turns
 //! that into the generation bumps, the purge tags and the queues of 03 §9.6. The update
 //! stream's handler is a module of a crate above this one, and a worker of that crate runs
-//! it: the dispatch queues its work ([`crate::erasure::Queue`]).
+//! it: the dispatch queues its work ([`crate::erasure::Queue`]), and notes what a
+//! restriction hides ([`crate::PgCx::leaves_stream`]), which the store above both takes
+//! out of the stream in the same unit of work, so that no reader is answered with it for
+//! the worker's lag (0126 A51).
 //!
-//! implements 0126 §2 (A42)
+//! implements 0126 §2 (A69)
 
 use std::collections::BTreeSet;
 
@@ -112,9 +115,27 @@ pub struct Shown {
     /// Whether everything under the tenant may have changed, so that its visibility
     /// epoch moves in place of each subject's generation (03 §9.6).
     pub epoch: bool,
+    /// Whether an interface message may have gone from its readers or come back with what
+    /// encloses its page, for the wikis that say it to be told (`crate::purges::message`).
+    /// One among [`Self::subjects`] is found by the dispatch.
+    pub messages: bool,
     /// Whether the update stream begins a new epoch, in place of taking each entity
     /// (0118 A11).
     pub refill: bool,
+}
+
+impl Shown {
+    /// An entity whose public form changed with what the ACL covers: its answers are made
+    /// stale, and the update stream, which holds the form, is told.
+    fn entity(&mut self, id: String) {
+        let subject = Subject::Entity(id.clone());
+        if !self.subjects.contains(&subject) {
+            self.subjects.push(subject);
+        }
+        if !self.stream.contains(&id) {
+            self.stream.push(id);
+        }
+    }
 }
 
 /// A handler's function for a hiding.
@@ -142,14 +163,10 @@ pub fn due(step: Step) -> impl Iterator<Item = (&'static Handler, Run)> {
 ///
 /// A handler's, or the database's, as text.
 pub async fn dispatch(cx: &PgCx, step: Step, hiding: &Hiding<'_>) -> Result<Shown, String> {
-    // The members a set took or gave up, with what a member page encloses and the page
-    // a member entity is filed under, which answer under their own tags (03 §10.5; 0127
-    // A13, A14).
+    // The members a set took or gave up, with what a member page encloses, which answers
+    // under its own tags (03 §10.5; 0127 A14).
     let mut moved = hiding.moved();
-    if !moved.is_empty() {
-        crate::purges::enclosed(cx, hiding.tenant, &mut moved).await?;
-        crate::purges::listed(cx, hiding.tenant, &mut moved).await?;
-    }
+    crate::purges::enclosed(cx, hiding.tenant, &mut moved).await?;
     let mut shown = Shown {
         subjects: moved,
         ..Shown::default()
@@ -165,6 +182,11 @@ pub async fn dispatch(cx: &PgCx, step: Step, hiding: &Hiding<'_>) -> Result<Show
     for (_, run) in due(step) {
         run(cx, hiding, &mut shown).await?;
     }
+    // The page each entity among them is filed under and the talk pages that list a
+    // thread among them show what they show, under tags of their own (03 §10.5; 0127
+    // A13, A7): those of what a handler reports with those of the target, as an erasure
+    // adds them.
+    crate::purges::listed(cx, hiding.tenant, &mut shown.subjects).await?;
     crate::purges::bump(cx, hiding.tenant, &shown.subjects).await?;
     if shown.epoch {
         crate::moderation::bump_epoch(cx, hiding.tenant).await?;
@@ -175,12 +197,16 @@ pub async fn dispatch(cx: &PgCx, step: Step, hiding: &Hiding<'_>) -> Result<Show
         };
         match queue {
             // The stream removes or restores each entity, as it does for an entity's own
-            // restriction (09 §9.7; 0118 §8): it holds the public form.
+            // restriction (09 §9.7; 0118 §8): it holds the public form. What a restriction
+            // hides does not wait for the worker: it is noted, and the store takes it out
+            // of the stream before this unit of work commits (0126 A51).
             Queue::Stream => {
                 let ids: Vec<&str> = shown.stream.iter().map(String::as_str).collect();
                 crate::rdf_work::queue(cx, hiding.tenant, &ids).await?;
                 if shown.refill {
                     crate::rdf_work::refill(cx, hiding.tenant).await?;
+                } else if hiding.restricts_read()? {
+                    cx.leaves_stream(hiding.tenant, &shown.stream);
                 }
             }
         }
@@ -188,6 +214,20 @@ pub async fn dispatch(cx: &PgCx, step: Step, hiding: &Hiding<'_>) -> Result<Show
     let mut tags = shown.tags.clone();
     tags.extend(tags_of(&shown.subjects));
     crate::moderation::queue_acl_purges(cx, hiding.tenant, &tags, hiding.record).await?;
+    // An ACL on a record is one of a message's where it asks for the tenant's own tag: it
+    // hides the text the page shows, or hides for privacy one that an answer from before
+    // the edit that replaced it can still say. Any other changes no answer that says one.
+    let told = match hiding.target {
+        Target::Record { .. } => shown.tags.contains(&Tag::Tenant(hiding.tenant.to_owned())),
+        _ => true,
+    };
+    if shown.messages
+        || told && crate::pages::any_message(cx, hiding.tenant, &shown.subjects).await?
+    {
+        let h = hiding.record.header();
+        let cause = (h.partition, h.offset);
+        crate::purges::message(cx, hiding.tenant, crate::purges::Reason::Acl, cause).await?;
+    }
     Ok(shown)
 }
 
@@ -195,6 +235,7 @@ pub async fn dispatch(cx: &PgCx, step: Step, hiding: &Hiding<'_>) -> Result<Show
 /// [`crate::erasure`] fails to compile when one it gives a step has no function here.
 pub(crate) mod run {
     use scatter_actors::acl::Target;
+    use triplespace_cache_control::Tag;
 
     use super::{Hiding, Shown};
     use crate::backend::PgCx;
@@ -202,8 +243,13 @@ pub(crate) mod run {
     /// `view.projected_statement` (06 §7.2): what the ACL hides is withdrawn, and the
     /// entities it may hide or show again are queued for composition: a set's members
     /// as they were, and every target as it now is.
-    pub async fn inverse(cx: &PgCx, hiding: &Hiding<'_>, _: &mut Shown) -> Result<(), String> {
-        crate::inverse::acl_changed(
+    ///
+    /// An entity a statement was withdrawn from named the hidden one in its answers, and
+    /// so did each member of its cluster, which holds its statements in the fused body:
+    /// both are made stale with the target, so that no layer keeps what the row held
+    /// until the composition runs, as an erasure does (0126 A49; A15, A23).
+    pub async fn inverse(cx: &PgCx, hiding: &Hiding<'_>, shown: &mut Shown) -> Result<(), String> {
+        let withdrawn = crate::inverse::acl_changed(
             cx,
             hiding.tenant,
             &hiding.target,
@@ -211,6 +257,12 @@ pub(crate) mod run {
             &hiding.former_entities(),
         )
         .await?;
+        for id in withdrawn {
+            for partner in crate::erasure::partners_of(cx, hiding.tenant, &id).await? {
+                shown.entity(partner);
+            }
+            shown.entity(id);
+        }
         Ok(())
     }
 
@@ -222,10 +274,76 @@ pub(crate) mod run {
             Target::Page(p) => format!("page:{p}"),
             Target::Namespace(_) | Target::Set(_) | Target::Tenant(_) => "tenant".to_owned(),
             Target::Graph(g) if g == "pages" => "tenant".to_owned(),
-            _ => return Ok(()),
+            // The stored entries name pages and categories, by title, and count the links
+            // and the members of pages. A report that lists entities, of the `local` graph
+            // or of a mirror, stores none and is read under the restrictions as they stand.
+            Target::Graph(_)
+            | Target::Entity(_)
+            | Target::Statement(_)
+            | Target::Property(_)
+            // A page is listed or not by what restricts it whole. A hidden text takes the
+            // links and categories the entries are counted from, and `pages`, which takes
+            // them, queues their keys.
+            | Target::Record { .. }
+            // No entry names an account or a file.
+            | Target::Actor(_)
+            | Target::Blob(_) => return Ok(()),
         };
         let h = hiding.record.header();
-        crate::reports::queue(cx, hiding.tenant, h.partition, h.offset, &[key].into()).await
+        let keys = [key].into();
+        crate::reports::queue_restricting(cx, hiding.tenant, h.partition, h.offset, &keys).await
+    }
+
+    /// What the views draw from the text a page shows (09 §6.3; 0126 A69): its length, its
+    /// words, its links and categories and where it redirects. They are taken while the text
+    /// is hidden, and written again once it is shown, so that no reader of them asks
+    /// whether it is. The reports that count them are read live until the worker has
+    /// recomputed them, as after a restriction (0126 A51).
+    ///
+    /// Answers that carry no tag of the page's drew the text: a page that transcludes it or
+    /// marks its links to a redirect, the lists of links and members, and, of an Interface
+    /// page, the wiki's messages. The tenant's tag reaches them all, and the dispatch tells
+    /// the other wikis of a message of the instance's primary one (0126 A68, A76).
+    pub async fn pages(cx: &PgCx, hiding: &Hiding<'_>, shown: &mut Shown) -> Result<(), String> {
+        let Target::Record { partition, offset } = &hiding.target else {
+            return Ok(());
+        };
+        let tenant = hiding.tenant;
+        let Some(mut page) = crate::pages::hide_text(cx, tenant, *partition, *offset).await? else {
+            return Ok(());
+        };
+        shown.rows += usize::try_from(page.rows).unwrap_or(0);
+        if !page.turned {
+            return Ok(());
+        }
+        page.touched.insert(format!("page:{}", page.page_id));
+        let h = hiding.record.header();
+        crate::reports::queue_restricting(cx, tenant, h.partition, h.offset, &page.touched).await?;
+        shown.tags.push(Tag::Tenant(tenant.to_owned()));
+        Ok(())
+    }
+
+    /// The links the posts of a thread make (09 §6.3; 0126 A76): a hidden text's are taken,
+    /// as a page's are, and written again once it is shown. A list of links carries no tag
+    /// of the thread's, so the tenant's goes with them, and the reports that count them are
+    /// read live until the worker has recomputed them. The thread's own answers, and those of
+    /// the talk pages that list it, are told by the flags' handler, whether or not the text
+    /// has a link.
+    pub async fn threads(cx: &PgCx, hiding: &Hiding<'_>, shown: &mut Shown) -> Result<(), String> {
+        let Target::Record { partition, offset } = &hiding.target else {
+            return Ok(());
+        };
+        let tenant = hiding.tenant;
+        let hidden = crate::threads::hide_text(cx, tenant, *partition, *offset).await?;
+        let Some(mut links) = hidden else {
+            return Ok(());
+        };
+        links.touched.insert(format!("page:{}", links.thread));
+        let h = hiding.record.header();
+        crate::reports::queue_restricting(cx, tenant, h.partition, h.offset, &links.touched)
+            .await?;
+        shown.tags.push(Tag::Tenant(tenant.to_owned()));
+        Ok(())
     }
 
     /// The flags of a page, an entity, a record and a file version (09 §6.2, §6.3).
@@ -238,11 +356,16 @@ pub(crate) mod run {
     }
 
     /// `view.cluster`, `view.cluster_member` and `view.link` (04 §4.4; 09 §9.7): a member
-    /// some readers may not read leaves its cluster, and comes back with the restriction.
+    /// some readers may not read leaves its cluster, and comes back when the restriction is
+    /// lifted. Each entity whose cluster changed held the member's statements in its fused
+    /// body, or holds them again, and is made stale with the member (0126 A49).
     pub async fn identity(cx: &PgCx, hiding: &Hiding<'_>, shown: &mut Shown) -> Result<(), String> {
-        shown.rows += crate::identity::acl_written(cx, hiding.tenant, hiding.record)
-            .await?
-            .rows;
+        let (applied, regrouped) =
+            crate::identity::acl_written(cx, hiding.tenant, hiding.record).await?;
+        shown.rows += applied.rows;
+        for id in regrouped {
+            shown.entity(id);
+        }
         Ok(())
     }
 }
@@ -277,10 +400,10 @@ mod tests {
             (Step::Registry, Step::Sources, Step::Clusters)
         );
         assert_eq!(names(Step::Registry), ["inverse", "reports"]);
-        assert_eq!(names(Step::Sources), ["moderation"]);
+        assert_eq!(names(Step::Sources), ["threads", "moderation", "pages"]);
         assert_eq!(names(Step::Clusters), ["identity"]);
         let here: usize = Step::ALL.iter().map(|s| due(*s).count()).sum();
-        assert_eq!(here, 4, "no handler is at a step no projection applies");
+        assert_eq!(here, 6, "no handler is at a step no projection applies");
         for step in [
             Step::Resolution,
             Step::Activity,
@@ -295,7 +418,7 @@ mod tests {
             .map(|h| h.name)
             .collect();
         assert_eq!(queued, ["updates"]);
-        // And every handler an entry names for a hiding is one of the five.
+        // And every handler an entry names for a hiding is one of the seven.
         let flagged = handlers().filter(|h| h.flag.is_some()).count();
         assert_eq!(flagged, here + queued.len());
     }

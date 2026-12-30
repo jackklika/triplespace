@@ -24,14 +24,32 @@
 //! makes the job idempotent: an import that is interrupted and run again writes nothing
 //! twice.
 //!
+//! **Times are compared in whole seconds,** which is what a file writes, while a revision
+//! saved here has the microsecond it was appended at: a wiki's own export, imported onto
+//! the page, is found present. A move is among the page's revisions, as an export writes
+//! it: one with the text the page then showed.
+//!
+//! **An erased text is not brought back** (0126 §2, A67). An erased revision has no text
+//! to compare, so a revision of the file is present where the page holds an erased one of
+//! its second, or where a page deleted under the title does. The counts say how many were
+//! passed over so.
+//!
+//! **A hidden text is not appended again** (0008 §9.4; 0126 §2, A67). A page whose current
+//! text is hidden is left out where the restoring edit would write that text once more,
+//! with a line among the rejects: the copy would be public, or, hidden beside the first,
+//! a second place that shows it once either is shown and that keeps it once either is
+//! erased. Nothing the page holds changes, and the same file is taken once the text is
+//! shown or no longer the current one. The page is looked at again under the lock the
+//! write takes: one that changed since it was read is imported from the start.
+//!
 //! What the job needs of the surface beyond the [`IngestStore`] is an [`ImportHost`]:
 //! the page a title already names, with its revisions' timestamps and text hashes, which
-//! only the surface's title index can answer. Entity pages never reach the job: the
+//! only the surface's title index can answer, and how that page stands when it is written. Entity pages never reach the job: the
 //! census refuses them (`census`), since an entity's identifier is assigned by the load
 //! path that creates it, never copied from a file (0008 A48).
 //!
 //! implements 0008 §9.1 (A50)
-//! implements 0008 §9.4 (A56)
+//! implements 0008 §9.4 (A60)
 
 pub mod census;
 
@@ -102,8 +120,41 @@ pub struct HeldRevision {
     /// The revision's shown time, µs since the epoch: its `source_time` where it was
     /// adopted or imported, else when it was appended.
     pub time: u64,
-    /// MediaWiki's base-36 SHA-1 of its text; empty where the record carries none.
+    /// MediaWiki's base-36 SHA-1 of its text, for a move the text it left the page with;
+    /// empty where there is none.
     pub sha1: String,
+    /// Whether that text was erased (01 §5.3): no hash is left to compare.
+    pub erased: bool,
+}
+
+/// How a page has a revision of the file already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Present {
+    /// It holds it.
+    Held,
+    /// It holds one of its second whose text was erased.
+    Erased,
+}
+
+/// A time as a file writes it, to the second.
+fn second(time: u64) -> u64 {
+    time / 1_000_000
+}
+
+/// Whether `r` is among the revisions `held`, or among those whose text was erased
+/// on a page deleted under the title, whose times are `gone`. One the source hid has no
+/// text to compare either, and is any the page holds of its second.
+fn present_as(r: &ImportRevision, held: &[HeldRevision], gone: &[u64]) -> Option<Present> {
+    let at = second(r.time);
+    let mut erased = gone.iter().any(|t| second(*t) == at);
+    for h in held.iter().filter(|h| second(h.time) == at) {
+        if h.erased {
+            erased = true;
+        } else if r.text.is_none() || h.sha1 == r.sha1 {
+            return Some(Present::Held);
+        }
+    }
+    erased.then_some(Present::Erased)
 }
 
 /// The page a title already names.
@@ -117,6 +168,19 @@ pub struct HeldPage {
     pub revisions: Vec<HeldRevision>,
     /// The current revision's text, for the restoring edit; `None` where it has none.
     pub current_text: Option<String>,
+    /// The offset of the newest record under the page's key.
+    pub newest: u64,
+}
+
+/// How a page the job merges into stands when its revisions are about to be written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AtWrite {
+    /// As it was read, its current text readable by whoever may read the page, or not held.
+    Unchanged,
+    /// As it was read, its current text hidden (09 §6.3).
+    Hidden,
+    /// Not as it was read: a record was written under its key since.
+    Changed,
 }
 
 /// What the job needs of the surface: the page a title already names.
@@ -130,6 +194,29 @@ pub trait ImportHost<S: IngestStore> {
         ns: i32,
         title: &str,
     ) -> impl Future<Output = Result<Option<HeldPage>, IngestError>> + Send;
+
+    /// The shown times, µs since the epoch, of the revisions whose text was erased on the
+    /// pages that were deleted under the title: what the file would bring back in a new
+    /// page, or in the one that has the title now.
+    fn erased_before(
+        &self,
+        store: &S,
+        cx: &mut S::Cx,
+        tenant: &str,
+        ns: i32,
+        title: &str,
+    ) -> impl Future<Output = Result<Vec<u64>, IngestError>> + Send;
+
+    /// How `page` stands now. It takes the lock that the write of the page's records takes,
+    /// so that nothing is written under the page's key, nor its text erased or hidden,
+    /// between the answer and the write.
+    fn at_write(
+        &self,
+        store: &S,
+        cx: &mut S::Cx,
+        tenant: &str,
+        page: &HeldPage,
+    ) -> impl Future<Output = Result<AtWrite, IngestError>> + Send;
 }
 
 /// An import.
@@ -153,6 +240,12 @@ pub struct Import {
     pub left_out: Vec<Reject>,
 }
 
+/// Whether a count is none, and is left out.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn none(n: &u64) -> bool {
+    *n == 0
+}
+
 /// A job's counts by outcome.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ImportCounts {
@@ -164,6 +257,10 @@ pub struct ImportCounts {
     pub revisions: u64,
     /// Revisions skipped because the page already held them.
     pub present: u64,
+    /// Those of them skipped because the page holds one of the same second whose text was
+    /// erased (0126 A67).
+    #[serde(default, skip_serializing_if = "none")]
+    pub erased: u64,
     /// Restoring edits written.
     pub restored: u64,
     /// Pages rejected.
@@ -198,6 +295,9 @@ pub struct PageReport {
     pub revisions: u64,
     /// Revisions the page already held.
     pub present: u64,
+    /// Those of them whose text was erased here.
+    #[serde(default, skip_serializing_if = "none")]
+    pub erased: u64,
     /// Whether the page's own newest revision was restored on top.
     pub restored: bool,
 }
@@ -323,29 +423,42 @@ pub async fn run_import_then<S: IngestStore, H: ImportHost<S>>(
     let mut reports = Vec::new();
     let mut surrogates: BTreeMap<(String, String), String> = BTreeMap::new();
     for (i, page) in pages.into_iter().enumerate() {
-        let mut cx = store.begin().await?;
-        let outcome = import_page(
-            store,
-            pipeline,
-            host,
-            &mut cx,
-            tenant,
-            &job_attestation,
-            &page,
-            &mut surrogates,
-            now,
-        )
-        .await;
+        let mut tries = 0;
+        let (cx, outcome) = loop {
+            let mut cx = store.begin().await?;
+            let outcome = import_page(
+                store,
+                pipeline,
+                host,
+                &mut cx,
+                tenant,
+                &job_attestation,
+                &page,
+                &mut surrogates,
+                now,
+            )
+            .await;
+            if !matches!(outcome, Ok(PageOutcome::Changed)) || tries == CHANGED_TRIES {
+                break (cx, outcome);
+            }
+            store.rollback(cx).await?;
+            // Those minted in the unit of work went with it: a later page would name an
+            // actor with no record. Those of the pages before are found in the store again.
+            surrogates.clear();
+            tries += 1;
+        };
         match outcome {
             Ok(PageOutcome::Created {
                 page_id,
                 revisions,
                 present,
+                erased,
             }) => {
                 store.commit(cx).await?;
                 counts.created += 1;
                 counts.revisions += revisions;
                 counts.present += present;
+                counts.erased += erased;
                 reports.push(PageReport {
                     ns: page.ns,
                     title: page.title.clone(),
@@ -353,6 +466,7 @@ pub async fn run_import_then<S: IngestStore, H: ImportHost<S>>(
                     created: true,
                     revisions,
                     present,
+                    erased,
                     restored: false,
                 });
             }
@@ -360,12 +474,14 @@ pub async fn run_import_then<S: IngestStore, H: ImportHost<S>>(
                 page_id,
                 revisions,
                 present,
+                erased,
                 restored,
             }) => {
                 store.commit(cx).await?;
                 counts.merged += 1;
                 counts.revisions += revisions;
                 counts.present += present;
+                counts.erased += erased;
                 counts.restored += u64::from(restored);
                 reports.push(PageReport {
                     ns: page.ns,
@@ -374,11 +490,21 @@ pub async fn run_import_then<S: IngestStore, H: ImportHost<S>>(
                     created: false,
                     revisions,
                     present,
+                    erased,
                     restored,
                 });
             }
-            Ok(PageOutcome::Rejected(reason)) => {
+            Ok(left @ (PageOutcome::Rejected(_) | PageOutcome::Changed)) => {
                 store.rollback(cx).await?;
+                surrogates.clear();
+                let reason = if let PageOutcome::Rejected(reason) = left {
+                    reason
+                } else {
+                    format!(
+                        "`{}` (ns {}) was changed each time its revisions were to be written",
+                        page.title, page.ns
+                    )
+                };
                 counts.rejected += 1;
                 let r = Reject {
                     line: i + 1,
@@ -442,15 +568,23 @@ enum PageOutcome {
         page_id: u64,
         revisions: u64,
         present: u64,
+        erased: u64,
     },
     Merged {
         page_id: u64,
         revisions: u64,
         present: u64,
+        erased: u64,
         restored: bool,
     },
     Rejected(String),
+    /// The page changed between its reading and its writing; nothing is written.
+    Changed,
 }
+
+/// How often a page that changed while it was being imported is imported from the start
+/// before it is left out.
+const CHANGED_TRIES: u32 = 8;
 
 /// Writes one page's revisions, in timestamp order, creating the page or merging into
 /// the one its title names. The revisions are decided one after another, from what the
@@ -480,6 +614,9 @@ async fn import_page<S: IngestStore, H: ImportHost<S>>(
     let held = host
         .existing(store, cx, tenant, page.ns, &page.title)
         .await?;
+    let gone = host
+        .erased_before(store, cx, tenant, page.ns, &page.title)
+        .await?;
 
     let (key, page_id, mut model, mut newest_held) = match &held {
         Some(h) => (
@@ -492,15 +629,14 @@ async fn import_page<S: IngestStore, H: ImportHost<S>>(
     };
     let mut written = 0u64;
     let mut present = 0u64;
+    let mut erased = 0u64;
     let mut last_written_time = None;
     let mut block: Vec<(Request, RawRecord)> = Vec::new();
     for r in revisions {
-        if let Some(h) = &held
-            && h.revisions
-                .iter()
-                .any(|held| held.time == r.time && held.sha1 == r.sha1)
-        {
+        let of_page = held.as_ref().map_or(&[][..], |h| &h.revisions[..]);
+        if let Some(how) = present_as(r, of_page, &gone) {
             present += 1;
+            erased += u64::from(how == Present::Erased);
             continue;
         }
         let actor = match &r.author {
@@ -555,11 +691,17 @@ async fn import_page<S: IngestStore, H: ImportHost<S>>(
         written += 1;
         last_written_time = Some(r.time);
         // A write the newest held revision no longer leads.
-        if newest_held.is_some_and(|t| t < r.time) {
+        if newest_held.is_some_and(|t| second(t) < second(r.time)) {
             newest_held = None;
         }
     }
     let Some(h) = held else {
+        if block.is_empty() {
+            return Ok(PageOutcome::Rejected(format!(
+                "`{}` (ns {}): the text of each of its revisions was erased here",
+                page.title, page.ns
+            )));
+        }
         // A new page's ID is the tenant's next, and its records are keyed by it
         // (10 §3.1). A page of one revision leaves that to the write, as a record with
         // no key; one of several takes the ID first, for all of them.
@@ -576,8 +718,23 @@ async fn import_page<S: IngestStore, H: ImportHost<S>>(
             page_id: page_id.unwrap_or_default(),
             revisions: written,
             present,
+            erased,
         });
     };
+    if !block.is_empty() {
+        match host.at_write(store, cx, tenant, &h).await? {
+            AtWrite::Unchanged => {}
+            AtWrite::Changed => return Ok(PageOutcome::Changed),
+            AtWrite::Hidden if newest_held.is_none() => {}
+            AtWrite::Hidden => {
+                return Ok(PageOutcome::Rejected(format!(
+                    "`{}` (ns {}): its current text is hidden, and these older revisions \
+                     would have it written again",
+                    page.title, page.ns
+                )));
+            }
+        }
+    }
     // The newest revision by timestamp becomes the current one (0008 A48): when the
     // file's revisions all went behind the one the page already had, that one is appended
     // again, by the job.
@@ -616,6 +773,7 @@ async fn import_page<S: IngestStore, H: ImportHost<S>>(
         page_id: h.page_id,
         revisions: written,
         present,
+        erased,
         restored,
     })
 }

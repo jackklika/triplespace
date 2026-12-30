@@ -1,8 +1,8 @@
 # 0119. The shared cache in Valkey
 
-- **Status:** Accepted with proposed amendment (A12, A13)
+- **Status:** Accepted
 - **Date:** 2026-12-13
-- **Updated:** 2026-12-29 (A15)
+- **Updated:** 2026-12-29 (A17)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0014](0014-caches-and-search.md), [0033](0033-backend-stack.md), [0056](0056-security-model.md), [0057](0057-web-tier.md)
 
@@ -216,5 +216,23 @@ Replaced text: 03 §9.6; 03 §12.1.
 - **Source:** Direct: Claude, while building the completion of 0126, 2026-12-29; unconfirmed
 - **Change:** amends §4
 - **Summary:** An erasure queues `suggest:{tenant}` when it reaches an entity or a page, once however many it reached, where A11 had it queue the tag for an entity alone. A11 gave as its reason that a page's erasure changes no title a list holds; an erasure of a page whole takes its title, and a suggestion list holds the titles of the pages that begin with what was typed. 0126's battery, run with L1 on, erased a page that a job had imported and found its title still in a kept list, which nothing queued would delete and which a reader would have been answered with for the rest of its 60 seconds. The tag is queued for every erasure that reaches a page, a comment's or a revision's text included, and not only for one that takes a title: the erasure's list of subjects does not say which it was, and the cost is one more pattern in a scan that deletes lists a minute old at most. Built in `triplespace-projections` (`erasure`), and held by the battery's test of a job's records. Chapter text: 03 §9.6 step 2.
+
+Replaced text: 03 §9.6.
+
+### A16. A read restriction reaches the suggestion lists, by the L0 epoch and their tag
+
+- **Date:** 2026-12-29
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-29; unconfirmed
+- **Change:** extends §4; amends §6
+- **Summary:** A `read` restriction on a page, an entity, a set, a namespace, a graph or the tenant queues `suggest:{tenant}`, where A11 and A15 had only an erasure queue it. The restriction makes every list kept before it unreachable, and L1 kept the list with the hidden title or terms until its 60 seconds passed. The deletion of one page or entity did not make them unreachable, since it is in no reader's index (A9), so a list's `{vis}` takes the tenant's L0 epoch, as `th:` and `tp:` do, in place of its visibility epoch. Decided in 0126 A52. Chapter text: 03 §9.4; 03 §9.6 step 2.
+
+Replaced text: 03 §9.4.
+
+### A17. An erasure moves the epoch in a suggestion list's key
+
+- **Date:** 2026-12-29
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-29; unconfirmed
+- **Change:** amends §6
+- **Summary:** An erasure makes every suggestion list of its tenant unreachable in its own unit of work, since it moves the tenant's L0 epoch (0014 A52), which A16 put in the lists' keys. Until now nothing an erasure moved was in such a key, so a list kept before one still answered with what was erased until L1's consumer had read the `suggest:` tag of A11 and A15 (0126 Q17); the tag is still queued, so that the bytes leave memory. The epoch in the key is the one the reader's index was read under, which the request reads before it looks in L1, so a list computed after an erasure is never kept under a key from before it that is still asked for, and the route sends no query for the epoch. The form of the key and the pattern the tag deletes by are unchanged: `-{epoch}`, or `h` and the hash of the index with the epoch. Lists kept with the visibility epoch when a server is upgraded lapse within their 60 seconds. Decided in 0126 A56. Chapter text: 03 §9.4, §9.6 step 2, §12.1.
 
 Replaced text: 03 §9.6.

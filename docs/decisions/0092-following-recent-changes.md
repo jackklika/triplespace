@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-10-26
-- **Updated:** 2026-12-22 (A19)
+- **Updated:** 2026-12-29 (A20)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0011](0011-logs.md), [0022](0022-federation.md), [0024](0024-subsidiary-accounts.md), [0027](0027-preferences-and-portability.md), [0040](0040-instance-prerogatives.md), [0067](0067-proposals.md), [0085](0085-settings-and-preferences.md), [0088](0088-external-identity-providers.md), [0091](0091-one-wikibase-adapter.md)
 
@@ -271,3 +271,12 @@ Replaced text: 05 §5.7.
 - **Summary:** A follower's pass that fails records what the wiki last said of its own lag, by itself, beside the position it leaves as it was. A17 has it written with each position, so a pass that the database's lag stopped at its first read wrote nothing, and `GET /provider/{code}/mirror` went on reporting what an earlier pass had been told, such as that the follower was reading on. The calls made: (1) it is recorded whichever read failed and whatever the failure, where the wiki had refused a request for lag and not since answered one that asked; a pass the wiki told nothing of lag leaves the column alone. (2) It is an update of the follower's row that leaves `updated`, which says when the position was saved (A15); `at` says when the wiki said it. A follower with no row yet gets none, and one with no position still has `follow` null, so there the command's error alone says it. (3) A database whose lag the wiki does not give (A18 (4)) is kept as `db` with `lag`, `host` and `seconds` null, not with the service's figures; `lag` may now be null in the response, as it is for any refusal that gives no figure, which was kept as 0. (4) A question about the database that fails, rather than going unanswered, is still the read's error at once, and is kept the same way. (5) The `follow` command prints what the wiki said when it fails too. Chapter text: 05 §5.7.
 
 Replaced text: 05 §5.7.
+
+### A20. A follower drops the day's rejects an erasure took
+
+- **Date:** 2026-12-29
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-29; unconfirmed
+- **Change:** amends §3
+- **Summary:** A run reopens the day's job where the last one left it, but for its rejects where an erasure took them from the follower's row (0126 A58). The row counts such erasures (`rejects_taken`); a running follower reads the count, with the row locked, in each unit of work that saves its jobs (A10), and before it finishes a day (A8), and where the count moved it drops the rejects it holds in memory, of the open day and of the one still compacting. How many were rejected stands, so a day's `job/finish` may count more than its `job/rejected-lines` lists. Changed: 05 §5.7; 03 §4.12.
+
+Replaced text: none.

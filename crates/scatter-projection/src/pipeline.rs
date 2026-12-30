@@ -389,11 +389,12 @@ impl<B: Backend> Pipeline<B> {
         self.apply_loaded_many(backend, cx, records, budget).await
     }
 
-    /// [`Self::apply_inline_many`] for a load into a partition nothing else writes, as
-    /// several units of work at once write a bootstrap load's blocks (0013 A82): no
-    /// record's composition can have been left behind there, so the right to compose
-    /// the partition is neither needed nor taken, and the units do not wait on each
-    /// other for it.
+    /// [`Self::apply_inline_many`] for records that follow a load's own in a partition the
+    /// load holds, as several units of work at once write a bootstrap load's blocks (0013
+    /// A82, A132): no record's composition can have been left behind before them, so the
+    /// right to compose the partition is neither needed nor taken, and the units do not wait
+    /// on each other for it. Records that follow another writer's are
+    /// [`Self::apply_inline_many`]'s.
     ///
     /// # Panics
     ///
@@ -672,6 +673,8 @@ impl<B: Backend> Pipeline<B> {
     /// record was written. Records one transaction appended to several partitions share
     /// an `appended_at`, and replay in the order the group lists their partitions: the
     /// caller lists a partition before those whose records depend on it.
+    /// The views are emptied in one unit of work ([`Backend::begin_rebuild`]) and filled in
+    /// many, so a rebuild that stops leaves them short of the log.
     /// Returns each partition's progress, in the order replayed.
     pub async fn rebuild_grouped<S: LogStore>(
         &self,
@@ -680,7 +683,7 @@ impl<B: Backend> Pipeline<B> {
         groups: &[Vec<u64>],
         batch: usize,
     ) -> Result<Vec<(u64, Progress)>, ProjectionError> {
-        let mut cx = backend.begin().await?;
+        let mut cx = backend.begin_rebuild().await?;
         for &partition in groups.iter().flatten() {
             for p in &self.projections {
                 p.reset(&mut cx, partition)
@@ -695,6 +698,19 @@ impl<B: Backend> Pipeline<B> {
             }
         }
         backend.commit(cx).await?;
+        self.catch_up_grouped(backend, store, groups, batch).await
+    }
+
+    /// Catches every projection up to the heads of `groups`, from where each stands and in
+    /// the order [`Self::rebuild_grouped`] replays them in: its replay, and what a caller
+    /// runs again for the partitions that were written to while it ran.
+    pub async fn catch_up_grouped<S: LogStore>(
+        &self,
+        backend: &B,
+        store: &S,
+        groups: &[Vec<u64>],
+        batch: usize,
+    ) -> Result<Vec<(u64, Progress)>, ProjectionError> {
         let mut out = Vec::new();
         for group in groups {
             if let [partition] = group.as_slice() {
@@ -709,9 +725,9 @@ impl<B: Backend> Pipeline<B> {
         Ok(out)
     }
 
-    /// Replays freshly reset partitions together, always applying next the pending record
-    /// with the lowest `(appended_at, position in the group, offset)`, `batch` records per
-    /// unit of work.
+    /// Replays partitions together, each from where its projections stand, always applying
+    /// next the pending record with the lowest `(appended_at, position in the group,
+    /// offset)`, `batch` records per unit of work.
     async fn replay_merged<S: LogStore>(
         &self,
         backend: &B,
@@ -727,19 +743,26 @@ impl<B: Backend> Pipeline<B> {
             progress: Progress,
         }
         let mut cursors = Vec::with_capacity(group.len());
+        let mut cx = backend.begin().await?;
         for &partition in group {
             let head = store.head(partition).await?.size;
+            let mut positions = BTreeMap::new();
+            for p in &self.projections {
+                let applied = backend.applied(&mut cx, p.name(), partition).await?;
+                positions.insert(p.name(), applied);
+            }
             cursors.push(Cursor {
                 partition,
-                next: 0,
+                next: positions.values().copied().min().unwrap_or(head),
                 pending: None,
-                positions: self.projections.iter().map(|p| (p.name(), 0)).collect(),
+                positions,
                 progress: Progress {
                     head,
                     ..Progress::default()
                 },
             });
         }
+        backend.rollback(cx).await?;
         let batch = batch.max(1);
         loop {
             let mut cx = backend.begin().await?;
@@ -832,6 +855,12 @@ impl<B: Backend> Pipeline<B> {
         }
         backend.rollback(cx).await?;
         Ok(out)
+    }
+
+    /// The projections' names.
+    #[must_use]
+    pub fn names(&self) -> Vec<&'static str> {
+        self.projections.iter().map(|p| p.name()).collect()
     }
 
     /// The steps present, in order.

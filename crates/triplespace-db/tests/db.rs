@@ -436,6 +436,64 @@ async fn the_public_role_cannot_read_accounts_through_the_parent() {
     assert_eq!(insert_as(role::SERVER, 7).await.unwrap(), 1);
 }
 
+/// 03 §9.10; 0126 A66: an erasure once gave the record of a setting, a link, a binding, a
+/// login or an uploaded version a row of `view.activity`, which lists acts alone. The
+/// migration deletes such a row and no other: not an erased edit's, and not a row whose
+/// record has lost nothing.
+#[tokio::test]
+async fn the_activity_table_keeps_the_rows_of_acts_alone() {
+    if skipped() {
+        return;
+    }
+    let mut client = fresh().await;
+    migrator().apply(&mut client).await.unwrap();
+    let mut log = PgLog::new(client);
+    log.create_partition(7, Segments::new(4).unwrap())
+        .await
+        .unwrap();
+    let client = log.into_inner();
+    let records = [
+        ("scatter:v0/config", 1_i16),
+        ("scatter:v0/link-account", 7),
+        ("scatter:v0/binding", 7),
+        ("scatter:v0/login", 7),
+        ("scatter:v0/upload", 1),
+        ("scatter:v0/changeset", 7),
+        ("scatter:v0/logevent", 1),
+        ("scatter:v0/changeset", 0),
+    ];
+    for (offset, (payload, erased)) in (0_i64..).zip(records) {
+        client
+            .execute(
+                "INSERT INTO log.record (partition, \"offset\", appended_at, payload_type, \
+                 commitment, header, leaf, body, erased) VALUES (7, $1, 0, $2, '', '', '', '', $3)",
+                &[&offset, &payload, &erased],
+            )
+            .await
+            .unwrap();
+        client
+            .execute(
+                "INSERT INTO view.activity (tenant, time, partition, \"offset\", kind, source) \
+                 VALUES ('t', now(), 7, $1, 'erased', 'log')",
+                &[&offset],
+            )
+            .await
+            .unwrap();
+    }
+    client
+        .batch_execute(include_str!("../migrations/0095_activity_acts_alone.sql"))
+        .await
+        .unwrap();
+    let left: Vec<i64> = client
+        .query("SELECT \"offset\" FROM view.activity ORDER BY 1", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(left, [5, 6, 7]);
+}
+
 /// 0013 §4, A101: the public role finds a request's caller through `ops.caller_session`
 /// and `ops.caller_key`, and still may not read the tables they read; a session whose bot
 /// password was revoked is ended by the lookup; a wrong secret finds nothing.
@@ -1064,4 +1122,80 @@ async fn the_signing_key_migration_keeps_the_first_registrant() {
         .map(|r| r.get(0))
         .collect();
     assert_eq!(indexes, ["signing_key_one_owner", "signing_key_pkey"]);
+}
+
+/// 0126 §1, §2 (A57): the migration that has erasures take what the projections' queue
+/// holds does so for the erasures made before it. A row the worker has given up on would
+/// otherwise keep an erased title, or an error that quotes one, until an operator acts. A
+/// tenant that erased nothing keeps its rows, and so does a row that only waits; applied
+/// again it changes nothing.
+#[tokio::test]
+async fn a_migration_takes_what_an_earlier_erasure_left_in_the_queue() {
+    if skipped() {
+        return;
+    }
+    let mut client = fresh().await;
+    migrator().apply(&mut client).await.unwrap();
+    client
+        .batch_execute(
+            "INSERT INTO view.activity (tenant, time, partition, \"offset\", kind, source, log_type)
+             VALUES ('erased', now(), 1, 9, 'log', 'pages', 'erase'),
+                    ('other', now(), 2, 9, 'log', 'pages', 'move');
+             INSERT INTO ops.projection_work
+                    (projection, tenant, partition, \"offset\", key, attempts, last_error)
+             SELECT p, t, 1, 7, k, a, e
+               FROM (VALUES ('erased'), ('other')) AS t (t),
+                    (VALUES ('report', 'title:0:Given up', 9, 'met Given up'),
+                            ('report', 'category:Given up', 2, 'met Given up'),
+                            ('report', 'title:0:Waiting', 0, NULL),
+                            ('report', 'page:4', 9, 'met Given up'),
+                            ('entity', 'Q4', 9, 'met Given up')) AS r (p, k, a, e);",
+        )
+        .await
+        .unwrap();
+    let rows = async |client: &Client| -> Vec<String> {
+        client
+            .query(
+                "SELECT concat_ws(' | ', tenant, projection, key, attempts, last_error)
+                   FROM ops.projection_work ORDER BY 1",
+                &[],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get(0))
+            .collect()
+    };
+    let other = [
+        "other | entity | Q4 | 9 | met Given up",
+        "other | report | category:Given up | 2 | met Given up",
+        "other | report | page:4 | 9 | met Given up",
+        "other | report | title:0:Given up | 9 | met Given up",
+        "other | report | title:0:Waiting | 0",
+    ];
+    let gone = "the text of this error went with an erasure";
+    let mut expected = vec![
+        format!("erased | entity | Q4 | 9 | {gone}"),
+        format!("erased | report | page:4 | 9 | {gone}"),
+        "erased | report | tenant | 0".to_string(),
+        "erased | report | title:0:Waiting | 0".to_string(),
+    ];
+    expected.extend(other.map(String::from));
+    let sql = include_str!("../migrations/0093_erased_queues.sql");
+    for _ in 0..2 {
+        client.batch_execute(sql).await.unwrap();
+        assert_eq!(rows(&client).await, expected);
+    }
+
+    // A takedown in a mirror reaches every tenant, whose composition reads the mirror.
+    client
+        .batch_execute(
+            "INSERT INTO view.mirror_hold (partition, entity_id, \"offset\", held_at)
+             VALUES (3, 'XDQ21', 4, now())",
+        )
+        .await
+        .unwrap();
+    client.batch_execute(sql).await.unwrap();
+    let left = rows(&client).await;
+    assert!(!left.iter().any(|r| r.contains("Given up")), "{left:#?}");
 }

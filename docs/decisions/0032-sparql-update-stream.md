@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-27
-- **Updated:** 2026-12-26 (A25)
+- **Updated:** 2026-12-29 (A26)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0002](0002-source-graphs-and-mass-ingest.md), [0004](0004-identity-clusters-and-equivalence.md), [0006](0006-log-integrity-and-erasure.md), [0018](0018-tenants.md), [0022](0022-federation.md), [0024](0024-subsidiary-accounts.md), [Wikibase contract](../api/wikibase-compat.md)
 
@@ -315,3 +315,11 @@ Replaced text: 02 §6.3, the paragraphs on the consumer and the store.
 - **Change:** extends §2, §4
 - **Summary:** A fill of a tenant's stream has a second pass, after the tenant's own entities: the shared entities that the tenant hides from an anonymous reader and holds no row of, each recorded with an overlay that shows nothing, as when a change of one is applied. A fill empties the tenant's overlays, and the first pass walks only the tenant's own rows, so after a fill a mirrored entity hidden by its own restriction, its set's, its namespace's or its graph's had no overlay, and the provider's next change to it went out in the tenant's stream. The fill of 0118 A11, which a namespace's or a graph's restriction queues, was the common way to it. `ops.tenant_epoch.fill_shared` says which pass a fill under way is in. The candidates are read from the reader's index of what is hidden, and each is decided by its chain; a tenant that hides no entity has no second pass. A review of the branch found the gap. Chapter text: 03 §4.11; 09 §9.7.
 
+### A26. A hidden entity leaves the stream before the restriction is answered, with what held something of it
+
+- **Date:** 2026-12-29
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-29; unconfirmed
+- **Change:** amends §5
+- **Summary:** A `read` restriction on an entity or on a set withdraws the entity from the stream in the unit of work that applies it, as an erasure does (A23), and with it each entity whose public form held something of it: in that unit of work, one an inverse rule had projected its statement onto; in the composition that follows its commit and precedes its answer (03 §6.2), the other members of its cluster. A20 had the consumer do it for the hidden entity, so `GET /updates` answered with what was hidden until the worker ran, and it was never done for the others: their next deltas took the statement out, and the stored ones went on naming the hidden entity, or holding what a hidden member of the cluster said, for the retention window. The consumer still runs afterwards and inserts what is public of each. A restriction that reaches more than 1,000 entities begins a new epoch in place of a delta for each. A tenant whose stream could hold such rows from an earlier restriction begins a new epoch when migration `0092_stream_hidden` runs. Decided in 0126 A49 and A51. Chapter text: 02 §6.3; 03 §4.11; 09 §9.7.
+
+Replaced text: 02 §6.3; 03 §4.11.

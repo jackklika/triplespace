@@ -13,6 +13,7 @@ use scatter_log::hash::Hash;
 use scatter_log::header::Header;
 use scatter_log::record::Record;
 use scatter_log::store::{Appended, Draft};
+use scatter_log::tree::Frontier;
 use scatter_projection::Backend;
 use scatter_wikibase_changeset::MatchKey;
 use scatter_wikibase_model::id::EntityId;
@@ -164,16 +165,44 @@ pub trait IngestStore: Backend {
     }
 
     /// Whether a bootstrap load may write several blocks at once, each in a unit of work
-    /// of its own (0013 §9, A82): whether [`Self::write_sealed`] and
-    /// [`Self::advance_partition`] are implemented and units of work run concurrently. The
-    /// default is `false`, and a load then writes one block at a time.
+    /// of its own (0013 §9, A82): whether [`Self::share_partition`], [`Self::frontier`],
+    /// [`Self::write_sealed`] and [`Self::advance_partition`] are implemented and units of
+    /// work run concurrently. The default is `false`, and a load then writes one block at a
+    /// time.
     fn concurrent_blocks(&self) -> bool {
         false
     }
 
+    /// Takes a partition for a block of a bootstrap load until the unit of work ends, beside
+    /// the load's other blocks (0013 §9, A132): [`Self::lock_partition`], and so every other
+    /// writer, waits for the blocks that hold it so, and a block that asks after a writer
+    /// that waits waits for that writer. Only for a store whose
+    /// [`Self::concurrent_blocks`] is `true`; the default refuses.
+    fn share_partition(
+        &self,
+        cx: &mut Self::Cx,
+        partition: u64,
+    ) -> impl Future<Output = Result<(), IngestError>> + Send {
+        let _ = (cx, partition);
+        async { Err(IngestError::Adapter(NOT_CONCURRENT.into())) }
+    }
+
+    /// The right edge of the tree over a partition's first `size` records, from which a load
+    /// folds on after another writer's records (0013 §9, A132). Only for a store whose
+    /// [`Self::concurrent_blocks`] is `true`; the default refuses.
+    fn frontier(
+        &self,
+        cx: &mut Self::Cx,
+        partition: u64,
+        size: u64,
+    ) -> impl Future<Output = Result<Frontier, IngestError>> + Send {
+        let _ = (cx, partition, size);
+        async { Err(IngestError::Adapter(NOT_CONCURRENT.into())) }
+    }
+
     /// Writes a block a bootstrap load has sealed at offsets it assigned, with the tree
     /// nodes its leaves complete, which the load folded in order (0013 §9, A82). Takes no
-    /// lock on the partition and leaves its next offset alone: the load moves it with
+    /// lock on the partition's row and leaves its next offset alone: the load moves it with
     /// [`Self::advance_partition`] once every earlier block has committed. Only for a
     /// store whose [`Self::concurrent_blocks`] is `true`; the default refuses.
     fn write_sealed(
@@ -480,8 +509,9 @@ pub trait IngestStore: Backend {
         }
     }
 
-    /// Those of `keys` that are held in `partition` (01 §5.4; 0006 A66): keys of a mirror
-    /// that an operator's takedown erased, which no sync writes until they are released.
+    /// Those of `keys` that are held in `partition` (01 §5.4; 0006 A66; 0126 A64): keys of a
+    /// mirror or of a tenant's entity source that a takedown erased, which nothing writes
+    /// until they are released.
     /// The default holds none.
     fn held(
         &self,

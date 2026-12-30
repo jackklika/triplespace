@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-26
-- **Updated:** 2026-12-28 (A130)
+- **Updated:** 2026-12-30 (A135)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0004](0004-identity-clusters-and-equivalence.md), [0007](0007-actor-identity.md), [0009](0009-keyed-entity-types-and-domain.md), [0014](0014-caches-and-search.md)
 
@@ -143,6 +143,7 @@ PostgreSQL is already part of the deployment stack, and the only question the st
 - **Q10. A `NULL` tenant in a key.** *Settled by A11.*
 - **Q11. The accounts partition read through `log.record`.** *Settled by A98.*
 - **Q12. A redirected key's kept record.** *Settled by A114.*
+- **Q13. What an instance answers while a rebuild runs, and after one that stops.** *Settled by A133.*
 
 ## References
 
@@ -1215,3 +1216,48 @@ Replaced text: 03 §4.5; 19 §2.3.
 - **Summary:** An erasure queues the tables of `private` it updated or deleted rows of, as it queues those of `log` and `view`, and the accounts service's role vacuums them. 0126 §2 asks that the VACUUM queue cover `private`: the row an erasure deletes there, a binding's or a login's, keeps the erased name in its old version until a vacuum, and waited for autovacuum. What is decided here is who vacuums. The public API's role has no privilege on `private` (§4), and `MAINTAIN` would be its first, so the grant goes to `ts_accounts`, which already updates and deletes every row of the schema, and the server runs a second worker on the accounts service's pool. Each worker reads only the queue's rows for its own schemas, under an advisory lock of its own, so the public API's worker neither fails on a table it may not vacuum nor deletes the row as that of a table dropped since. A table of `private` that the erasing transaction wrote to for another reason is queued with the rest, as `log.partition` is: the caller's session, which the transaction of an authenticated request touches. Migration `0089_private_vacuum`. Chapter text: 01 §5.2; 03 §1.2.
 
 Replaced text: 01 §5.2.
+
+### A131. Records written together are replayed in the order their partitions depend on
+
+- **Date:** 2026-12-30
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-30; unconfirmed
+- **Change:** amends §7
+- **Summary:** Among records of one append time, a rebuild replays a partition before those whose records depend on it, and tells which that is from the partitions' names: the instance's before every tenant's, and among those of each the settings, the accounts, the `log`, what was loaded (mirrors, entity sources) and what was made here. A116 gave that order to some of the instance's partitions and left the rest to the order of their IDs, which are random. Where a tenant's `pages` had the smaller ID than its `log`, a page moved away and then back over the redirect it had left stopped the rebuild: the move was replayed before the deletion of the redirect, and two pages held one title. 0126 A64 had put a tenant's sources last, for a load's start in the `log`; they now stand where the instance's mirrors do, after the `log` still, so one rule covers both. The chapter said that a pre-pass over the ACLs kept the title index safe from any order; there was none. It also said that large tables are rebuilt aside and swapped in, which is designed and not built: the views are emptied first, and a rebuild that stops leaves them short of the log, with every tenant answered 421 where it stopped early. The command could not then be run again: it read the farm from the views it had emptied and answered that the database held no instance, so it reads it from the log now, as `status` does. Its error says what state it left, which partitions are behind, and what to run, and a restore's says to restore again. Whether the old views should stand until the replay succeeds is Q13. Chapter text: 03 §6.1.
+
+Replaced text: 03 §6.1.
+
+### A132. A bootstrap load lets other writers in between its blocks
+
+- **Date:** 2026-12-30
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-30; unconfirmed
+- **Change:** amends §9 (A82, A83)
+- **Summary:** The blocks of a bootstrap load hold the partition by an advisory lock they share, taken before a block is given its offsets, and every append takes the same lock alone, in the statement that locks the partition's row. A82 had the blocks lock nothing, there being, it took, no other writer. There is one: a takedown (0126 A71), or a fetch of one entity, while a load of hours runs. Its record took an offset a block in flight had been given: in each of three runs of the test the load stopped, by a deadlock Postgres broke or by two records at one offset, and a deadlock can end the takedown instead. The row's own lock cannot order them: a block's records reference the row, and Postgres lets one reference after another pass a transaction that waits to lock it. With the lock, a writer waits for the blocks in flight and no longer, the next block waits for it and takes up the offsets and the tree where it left them, and the load goes on. The load leaves out the held entities (0126 A71) and each entity another writer wrote since the load began, whose state was read from upstream after the dump was made; a sync's version cursor does as much. One block at a time had taken no notice of either, and wrote the dump's state after the later one. A block after another writer's records composes what that writer left uncomposed, as an append does (0083 A9). Why the append takes both locks: a lock that only some writers took would leave the others to the row's. It costs no round trip. The alternative was for the load to stop where another writer had been, and for its rerun to go on as a sync, which is far slower for what is left of a large dump. Each block costs three small queries more, whatever its size. Chapter text: 03 §2.1; 05 §3.8.
+
+Replaced text: none.
+
+### A133. While a rebuild has not finished the views, nothing is served from them and nothing works on them
+
+- **Date:** 2026-12-30
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-30; unconfirmed
+- **Change:** amends §7
+- **Summary:** A rebuild marks the views as not whole in the transaction that empties them, and takes the mark away once every partition is replayed and the cache epoch bumped. While the mark stands, no request finds a tenant and the 421 that would follow is answered as 503 with `Retry-After`; no unit of work opens but the rebuild's own; the server's background work waits; and every command that reads the views refuses and names `triplespace rebuild`. It settles Q13 with its option (b). A131 took what a rebuild leaves for an outage, and it is a leak as well: the records that hide a revision, delete a page or restrict a namespace are in the tenant's `log` and those that made it in `pages`, so a server beside a rebuild, or after one that stopped, showed anyone what had been hidden. Catching up afterwards did not repair it, since it goes partition by partition, and a hiding applied to a row not made yet hides nothing, then or later. A review found five hidden revisions public that way. Of the other options, (a), to tell the operator to stop the server, leaves the leak to a sentence in a manual; (c), one transaction for the whole replay, fits a small instance only; and (d), a second schema swapped in, would close the leak too, and remains the way to shorten the outage, which this does not. Four choices are made here. The mark is read in the statement that reads the tenants, so that there is no request it is not asked for and none that pays for it. A mark carries the name of its rebuild: where a second begins while a first is at work, the first stops at its next batch and cannot declare the second's views whole. Streams, exports and dumps, which read for longer than a request takes, ask again before each part they send. And a backup, which is the log and no view, is taken in any state, for which the backup key set is read from the log. What it does not close: a request that found its tenant before the views were emptied and reads on after can miss a restriction, for as long as that request takes; and a rebuild that an earlier version left unfinished set no mark, so run one again after such a stop. Migration `0097_rebuild_mark`. Chapter text: 03 §6.1; 18 §1.2; 20 §2.2.
+
+Replaced text: 03 §6.1.
+
+### A134. A rebuild waits for what was open before it, and calls the views whole only where none is behind the log
+
+- **Date:** 2026-12-30
+- **Source:** Direct: Claude, while building the fixes of the second 2026-12-30 review of 0126's branch, 2026-12-30; unconfirmed
+- **Change:** amends §7 (A133)
+- **Summary:** Every unit of work, and every other transaction that appends to the log or deletes by what the views name, shares one advisory lock until it ends, and a rebuild takes it alone before it sets the mark and empties the views. A133 let no unit of work open under the mark and said nothing of those open already: one of them waited on the rows the rebuild was deleting, went on beside the replay, and was not in the finished views. The review lost ten of twelve group changes that had been answered 200, permissions taken away among them, with nothing reported behind; an erased text stayed in three tables and was found by an anonymous search. The lock is tried for in the round trip of the `BEGIN` and before the mark is read, in a statement of its own, so that the mark is read as it is once the lock is held. It is never waited for, since a unit of work can be opened inside another that the rebuild waits for, and the two would then wait for each other. Postgres refuses such a try as soon as the rebuild is in the queue, so what is refused then is answered as under the mark. The rebuild says what it waits for after five seconds and gives up after ten minutes with nothing emptied: a transaction that never ends is the operator's to end, and one that is work should not be killed for a rebuild. As a second guard, for a server of an older release that takes no lock, the rebuild compares every view with its partition's head before it takes the mark away, applies what is missing and compares again, and after three rounds ends with an error and leaves the mark. The rest follows from the mark being an ordinary state to be in. `provision`, which ended at the first pass it was refused and was given up by systemd within a second, and the other commands that run until they are stopped, wait for a rebuild and go on. An erasure and a takedown that had committed were answered 500 where the step after the commit was refused, and are answered as done. The update script marked every commit as failed while a stopped rebuild had the instance answer 503, the commit with the cure among them; it asks `triplespace status --views` first and leaves the update for later. The alternative there, a rebuild by the new binary between its migration and its start, would run for hours unasked and again at every update. An empty unit of work takes 0.02 to 0.03 ms with one client where it took 0.02, and 0.36 to 0.52 ms with sixteen on four cores where it took 0.26 to 0.31; a read opens none. Chapter text: 03 §6.1; 18 §1.2.
+
+Replaced text: 03 §6.1.
+
+### A135. The mark of a restore is the restore's to take away
+
+- **Date:** 2026-12-30
+- **Source:** Direct: Claude, while building the fixes of the second 2026-12-30 review of 0126's branch, 2026-12-30; unconfirmed
+- **Change:** amends §7 (A133)
+- **Summary:** The mark says whether a restore set it. A restore sets it once the schema is there, before the log is loaded, and takes it away as its last step in the database, and `triplespace rebuild` refuses to take it over. Before, the mark in a restore was its rebuild's. One killed during that rebuild told the operator to run `triplespace rebuild`, which made the views, took the mark away and served an instance without its logins, sessions, settings or frozen tenants. One that succeeded took the mark away before those rows were back, so that a server already running on the database served it for that moment. Every message under such a mark now says to restore again into an empty database, as the restore's own error did. Column `restore` of `ops.rebuild`, in migration `0097_rebuild_mark`, which no release has carried yet. Chapter text: 03 §6.1.
+
+Replaced text: 03 §6.1.

@@ -28,7 +28,7 @@ use scatter_log::store::LogStore;
 use scatter_log_postgres::PgLog;
 use triplespace_projections::files::{names, scope_of};
 
-use crate::common::connect;
+use crate::common::connect_to_log;
 
 /// The list of what a bundle's records name.
 pub const LIST: &str = "blobs.txt";
@@ -395,7 +395,7 @@ pub struct VerifyBlobs {
 ///
 /// The database's or the store's failure.
 pub async fn verify_blobs(args: &VerifyBlobs) -> Result<Report> {
-    let mut client = connect(&args.database).await?;
+    let mut client = connect_to_log(&args.database).await?;
     let store = BlobStore::filesystem(&args.blob_dir)
         .with_context(|| format!("the blob store at {}", args.blob_dir.display()))?;
     // One instant for every partition.

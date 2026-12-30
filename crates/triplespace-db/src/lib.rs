@@ -16,7 +16,8 @@
 //!   query that runs too long or whose caller has gone;
 //! - [`lease`]: one connection per pool for each request, which its units of work share;
 //! - [`routing`]: read-your-writes across replicas by LSN (0013 §7);
-//! - [`projection_state`]: `ops.projection_state`, how far each projection has replayed.
+//! - [`projection_state`]: `ops.projection_state`, how far each projection has replayed;
+//! - [`rebuild`]: `ops.rebuild`, the mark of a rebuild that has not finished.
 //!
 //! Tests run against a real database named by `TRIPLESPACE_TEST_DATABASE_URL`.
 
@@ -27,6 +28,7 @@ pub mod ops;
 pub mod pool;
 pub mod private;
 pub mod projection_state;
+pub mod rebuild;
 pub mod routing;
 pub mod scratch;
 pub mod stores;
@@ -406,6 +408,34 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         name: "0091_signing_key_one_owner",
         sql: include_str!("../migrations/0091_signing_key_one_owner.sql"),
+    },
+    Migration {
+        name: "0092_stream_hidden",
+        sql: include_str!("../migrations/0092_stream_hidden.sql"),
+    },
+    Migration {
+        name: "0093_erased_queues",
+        sql: include_str!("../migrations/0093_erased_queues.sql"),
+    },
+    Migration {
+        name: "0095_activity_acts_alone",
+        sql: include_str!("../migrations/0095_activity_acts_alone.sql"),
+    },
+    Migration {
+        name: "0096_hidden_text",
+        sql: include_str!("../migrations/0096_hidden_text.sql"),
+    },
+    Migration {
+        name: "0097_rebuild_mark",
+        sql: include_str!("../migrations/0097_rebuild_mark.sql"),
+    },
+    Migration {
+        name: "0098_job_authority",
+        sql: include_str!("../migrations/0098_job_authority.sql"),
+    },
+    Migration {
+        name: "0099_hidden_posts",
+        sql: include_str!("../migrations/0099_hidden_posts.sql"),
     },
 ];
 

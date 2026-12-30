@@ -218,9 +218,9 @@ pub async fn by_title(
     Ok(queries::pages::by_title(db, tenant, hidden, title).await?)
 }
 
-/// The deleted pages that had a title, newest first, for a member of their deletion
-/// group: those whose chain the caller passes as `Removed` with the deletion's group among
-/// its own (09 §6.2); an absent one is left out (09 §5.3). Threads and talk pages included.
+/// The deleted pages that had a title, newest first, for those they are left to: a member
+/// of the group each is deleted for, whose credential reaches what is hidden (09 §6.2;
+/// 0126 A72); any other is left out (09 §5.3). Threads and talk pages included.
 pub async fn deleted_by_title(ctx: &Ctx, title: &PageTitle) -> Result<Vec<Page>, ApiError> {
     let tenant = &ctx.tenant.slug;
     let rows = queries::pages::deleted_by_title(ctx.db(), tenant, title).await?;
@@ -230,24 +230,10 @@ pub async fn deleted_by_title(ctx: &Ctx, title: &PageTitle) -> Result<Vec<Page>,
         let chain = triplespace_projections::acl_read::page_chain(ctx.db(), tenant, page.page_id)
             .await
             .map_err(ApiError::internal)?;
-        let who = &ctx.caller.effective;
-        match scatter_actors::read_decision(who, &chain, at) {
-            scatter_actors::ReadDecision::Absent => {}
-            scatter_actors::ReadDecision::Readable => out.push(page),
-            scatter_actors::ReadDecision::Removed { .. } => {
-                // The deletion's own group admits its members; a talk page deleted with
-                // its subject is the subject's deletion.
-                let admitted = chain.iter().any(|a| {
-                    a.read_kind == Some(scatter_actors::ReadKind::Moderation)
-                        && a.restrictions
-                            .get(scatter_actors::acl::READ)
-                            .and_then(|r| r.group.as_deref())
-                            .is_some_and(|g| who.in_group(g))
-                });
-                if admitted {
-                    out.push(page);
-                }
-            }
+        if scatter_actors::read_decision(&ctx.caller.effective, &chain, at)
+            == scatter_actors::ReadDecision::Readable
+        {
+            out.push(page);
         }
     }
     Ok(out)
@@ -278,8 +264,8 @@ pub async fn by_revid(
 
 /// The text of a page after a revision; `None` when the revision's text is not stored
 /// (withheld or erased), is hidden (0023 §5), or the revision is not the page's. Every
-/// read of a page's text by this crate comes through here, so a hidden text reaches no
-/// view, transclusion or edit base.
+/// read of a page's text by this crate comes through here but `left_text_at`, so a
+/// hidden text reaches no view, transclusion or edit base.
 pub async fn text_at(
     db: &Client,
     tenant: &str,
@@ -294,16 +280,36 @@ pub async fn text_at(
         .map(|(_, text)| text))
 }
 
-/// A page's latest text.
+/// The text of a page after a revision whose text is hidden, for `prop=revisions` to give
+/// a reader the hiding leaves it to (0126 A63). The caller has asked the viewer that
+/// ([`triplespace_projections::acl_read::Viewer::left_parts`]), says that the text is
+/// hidden, and lets no shared cache keep the answer.
+pub(crate) async fn left_text_at(
+    db: &Client,
+    tenant: &str,
+    page_id: u64,
+    revid: u64,
+) -> Result<Option<String>, ApiError> {
+    let found = triplespace_projections::pages::stored_text_at(db, tenant, revid)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(found
+        .filter(|(key, _)| *key == page_id.to_string())
+        .map(|(_, text)| text))
+}
+
+/// A page's latest text, as anyone may read it: its newest revision's that has one, which
+/// on a file's page may be older than the page's newest record, an upload
+/// ([`triplespace_projections::pages::latest_text`]). `None` where it is hidden or erased.
 pub async fn latest_text(
     db: &Client,
     tenant: &str,
     page: &Page,
 ) -> Result<Option<String>, ApiError> {
-    match page.latest_revid {
-        Some(r) => text_at(db, tenant, page.page_id, r).await,
-        None => Ok(None),
-    }
+    let page_id = i64::try_from(page.page_id).map_err(ApiError::internal)?;
+    triplespace_projections::pages::latest_text(db, tenant, page_id)
+        .await
+        .map_err(ApiError::internal)
 }
 
 /// A title as the API names one, resolved for the page namespaces: `None` when it is not a

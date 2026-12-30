@@ -6,12 +6,20 @@
 //! the comment part, to the partition the target belongs in (the tenant `log`, its
 //! `config` for graphs and the tenant, the instance `log` for blobs), with a log ID, since
 //! every ACL record projects as a log event, and runs the inline projections in the
-//! caller's unit of work. `None` retires the target's ACL.
+//! caller's unit of work. `None` retires the target's ACL. What a `read` restriction hides
+//! leaves the update stream there too (`withdraw`), and does not wait for the stream's
+//! worker.
 //!
 //! **Who may write it.** The right [`Acl::required_right`] names for the new ACL, and for
 //! the ACL it replaces or retires, so that undoing a suppression needs what doing it
 //! needed. A confidential `read` restriction may name only a group the writer is in
 //! (0056 §4).
+//!
+//! **What it is written over.** A record is the target's whole ACL, so a writer that changed
+//! a part of the one it read says which that was ([`AclWrite::over`]); [`write()`] takes the
+//! lock of the target's partition, reads again and refuses where another was written since
+//! (0023 A29). One that holds the unit of work already reads under that lock
+//! ([`current_to_write`]).
 //!
 //! **A suppression is marked** `suppress: true` in the record's attestation map: the ACL
 //! written, or for a retirement the one retired, restricts to the tenant's suppression
@@ -57,6 +65,9 @@ pub enum AclWriteError {
     /// There is no ACL to retire.
     #[error("{0} has no ACL")]
     NothingToRetire(String),
+    /// The target's ACL is no longer the one the new one was made from ([`Over::Read`]).
+    #[error("the restrictions of {0} were changed meanwhile")]
+    Changed(String),
     /// The store refused.
     #[error("store: {0}")]
     Store(String),
@@ -66,6 +77,21 @@ fn store_err(e: impl std::fmt::Display) -> AclWriteError {
     AclWriteError::Store(e.to_string())
 }
 
+/// What a new ACL is written over. An ACL record is the target's whole ACL, so one made
+/// from the ACL its writer read, a part hidden beside those hidden already, a deletion
+/// that keeps the confidential group, an undeletion that puts that group back, would lift
+/// whatever another writer had restricted since.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum Over {
+    /// Whatever stands: the new ACL is whole in itself, or was made from the one read
+    /// under the partition's lock ([`current_to_write`]).
+    #[default]
+    Any,
+    /// The ACL the writer read, or none. Another by the time of the write refuses it
+    /// ([`AclWriteError::Changed`]; 0126 A67).
+    Read(Option<Box<Acl>>),
+}
+
 /// One ACL write.
 #[derive(Debug, Clone)]
 pub struct AclWrite {
@@ -73,6 +99,8 @@ pub struct AclWrite {
     pub target: Target,
     /// The new ACL, or `None` to retire the current one.
     pub acl: Option<Acl>,
+    /// What it is written over.
+    pub over: Over,
     /// The reason, for the comment part.
     pub reason: String,
     /// The tenant's suppression group, `moderation.suppress_group`.
@@ -94,6 +122,46 @@ pub async fn current(cx: &PgCx, tenant: &str, target: &Target) -> Result<Option<
             .await?
             .pop(),
     )
+}
+
+/// Where a target's ACL records are.
+async fn partition_of(
+    store: &PgIngest,
+    cx: &mut PgCx,
+    tenant: &str,
+    target: &Target,
+) -> Result<u64, String> {
+    let (owner, graph) = match target.partition() {
+        AclPartition::TenantLog => (tenant, "log"),
+        AclPartition::TenantConfig => (tenant, "config"),
+        AclPartition::InstanceLog => ("", "log"),
+    };
+    store
+        .partition(cx, owner, graph)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("no `{graph}` partition for `{owner}`"))
+}
+
+/// The target's current ACL, for a writer that makes the new one from it in this unit of
+/// work: under the lock of the partition its records are in, so that no other ACL of the
+/// target is written before the unit commits.
+///
+/// # Errors
+///
+/// The database's, or a target whose partition does not exist.
+pub async fn current_to_write(
+    store: &PgIngest,
+    cx: &mut PgCx,
+    tenant: &str,
+    target: &Target,
+) -> Result<Option<Acl>, String> {
+    let partition = partition_of(store, cx, tenant, target).await?;
+    store
+        .lock_partition(cx, partition)
+        .await
+        .map_err(|e| e.to_string())?;
+    current(cx, tenant, target).await
 }
 
 /// Writes or retires an ACL (see the module documentation), and returns the record.
@@ -138,9 +206,21 @@ pub async fn write(
             acl.target = w.target.clone();
         }
     }
+    let partition = partition_of(store, cx, tenant, &w.target)
+        .await
+        .map_err(AclWriteError::Store)?;
+    store
+        .lock_partition(cx, partition)
+        .await
+        .map_err(store_err)?;
     let existing = current(cx, tenant, &w.target)
         .await
         .map_err(AclWriteError::Store)?;
+    if let Over::Read(read) = &w.over
+        && read.as_deref() != existing.as_ref()
+    {
+        return Err(AclWriteError::Changed(w.target.key()));
+    }
     let mut rights = Vec::new();
     if let Some(acl) = &w.acl {
         if acl.target != w.target {
@@ -165,16 +245,6 @@ pub async fn write(
         return Err(AclWriteError::Denied(r));
     }
 
-    let (owner, graph) = match w.target.partition() {
-        AclPartition::TenantLog => (tenant, "log"),
-        AclPartition::TenantConfig => (tenant, "config"),
-        AclPartition::InstanceLog => ("", "log"),
-    };
-    let partition = store
-        .partition(cx, owner, graph)
-        .await
-        .map_err(store_err)?
-        .ok_or_else(|| store_err(format!("no `{graph}` partition for `{owner}`")))?;
     let suppressed = w
         .acl
         .as_ref()
@@ -214,7 +284,36 @@ pub async fn write(
     let (record, _) = append_projected(store, pipeline, cx, partition, draft, Budget::NONE)
         .await
         .map_err(store_err)?;
+    withdraw(cx).await.map_err(AclWriteError::Store)?;
     Ok(record)
+}
+
+/// Takes what the `read` restrictions applied in this unit of work have hidden out of the
+/// update stream ([`PgCx::leaves_stream`]), in the same unit of work (02 §6.3; 03 §9.10;
+/// 0126 A51), as an erasure takes what it erased. [`write`] calls it for what a restriction
+/// changes in the appending transaction, and the commit of a composition for what the
+/// restriction changes there: a cluster, and so the body its members share (03 §6.2). Both
+/// are over before the writer is answered.
+///
+/// The work the hiding's dispatch queued stays: the worker then brings the stream to what
+/// is public, a target of an inverse rule or a member of a cluster that is not hidden
+/// itself among it.
+///
+/// # Errors
+///
+/// The database's, as text; the caller rolls back.
+pub(crate) async fn withdraw(cx: &mut PgCx) -> Result<(), String> {
+    for (tenant, ids) in cx.take_leaving() {
+        // More entities than a fill records in one unit of work, a large set's members: a
+        // new epoch in place of a delta for each.
+        if ids.len() > usize::try_from(triplespace_rdf::updates::FILL_BATCH).unwrap_or(0) {
+            triplespace_projections::rdf_work::refill(cx, &tenant).await?;
+        } else {
+            let ids: Vec<String> = ids.into_iter().collect();
+            triplespace_rdf::updates::erased(cx, &tenant, &ids).await?;
+        }
+    }
+    Ok(())
 }
 
 /// The rules for a confidential restriction (09 §4.5; 0056 §11, A18): only its group's

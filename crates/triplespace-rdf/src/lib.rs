@@ -58,6 +58,7 @@ use triplespace_projections::acl_read;
 use triplespace_projections::common::Partitions as _;
 use triplespace_projections::entities::EntityProjection;
 use triplespace_projections::read::{self, add_derived_terms, iso8601};
+use triplespace_projections::tenants::{NOT_WHOLE, whole};
 
 /// The manifest format.
 pub const MANIFEST_FORMAT: u32 = 1;
@@ -173,6 +174,9 @@ pub enum DumpError {
     /// The tenant restricts reading, so it has no public dump (02 §6.4; 09 §4.7).
     #[error("tenant `{0}` is not readable without logging in, so it has no dumps")]
     NotPublic(String),
+    /// A rebuild has emptied the views and not made them all again (0013 A133).
+    #[error("{NOT_WHOLE}")]
+    NotWhole,
     /// A database failure.
     #[error("database: {0}")]
     Database(String),
@@ -317,8 +321,9 @@ fn now_micros() -> u64 {
 ///
 /// # Errors
 ///
-/// [`DumpError::NotPublic`] for a tenant an anonymous reader may not read; a database or
-/// file failure otherwise, after which no dump directory is left.
+/// [`DumpError::NotPublic`] for a tenant an anonymous reader may not read;
+/// [`DumpError::NotWhole`] while a rebuild has not finished the views; a database or file
+/// failure otherwise, after which no dump directory is left.
 pub async fn dump(client: &mut Client, req: &Request<'_>) -> Result<Manifest, DumpError> {
     let tx = client
         .build_transaction()
@@ -339,6 +344,10 @@ pub async fn dump(client: &mut Client, req: &Request<'_>) -> Result<Manifest, Du
     let taken: String = row.get(1);
     let name: String = row.get(2);
 
+    // Asked in the snapshot the dump is read in, so it holds for all of it.
+    if whole(&tx).await.map_err(db)?.is_none() {
+        return Err(DumpError::NotWhole);
+    }
     if !acl_read::tenant_readable(&tx, req.tenant, req.reader, Timestamp(now_micros()))
         .await
         .map_err(db)?

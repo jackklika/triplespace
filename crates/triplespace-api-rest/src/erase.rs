@@ -9,14 +9,17 @@
 //!
 //! The same route reaches the records of the tenant's `actors`, `log` and `config`
 //! partitions, which are not revisions (03 §9.10; 0126 A29, A31): an account's record is
-//! refused (`ts-erase-actor`), a setting's record may lose its `content`, and every other
-//! record its `comment` alone (`ts-erase-act`), but a job's event that carries rejected
-//! lines, which may lose its `content` too (0126 A32).
+//! refused (`ts-erase-actor`), a surrogate's may lose its `content`, the name or address of
+//! an upstream author who is no account here (0126 A61), a setting's record may lose its
+//! `content`, and every other record its `comment` alone (`ts-erase-act`), but a job's
+//! event that carries rejected lines, which may lose its `content` too (0126 A32).
 //!
-//! `POST /entity/{id}/mirror/erase` is an operator's takedown of a mirrored entity (01
-//! §5.4; 0006 A66): every record under its key in the provider's mirror partition, which
-//! is the instance's and which every tenant reads, so it is asked at the primary tenant
-//! by a holder of `ts-erase` there. The key is then held: no sync writes it until
+//! `POST /entity/{id}/mirror/erase` is the takedown of a mirrored entity (01 §5.4; 0006
+//! A66): every record under its key in the provider's mirror partition, which is the
+//! instance's and which every tenant reads, so it is asked at the primary tenant by a
+//! holder of `ts-erase` there. An item of an entity source of a tenant's is in a partition
+//! of the tenant's own, so it is asked at that tenant, by a holder of `ts-erase` there
+//! (0126 A64). The key is then held: nothing writes it until
 //! `POST /entity/{id}/mirror/release` lifts the hold.
 //!
 //! The body is a JSON object: `reason`, a reason class (`legal`, `privacy`, `upstream`,
@@ -36,9 +39,13 @@ use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use scatter_projection::Backend;
+use scatter_wikibase_ids::IdForm;
+use scatter_wikibase_ids::TriplespaceId as _;
+use scatter_wikibase_model::id::EntityId;
 use serde_json::{Map, Value, json};
 use triplespace_api_action::App;
 use triplespace_api_action::auth::Caller;
+use triplespace_api_action::entity_json::{canonical_in, is_source_id};
 use triplespace_api_action::forwarded::Origin;
 use triplespace_api_action::http_cache::{self, Class};
 use triplespace_api_action::tenant;
@@ -63,9 +70,10 @@ fn refused(e: &EraseError) -> Response {
             (StatusCode::BAD_REQUEST, "ts-erase-structural")
         }
         EraseError::Actor(_) => (StatusCode::BAD_REQUEST, "ts-erase-actor"),
-        EraseError::Act(_) | EraseError::InstanceAct(_) | EraseError::Authority(_) => {
-            (StatusCode::BAD_REQUEST, "ts-erase-act")
-        }
+        EraseError::Act(_)
+        | EraseError::Surrogate(_)
+        | EraseError::InstanceAct(_)
+        | EraseError::Authority(_) => (StatusCode::BAD_REQUEST, "ts-erase-act"),
         EraseError::Part(_) | EraseError::Empty => (StatusCode::BAD_REQUEST, "ts-erase-part"),
         EraseError::Reason(_) => (StatusCode::BAD_REQUEST, "ts-erase-reason"),
         EraseError::NoSubject => (StatusCode::NOT_FOUND, "ts-erase-no-revisions"),
@@ -157,7 +165,7 @@ fn allowed(
     }
     let object: Map<String, Value> = match serde_json::from_slice(body) {
         Ok(Value::Object(o)) => o,
-        _ => {
+        Ok(_) | Err(_) => {
             return Err(error(
                 StatusCode::BAD_REQUEST,
                 "badbody",
@@ -176,7 +184,7 @@ async fn begin(app: &App) -> Result<triplespace_projections::PgCx, Response> {
 
 /// Commits an erasure, or rolls it back with its refusal, and addresses what it took out:
 /// addressing is a step after the commit (03 §6.1), so the inbox rows go now, not at the
-/// next write.
+/// next write. From the commit on the erasure is done, and is answered so.
 async fn finish(
     app: &App,
     cx: triplespace_projections::PgCx,
@@ -191,7 +199,7 @@ async fn finish(
         }
     };
     store.commit(cx).await.map_err(|e| internal(&e))?;
-    app.catch_up_async().await.map_err(|e| internal(&e))?;
+    app.catch_up_committed().await;
     Ok(erased)
 }
 
@@ -297,13 +305,19 @@ pub async fn post(
         },
     });
     // The creation record of a first upload's page, which lost its comment with the
-    // version's, and its text where that was the comment (0126 A29, A35, A36).
+    // version's, and its text where that was the comment (0126 A29, A35, A36); the events
+    // of the log that quoted an erased setting, each named with its partition, which is not
+    // the target's (0126 A59); and a job's start, which lost its content with its comment
+    // where that gave the reason (0126 A60).
     if !erased.also.is_empty() {
         body["erased"]["also"] = erased
             .also
             .iter()
             .map(|a| {
                 let mut v = json!({"offset": a.offset, "parts": a.parts});
+                if a.partition != partition {
+                    v["partition"] = json!(a.partition.to_string());
+                }
                 if !a.kept.is_empty() {
                     v["kept"] = json!(a.kept);
                 }
@@ -453,15 +467,30 @@ pub async fn page(
     )
 }
 
-/// A caller allowed to take down mirrored data or release it (01 §5.4; 0006 A66): the
-/// request is to the primary tenant, whose actors attest every instance act, and the
-/// caller holds `ts-erase` there. Returns the tenant's slug with the caller's body.
+/// A caller allowed to take down a mirrored entity or release it ([`operator`]).
+struct Operator {
+    /// The tenant the request is to.
+    tenant: String,
+    /// That tenant's table of names (0078 §3).
+    registry: &'static scatter_providers::Registry,
+    /// The entity, as the table writes its ID.
+    id: EntityId,
+    allowed: Allowed,
+}
+
+/// A caller allowed to take down the mirrored entity `id_text` names, or to release it
+/// (01 §5.4; 0006 A66; 0126 A64). The caller holds `ts-erase` at the tenant the request
+/// is to. For an entity of a registered provider that is the primary tenant, whose actors
+/// attest every instance act; an item of an entity source is the tenant's that declares
+/// it. A source's ID at a tenant without that source names no mirror anywhere, and is
+/// answered so.
 async fn operator(
     app: &App,
     origin: &Origin,
     headers: &HeaderMap,
+    id_text: &str,
     body: &Bytes,
-) -> Result<(String, Allowed), Response> {
+) -> Result<Operator, Response> {
     let client = triplespace_api_action::lease::get(app.pool())
         .await
         .map_err(|e| internal(&e))?;
@@ -482,20 +511,36 @@ async fn operator(
     let primary = triplespace_projections::tenants::primary(&**client)
         .await
         .map_err(|e| internal(&e))?;
+    let registry = app
+        .registry_for(&**client, &tenant.slug)
+        .await
+        .map_err(|e| internal(&e))?;
     drop(client);
     let allowed = allowed(app, &caller, headers, body)?;
-    if primary.as_deref() != Some(tenant.slug.as_str()) {
+    let id = canonical_in(entity_id(id_text)?, registry);
+    // Only a keyed entity's ID and a source's have a colon, and a keyed entity's records
+    // are the instance's (0009 §7).
+    let own = id.form() == IdForm::Keyed && !triplespace_projections::common::is_keyed(&id);
+    if !own && primary.as_deref() != Some(tenant.slug.as_str()) {
         return Err(error(
             StatusCode::FORBIDDEN,
             "permissiondenied",
-            "a mirror is the instance's: its data is taken down and released at the primary tenant, with `ts-erase` there",
+            "a provider's mirror is the instance's: its data is taken down and released at the primary tenant, with `ts-erase` there",
         ));
     }
-    Ok((tenant.slug, allowed))
+    if own && !is_source_id(&id, registry) {
+        return Err(refused(&EraseError::NotMirrored(id.as_str().to_string())));
+    }
+    Ok(Operator {
+        tenant: tenant.slug,
+        registry,
+        id,
+        allowed,
+    })
 }
 
-fn entity_id(text: &str) -> Result<scatter_wikibase_model::id::EntityId, Response> {
-    scatter_wikibase_model::id::EntityId::parse(text).map_err(|_| {
+fn entity_id(text: &str) -> Result<EntityId, Response> {
+    EntityId::parse(text).map_err(|_| {
         error(
             StatusCode::BAD_REQUEST,
             "invalid-entity-id",
@@ -504,9 +549,10 @@ fn entity_id(text: &str) -> Result<scatter_wikibase_model::id::EntityId, Respons
     })
 }
 
-/// `POST /entity/{id}/mirror/erase`: an operator's takedown of a mirrored entity (01
-/// §5.4; 0006 A66). Every record under its key in its provider's mirror partition loses
-/// every part, and the key is held. `reason`, `authority` and `comment` as for any
+/// `POST /entity/{id}/mirror/erase`: the takedown of a mirrored entity (01 §5.4; 0006
+/// A66; 0126 A64). Every record under its key in the partition that mirrors it, its
+/// provider's or that of the tenant's own entity source, loses every part, and the key is
+/// held. `reason`, `authority` and `comment` as for any
 /// erasure; `parts` is refused, since a takedown takes all. An entity the mirror has no
 /// record of is held all the same, and the answer's `erase` is `null`.
 pub async fn mirror(
@@ -516,12 +562,13 @@ pub async fn mirror(
     Path(id_text): Path<String>,
     body: Bytes,
 ) -> Response {
-    let (tenant, Allowed { actor, object }) = match operator(&app, &origin, &headers, &body).await {
+    let Operator {
+        tenant,
+        registry,
+        id,
+        allowed: Allowed { actor, object },
+    } = match operator(&app, &origin, &headers, &id_text, &body).await {
         Ok(x) => x,
-        Err(r) => return r,
-    };
-    let id = match entity_id(&id_text) {
-        Ok(id) => id,
         Err(r) => return r,
     };
     let asked = match asked(&object, &actor) {
@@ -536,7 +583,7 @@ pub async fn mirror(
         app.store(),
         app.pipeline(),
         &mut cx,
-        app.registry(),
+        registry,
         &tenant,
         &id,
         &asked,
@@ -553,9 +600,7 @@ pub async fn mirror(
     if let Err(e) = store.commit(cx).await {
         return internal(&e);
     }
-    if let Err(e) = app.catch_up_async().await {
-        return internal(&e);
-    }
+    app.catch_up_committed().await;
     let partition = taken.partition.to_string();
     answer(
         &headers,
@@ -571,7 +616,8 @@ pub async fn mirror(
 }
 
 /// `POST /entity/{id}/mirror/release`: lifts the hold a takedown put on a mirrored
-/// entity's key (01 §5.4; 0006 A66), so that syncs write it again. `comment` is the
+/// entity's key (01 §5.4; 0006 A66; 0126 A64), asked where the takedown is, so that a
+/// sync or a load writes it again. `comment` is the
 /// public reason. A key that is not held is refused (`ts-not-held`).
 pub async fn release(
     State(app): State<App>,
@@ -580,12 +626,13 @@ pub async fn release(
     Path(id_text): Path<String>,
     body: Bytes,
 ) -> Response {
-    let (_, Allowed { actor, object }) = match operator(&app, &origin, &headers, &body).await {
+    let Operator {
+        tenant,
+        registry,
+        id,
+        allowed: Allowed { actor, object },
+    } = match operator(&app, &origin, &headers, &id_text, &body).await {
         Ok(x) => x,
-        Err(r) => return r,
-    };
-    let id = match entity_id(&id_text) {
-        Ok(id) => id,
         Err(r) => return r,
     };
     let mut cx = match begin(&app).await {
@@ -596,7 +643,8 @@ pub async fn release(
         app.store(),
         app.pipeline(),
         &mut cx,
-        app.registry(),
+        registry,
+        &tenant,
         &id,
         object.get("comment").and_then(Value::as_str),
         &actor,

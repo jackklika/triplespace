@@ -1127,6 +1127,180 @@ async fn a_revert_takes_back_moves_deletions_and_model_changes() {
     assert_eq!(second["counts"]["reverted"], 0, "{second}");
 }
 
+// 0104 §1, §2; 18 §2.3; 09 §4.3 (0023 A32): an undeletion takes `batch=` as every write does,
+// of an item and of a page. Its records carry the batch's job, those that keep a revision
+// back among them; one under a rejected batch is refused and nothing is undeleted; and a
+// revert of the batch gives nobody what the undeletion kept back.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn an_undeletion_joins_its_batch() {
+    let Some((database, key_file)) = setup("tsbatches_undelete_test").await else {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    };
+    let (app, api) = app(&database, &key_file).await;
+    let mut owner = Client {
+        router: api.clone(),
+        cookie: None,
+    };
+    owner.login("Owner", "owner-secret-1234").await;
+    let mut anon = Client {
+        router: api.clone(),
+        cookie: None,
+    };
+
+    // An item and a page of two revisions each, deleted outside any batch.
+    let made = owner
+        .edit_entity(
+            None,
+            r#"{"labels": {"en": {"language": "en", "value": "firstword"}}}"#,
+            "",
+        )
+        .await;
+    let item = made["entity"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{made}"))
+        .to_string();
+    let item_kept = made["entity"]["lastrevid"].as_u64().expect("a revision");
+    let edited = owner
+        .edit_entity(
+            Some(&item),
+            r#"{"labels": {"en": {"language": "en", "value": "secondword"}}}"#,
+            "",
+        )
+        .await;
+    let item_back = edited["entity"]["lastrevid"].as_u64().expect("a revision");
+    let made = owner.edit_page("Project:Back", "firstword", "").await;
+    let page_kept = made["edit"]["newrevid"].as_u64().expect("a revision");
+    let edited = owner.edit_page("Project:Back", "secondword", "").await;
+    let page_back = edited["edit"]["newrevid"].as_u64().expect("a revision");
+    let item_title = format!("Item:{item}");
+    let both = [
+        (item_title.as_str(), item_back, item_kept),
+        ("Project:Back", page_back, page_kept),
+    ];
+    let csrf = owner.token("csrf").await;
+    for (title, ..) in both {
+        let r = owner
+            .post(
+                "action=delete",
+                &format!("title={}&token={}", enc(title), enc(&csrf)),
+            )
+            .await;
+        assert_eq!(r["error"], Value::Null, "{title}: {r}");
+    }
+
+    // Under a rejected batch neither comes back.
+    let refused = owner.edit_page("Project:Other", "x", "bad").await;
+    let bad = refused["batch"].as_u64().expect("the batch's job");
+    let r = owner
+        .rest(
+            "POST",
+            &format!("/jobs/{bad}/reject"),
+            Some(json!({"reason": "no", "token": csrf})),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    for (title, ..) in both {
+        let r = owner
+            .post(
+                "action=undelete",
+                &format!("title={}&batch=bad&token={}", enc(title), enc(&csrf)),
+            )
+            .await;
+        assert_eq!(r["error"]["code"], "ts-batch-rejected", "{title}: {r}");
+        assert_eq!(r["error"]["job"], bad, "{title}: {r}");
+        let still = anon
+            .api(&format!(
+                "action=query&prop=info&formatversion=2&titles={}",
+                enc(title)
+            ))
+            .await;
+        assert_eq!(
+            still["query"]["pages"][0]["missing"], true,
+            "{title}: {still}"
+        );
+    }
+
+    // Under another, each comes back but for its first revision, and says its batch.
+    let mut job = None;
+    for (title, back, kept) in both {
+        let r = owner
+            .post(
+                "action=undelete",
+                &format!(
+                    "title={}&revisions={back}&batch=back&token={}",
+                    enc(title),
+                    enc(&csrf)
+                ),
+            )
+            .await;
+        assert_eq!(r["error"], Value::Null, "{title}: {r}");
+        assert_eq!(r["undelete"]["ts-kept"], json!([kept]), "{title}: {r}");
+        let j = r["batch"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{title}: no batch in {r}"));
+        assert_eq!(*job.get_or_insert(j), j, "{title}: one batch, one job");
+    }
+    let j = job.expect("the batch's job");
+    app.catch_up_async().await.expect("the views");
+    let written = query(
+        &database,
+        &format!(
+            "SELECT log_type || '/' || log_action, count(*) FROM view.activity
+             WHERE job_id = {j} AND log_type = 'delete' GROUP BY 1 ORDER BY 1"
+        ),
+    )
+    .await
+    .iter()
+    .map(|r| (r.get::<_, String>(0), r.get::<_, i64>(1)))
+    .collect::<Vec<_>>();
+    assert_eq!(
+        written,
+        [("delete/restore".into(), 2), ("delete/revision".into(), 2)],
+        "every record of both undeletions is the batch's"
+    );
+
+    // The batch reverted: an undeletion has no inverse, and what it kept back stays hidden.
+    let r = owner
+        .rest(
+            "POST",
+            &format!("/jobs/{j}/close"),
+            Some(json!({"token": csrf})),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let r = owner
+        .rest(
+            "POST",
+            &format!("/jobs/{j}/revert"),
+            Some(json!({"token": csrf})),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let ran = run_runner(&app).await;
+    assert_eq!(ran.error, None, "{ran:?}");
+    let revert = owner
+        .rest("GET", &format!("/jobs/{}", ran.job_id), None)
+        .await
+        .json();
+    assert_eq!(revert["counts"]["reverted"], 0, "{revert}");
+    for (title, back, kept) in both {
+        for (revid, shown) in [(back, true), (kept, false)] {
+            let r = anon
+                .api(&format!(
+                    "action=query&prop=revisions&rvprop=ids|content&rvslots=main&formatversion=2&revids={revid}"
+                ))
+                .await;
+            assert_eq!(
+                r.to_string().contains("word"),
+                shown,
+                "{title}, revision {revid}: {r}"
+            );
+        }
+    }
+}
+
 // 0104 §1 (A14, A16); 16 §2.2: a keyed batch that has taken no write for
 // `batches.idle_close` is closed as its submitter would close it, a write counts from
 // when it was made, and a period of zero waives the close.

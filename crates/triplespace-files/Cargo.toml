@@ -18,12 +18,12 @@ scatter-log-postgres.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio-postgres.workspace = true
+triplespace-db.workspace = true
 triplespace-projections.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
-triplespace-db.workspace = true
 
 [lints]
 workspace = true

@@ -293,7 +293,8 @@ impl Vis {
         Self("-".to_string())
     }
 
-    /// The public form on a tenant's key, `-{epoch}`, under the tenant's visibility epoch.
+    /// The public form on a tenant's key, `-{epoch}`, under the tenant's visibility epoch, or
+    /// its L0 epoch where the family's value holds more than its key names (03 §9.4).
     #[must_use]
     pub fn public(epoch: i64) -> Self {
         Self(format!("-{epoch}"))
@@ -308,7 +309,8 @@ impl Vis {
     }
 
     /// A reader's index's, for a list across many targets: `h` and the hash of the index
-    /// with the tenant's visibility epoch.
+    /// with the tenant's L0 epoch, which moves when a target under it is hidden or erased
+    /// (0119 A16, A17).
     #[must_use]
     pub fn index(index: &str, epoch: i64) -> Self {
         Self(format!("h{}", Hashed::of(&format!("{index}|{epoch}")).0))
@@ -548,14 +550,15 @@ pub fn matches(pattern: &str, key: &str) -> bool {
 /// - a page's, every key that begins with the page's ID;
 /// - a record's, its `d:` keys;
 /// - a file's, its `fi:` keys;
-/// - `suggest:{tenant}`, the tenant's `sug:` keys, which name no entity or page and are
-///   queued by an erasure that reaches one, since no generation or epoch in them moves
-///   with it.
+/// - `suggest:{tenant}`, the tenant's `sug:` keys, which name no entity or page. An erasure
+///   that reaches one queues it, and so does a restriction on one, so that what it took or
+///   hid leaves memory: the L0 epoch in the keys, which either moved, has made them
+///   unreachable (0119 A16, A17).
 ///
-/// A tenant's, a namespace's, a graph's or a set's tag deletes nothing here, since its
-/// visibility epoch or the generations it bumped have already made every entry under it
-/// unreachable; a blob's and an actor's name no key of L1, and neither does a statement's,
-/// a property's or a takedown's, whose restriction bumped what holds it.
+/// A tenant's, a namespace's, a graph's or a set's tag deletes nothing here, since an epoch
+/// or the generations it bumped have already made every entry under it unreachable; a
+/// blob's and an actor's name no key of L1, and neither does a statement's, a property's or
+/// a takedown's, whose restriction bumped what holds it.
 #[must_use]
 pub fn purge_patterns_of(epoch: i64, tag: &Tag) -> Vec<String> {
     // What the tag deletes, and the segments that name its subject in a key.

@@ -325,8 +325,8 @@ sources = "[0006](../decisions/0006-log-integrity-and-erasure.md) A39"
 
 [[route]]
 routes = ["POST /entity/{id}/mirror/erase", "POST /entity/{id}/mirror/release"]
-purpose = "An operator's takedown of a mirrored entity, and its release ([01](01-log-and-records.md) §5.4): `erase` takes every part of every record under the entity's key in its provider's mirror partition and holds the key, so that no sync writes it again; `release` lifts the hold. Asked at the primary tenant, with `ts-erase` there. `reason`, `authority` and `comment` as for any erasure; `release` takes `comment` alone"
-sources = "[0006](../decisions/0006-log-integrity-and-erasure.md) A66"
+purpose = "The takedown of a mirrored entity, and its release ([01](01-log-and-records.md) §5.4): `erase` takes every part of every record under the entity's key in the partition that mirrors it and holds the key, so that nothing writes it again; `release` lifts the hold. Asked at the primary tenant, with `ts-erase` there, or, for an item of an entity source of the tenant's, at that tenant with `ts-erase` there. `reason`, `authority` and `comment` as for any erasure; `release` takes `comment` alone"
+sources = "[0006](../decisions/0006-log-integrity-and-erasure.md) A66; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A64"
 
 [[route]]
 routes = ["GET /entity/{id}/referrers"]
@@ -355,7 +355,7 @@ sources = "[0012](../decisions/0012-api-requirements.md) §5"
 
 [[route]]
 routes = ["POST /export", "GET /export/{id}"]
-purpose = "Streams an export, or starts an export job and returns its ID; an export job's state and, when ready, its download"
+purpose = "Streams an export, or starts an export job and returns its ID; an export job's state and, when ready, its download, refused with `export-reads-more` to a request that reads less than the file was made with ([09](09-security-and-moderation.md) §9.5)"
 sources = "[0047](../decisions/0047-special-pages.md) §11"
 
 [[route]]
@@ -475,7 +475,7 @@ sources = "[0012](../decisions/0012-api-requirements.md) §5"
 
 [[route]]
 routes = ["POST /jobs/{id}/revert"]
-purpose = "Queues the inverse job, mode `revert`, which the runner carries: it appends the inverse of each record the job wrote, attributed to the caller, and answers with the revert job's ID; the records edited since the job, whose later edits are kept, are listed on the revert job's page once it has run. Reverting a Nuke is this route. Needs `ts-revertjob`"
+purpose = "Queues the inverse job, mode `revert`, which the runner carries: it appends the inverse of each record the job wrote, attributed to the caller, and answers with the revert job's ID; the records edited since the job, whose later edits are kept, are listed on the revert job's page once it has run. Reverting a Nuke is this route. Needs `ts-revertjob`, and for each record it takes back, but a move asked for in a session, the right the same act needs by itself ([09](09-security-and-moderation.md) §9.5)"
 sources = "[0012](../decisions/0012-api-requirements.md) §5; [0047](../decisions/0047-special-pages.md) §11; [0104](../decisions/0104-batches-and-the-job-runner.md) §3, §6"
 
 [[route]]
@@ -721,13 +721,13 @@ sources = "[0012](../decisions/0012-api-requirements.md) §5; [0022](../decision
 
 [[route]]
 routes = ["GET /record/{partition}/{offset}"]
-purpose = "One record of a partition published to the caller, as an export shows it ([01](01-log-and-records.md) §8): the header decoded, each part with its leaf and state (`present`, `withheld`, `erased`), the canonical CBOR in `record`, the attestation's signature; a confidential target's record is its leaf alone. `Accept: application/cbor` sends the bytes. Partition IDs are decimal strings, hashes base64"
-sources = "[0012](../decisions/0012-api-requirements.md) §5"
+purpose = "One record of a partition published to the caller, as an export shows it ([01](01-log-and-records.md) §8): the header decoded, each part with its leaf and state (`present`, `withheld`, `erased`, or `hidden` for a part given to the group a hiding leaves it to, [09](09-security-and-moderation.md) §6.3), the canonical CBOR in `record`, the attestation's signature; a confidential target's record is its leaf alone. `Accept: application/cbor` sends the bytes, without a hidden part. Partition IDs are decimal strings, hashes base64"
+sources = "[0012](../decisions/0012-api-requirements.md) §5; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A63"
 
 [[route]]
 routes = ["POST /record/{partition}/{offset}/erase"]
-purpose = "Erases parts of a revision of the tenant's `local` or `pages` partition, or of a record of its `actors`, `log` or `config` partition (the comment of an act, the content of a setting's record or of a job's event that carries rejected lines; an account's record is refused; [03](03-storage-caches-and-search.md) §9.10), with `ts-erase`: `reason` (a reason class), `authority`, `parts` (every part where absent) and `comment`, the public reason. Appends the `erase` record ([01](01-log-and-records.md) §5); a page record's `content` is refused (`ts-erase-structural`), and so is the text of a page's latest revision (`ts-erase-current`). A thread record loses its `text`, `comment` or `attestation`; its `content` is refused, and so is an attestation that holds the thread's title or talk page. An upload record, a file version, loses any of its `content` (the version's hash), `comment` and `attestation` ([0039](../decisions/0039-files-and-media.md) A23)"
-sources = "[0006](../decisions/0006-log-integrity-and-erasure.md) A38; [0039](../decisions/0039-files-and-media.md) A23; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A31, A32, A35, A36"
+purpose = "Erases parts of a revision of the tenant's `local` or `pages` partition, or of a record of its `actors`, `log` or `config` partition (the comment of an act, the content of a setting's record, and with it that of the log's events that quote the value, of a job's event that carries rejected lines or of a surrogate's record, which holds an upstream name or address; an account's record is refused; [03](03-storage-caches-and-search.md) §9.10), with `ts-erase`: `reason` (a reason class), `authority`, `parts` (every part where absent) and `comment`, the public reason. Appends the `erase` record ([01](01-log-and-records.md) §5); a page record's `content` is refused (`ts-erase-structural`), and so is the text of a page's latest revision (`ts-erase-current`). A thread record loses its `text`, `comment` or `attestation`; its `content` is refused, and so is an attestation that holds the thread's title or talk page. An upload record, a file version, loses any of its `content` (the version's hash), `comment` and `attestation` ([0039](../decisions/0039-files-and-media.md) A23)"
+sources = "[0006](../decisions/0006-log-integrity-and-erasure.md) A38; [0039](../decisions/0039-files-and-media.md) A23; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A31, A32, A35, A36, A59, A60, A61"
 
 [[route]]
 routes = ["GET /record/{partition}/{offset}/checkpoint"]
@@ -1011,8 +1011,8 @@ sources = "[0069](../decisions/0069-synchronized-talk-pages.md) §9"
 
 [[route]]
 routes = ["GET /version"]
-purpose = "Everything `Special:Version` shows, as one JSON document, at each tenant base and at the farm base, with the instance's live counters: `hash_mismatches`, the instance-wide count of upstream hashes kept because the recomputation differed ([0006](../decisions/0006-log-integrity-and-erasure.md) A9), and projection lag by projection (§2.2), with the work queues' lag per consumer and tenant (`queues`: waiting, failed, oldest; [03](03-storage-caches-and-search.md) §6.1), the objects waiting to be destroyed among them (`blob-delete`; [03](03-storage-caches-and-search.md) §9.9), the tenant's own and the instance's at a tenant base and every tenant's for a holder of `ts-config` at the farm base. Public, cached like any public response, and subject to `version.services`. On a private tenant, an outsider gets what the farm base would show, without the tenant's features or entry points"
-sources = "[0077](../decisions/0077-special-version.md) §10; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A39"
+purpose = "Everything `Special:Version` shows, as one JSON document, at each tenant base and at the farm base, with the instance's live counters: `hash_mismatches`, the instance-wide count of upstream hashes kept because the recomputation differed ([0006](../decisions/0006-log-integrity-and-erasure.md) A9), and projection lag by projection (§2.2), with the work queues' lag per consumer and tenant (`queues`: waiting, stalled, failed, oldest; [03](03-storage-caches-and-search.md) §6.1), what keeps failing and is not given up (`stalled`: the partitions whose composition has stopped, and the work that hides something), the objects waiting to be destroyed among them (`blob-delete`; [03](03-storage-caches-and-search.md) §9.9), the tenant's own and the instance's at a tenant base and every tenant's for a holder of `ts-config` at the farm base. Public, cached like any public response, and subject to `version.services`. On a private tenant, an outsider gets what the farm base would show, without the tenant's features or entry points"
+sources = "[0077](../decisions/0077-special-version.md) §10; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A39, A75"
 
 [[route]]
 routes = ["GET /watchlist"]

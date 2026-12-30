@@ -237,11 +237,18 @@ Reports about templates are listed on every tenant, since the Template namespace
 
 ### 2.5 Who sees what
 
-*Sources: [0047](../decisions/0047-special-pages.md) §4.5, A47, A48.*
+*Sources: [0047](../decisions/0047-special-pages.md) §4.5, A47, A48, A49, A50; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A51, A57, A69, A75, A80.*
 
 **Report entries are stored in their public form** ([0014](../decisions/0014-caches-and-search.md) §1, principle 3). Nothing behind a `read` ACL becomes an entry: deleted pages and entities, hidden names, and pages in a namespace with a read ACL.
 
-A report never lists what an anonymous reader could not see. Every viewer sees the same report, as on MediaWiki. When a restriction is written on a page or lifted, the entries recomputed are those of the page, of its subpages, of their talk pages (0047 A48) and of the threads homed on any of them, each one's title, link targets and categories: a thread is a page of its own that is hidden and shown with its home ([09](09-security-and-moderation.md) §4.4), and a title that only its posts link to leaves the reports with it ([0047](../decisions/0047-special-pages.md) A47). On a tenant whose graphs are private, the report page itself is behind the graph ACL ([0016](../decisions/0016-permissions-and-access-control.md) §4).
+A report never lists what an anonymous reader could not see. Every viewer sees the same report, as on MediaWiki. When a restriction is written on a page or lifted, the entries recomputed are those of the page, of its subpages, of their talk pages (0047 A48) and of the threads homed on any of them, each one's title, link targets and categories: a thread is a page of its own that is hidden and shown with its home ([09](09-security-and-moderation.md) §4.4), and a title that only its posts link to leaves the reports with it ([0047](../decisions/0047-special-pages.md) A47). Hiding the text a page shows takes its links and categories ([09](09-security-and-moderation.md) §6.3), so the entries of each title and category it named are recomputed too, and again when the text is shown (0126 A69). On a tenant whose graphs are private, the report page itself is behind the graph ACL ([0016](../decisions/0016-permissions-and-access-control.md) §4).
+
+**A restriction reaches a report at once** ([0047](../decisions/0047-special-pages.md) A49). The entries are recomputed by the worker, from the work the restriction queues. While that work waits, a report is not read from its entries, which may still name what was hidden: the query that builds the report's entries is run instead, under the restrictions as they stand, in the entries' order. So the rows, their counts and the paging are those the worker is about to store. `GET /reports` and `GET /reports/{name}` then give no `row_count`, since a count of the entries would tell of what is hidden. Restrictions are rare beside edits and the worker follows within seconds, so few reads pay for the query; an edit's work, which hides nothing, leaves a report on its entries. An erasure can put work for the whole tenant in place of what the queue held by title and category ([03](03-storage-caches-and-search.md) §9.9), and the reports are read by the query while that waits too.
+
+**A stored entry is given only while something public names it** (0126 A80): a public page that bears the title, a link to it from one, or, for a category, a public member. The statement that reads the entries asks it of the tables they are made from. The work an edit queues for the title it took out of a page may still wait, or have been given up on or thrown away by an operator, when the page or its older text is hidden, and the entry then stays with nothing in the queue that says so ([03](03-storage-caches-and-search.md) §6.1). An entry that fails is left out of the rows, so a page of a report can hold fewer than were asked for and be followed by others; whether others follow is told by the entries read. A count beside an entry that stays, and `row_count`, can be those from before the edit until its work is applied, as they are while any edit's work waits.
+
+**The readers who ask for one report at once share one run of the query** ([0047](../decisions/0047-special-pages.md) A50). It reads every page of the tenant, up to a second for fifty thousand of them, and each reader running it alone would keep a connection for as long as all of them take together. A server process runs it once for a block of five hundred rows and those after it that a page of the report can reach, and gives each reader who comes meanwhile the rows it asked for. A run that began before a hiding, a restriction or an erasure is not shared with a reader who comes after, since the tenant's L0 epoch, which each of them moves, is part of what is shared. Nothing is kept once the readers have it. Work that keeps failing leaves the reports read so until it is applied, and is tried for as long as that takes ([03](03-storage-caches-and-search.md) §6.1; 0126 A75).
+
 
 ### 2.6 Reports that are not special pages: template-mapping runs
 
@@ -299,7 +306,7 @@ All four are in the `identity` group of `Special:SpecialPages`.
 
 ### 4.1 Special:Nuke
 
-*Sources: [0047](../decisions/0047-special-pages.md) §7, A42, A44.*
+*Sources: [0047](../decisions/0047-special-pages.md) §7, A42, A44; [0118](../decisions/0118-enforcement-below-the-handler.md) A36.*
 
 **MediaWiki's Nuke** lists pages that one user created, taken from recent changes, and deletes the selected pages one deletion at a time. It takes `target`, `pattern`, `namespace` and `limit`, and needs the `nuke` right, held by `sysop` ([09](09-security-and-moderation.md) §8.6). Triplespace serves `Special:Nuke` at that address with that right and those parameters. It extends Nuke in three ways that the log makes cheap.
 
@@ -332,7 +339,7 @@ Foreign entities are never deleted (0023 §1). The target's local assertions abo
 3. **One job.** Submitting starts a job with mode `nuke` ([0011](../decisions/0011-logs.md) §6.3; [16](16-logs-feeds-and-notifications.md)).
    - Its actor is a subsidiary the administrator operates, as every job's actor is ([07](07-actors-and-accounts.md) §4.6). Its parameters are the target, the filters, the window, the selection and the reason.
    - Every record it writes carries the job ID in its attestation: ACLs in the tenant `log`, inverse change sets, page records and record ACLs.
-   - Each write goes through the write path as the administrator's own would.
+   - Each write goes through the write path as the administrator's own would, and needs the right it would need by itself: a rollback `edit` and `rollback` on the page or the entity, a deletion `delete`, a hiding `deleterevision` ([0118](../decisions/0118-enforcement-below-the-handler.md) A36; [09](09-security-and-moderation.md) §9.5). What it may not write is left alone and listed with the right it needs.
 
 **What others see.**
 
@@ -365,7 +372,7 @@ The REST routes `GET /nuke/preview` and `POST /nuke`, and the revert `POST /jobs
 
 ### 4.2 Special:Export
 
-*Sources: [0047](../decisions/0047-special-pages.md) §8.1, A37; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A25; [0130](../decisions/0130-leaving-for-mediawiki.md) §7.*
+*Sources: [0047](../decisions/0047-special-pages.md) §8.1, A37; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A25, A78; [0130](../decisions/0130-leaving-for-mediawiki.md) §7.*
 
 **`Special:Export` keeps MediaWiki's form and parameters:**
 
@@ -399,9 +406,9 @@ The `records` format of §4.4 is the second format the page offers.
 **Size.**
 
 - An export up to `export.sync_revisions` (default 5,000 revisions) streams. The defaults, 5,000 here and 1,000 for `export.max_history`, stand, as tenant settings a tenant raises ([0047](../decisions/0047-special-pages.md) A34).
-- A larger one becomes an export job of the runner's ([16](16-logs-feeds-and-notifications.md) §2.2; [0104](../decisions/0104-batches-and-the-job-runner.md) A9), for a reader who is signed in: `POST /export` answers `202` with the job and the URL of its file, and the page says so, naming the job. Queuing is a write, where an export answered in place is a read: with a session it needs the session's CSRF token, which the form of a signed-in reader carries ([0104](../decisions/0104-batches-and-the-job-runner.md) A10). `Special:Export?job={id}` then serves the file once the job has finished, to the account that asked and to nobody else, and until then says what has become of the job. The file is kept `export.keep_days` days (7 by default), or until an erasure on the wiki, after which the export is asked for again ([03](03-storage-caches-and-search.md) §9.9; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A25). A reader who is not signed in is told to narrow the list, as is anyone on a server that keeps no blob store.
+- A larger one becomes an export job of the runner's ([16](16-logs-feeds-and-notifications.md) §2.2; [0104](../decisions/0104-batches-and-the-job-runner.md) A9), for a reader who is signed in: `POST /export` answers `202` with the job and the URL of its file, and the page says so, naming the job. Queuing is a write, where an export answered in place is a read: with a session it needs the session's CSRF token, which the form of a signed-in reader carries ([0104](../decisions/0104-batches-and-the-job-runner.md) A10). `Special:Export?job={id}` then serves the file once the job has finished, to the account that asked and to nobody else, with no credential that reads less than the file was made with ([09](09-security-and-moderation.md) §9.5; 0126 A78), and until then says what has become of the job. The file is kept `export.keep_days` days (7 by default), or until an erasure on the wiki, after which the export is asked for again ([03](03-storage-caches-and-search.md) §9.9; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A25). A reader who is not signed in is told to narrow the list, as is anyone on a server that keeps no blob store.
 - Exports count in a rate class of their own, `export` ([0024](../decisions/0024-subsidiary-accounts.md) §5; [07](07-actors-and-accounts.md) §6.2), default 30 / 300 per hour for `user` / `bot`.
-- Export needs only `read`, and every response is redacted per viewer ([0012](../decisions/0012-api-requirements.md) §8).
+- Export needs only `read`, and every response is redacted per viewer ([0012](../decisions/0012-api-requirements.md) §8). A queued export is redacted for the request that queued it.
 
 `POST /export` and `GET /export/{id}` are in [18](18-api.md). `POST /export` takes the XML's selection as it takes the `records` one (§4.4), with `categories`, `namespaces` (refused where `export.from_namespaces` is off) and `templates` besides; it plans the selection before the first byte, so a refusal comes as a status, then streams `application/xml`, naming in `x-export-missing` how many titles it left out and in `x-export-notice` what it has to say, the `templates` notice written into the document too, as an XML comment after `<siteinfo>` ([0047](../decisions/0047-special-pages.md) A35). The writer and reader are `scatter-mediawiki-xml` ([22](22-crates-and-stack.md) §2.1), the assembly `triplespace-rdf`'s.
 

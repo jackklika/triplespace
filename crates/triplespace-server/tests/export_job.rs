@@ -612,6 +612,7 @@ async fn a_large_export_runs_as_a_job() {
             params: json!({"format": "xml", "pages": []}),
             payload: None,
             actor,
+            authority: triplespace_api_ingest::authority::Authority::operators(),
         },
     )
     .await

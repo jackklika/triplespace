@@ -402,6 +402,7 @@ pub async fn delete_lag<C: PgClient>(
                     scope
                 },
                 waiting: u64::try_from(r.get::<_, i64>(1)).unwrap_or(0),
+                stalled: 0,
                 failed: u64::try_from(r.get::<_, i64>(2)).unwrap_or(0),
                 oldest_seconds: u64::try_from(r.get::<_, i64>(3)).unwrap_or(0),
             }

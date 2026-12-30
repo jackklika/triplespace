@@ -19,7 +19,7 @@
 //! The handlers the entries name are held against the handlers that exist by
 //! `triplespace_projections::erasure::check_handlers`, which is above this crate (0126 A28).
 //!
-//! implements 0126 §1 (A48)
+//! implements 0126 §1 (A66)
 
 use serde::Deserialize;
 use tokio_postgres::GenericClient;
@@ -67,7 +67,8 @@ pub enum Erase {
 pub enum Hide {
     /// Filtered by the viewer at every read (09 §9.3).
     ReadTime,
-    /// The handler that sets a stored flag.
+    /// The handler that sets a stored flag, or takes the rows while the part they are
+    /// made from is hidden and writes them again once it is shown (0126 A69).
     Flag(String),
     /// A table of `ops` alone, as [`Erase::Expires`].
     Expires(String),
@@ -154,7 +155,7 @@ impl Output {
     /// the battery that is not a test: the tests are `triplespace-server`'s `moderation`
     /// tests (`battery`, `hiding`).
     ///
-    /// implements 0126 §3 (A47)
+    /// implements 0126 §3 (A63)
     #[must_use]
     pub fn may_hold_after(&self, act: Act) -> Allowance {
         let reach = match act {
@@ -464,8 +465,9 @@ mod tests {
                     .all(|t| t.owner.is_some() || t.holds.is_empty())
             );
         }
-        // 0126 §1 (A29, A37): every table of `ops` is declared; the six that can hold a
-        // part of a record wait for their rows to go, and name no handler.
+        // 0126 §1 (A29, A37), §2 (A57): every table of `ops` is declared; seven can hold a
+        // part of a record. A hiding waits for their rows to go, and so does an erasure
+        // but in the queue whose rows it takes itself.
         let holding: Vec<_> = ops
             .tables
             .iter()
@@ -480,12 +482,15 @@ mod tests {
                 "composition_failure",
                 "purge",
                 "blob_delete",
-                "upload_stash"
+                "upload_stash",
+                "projection_work"
             ]
         );
         assert!(ops.tables.iter().all(|t| match (&t.erase, &t.hide) {
             (None, None) => t.holds.is_empty(),
             (Some(Erase::Expires(_)), Some(Hide::Expires(_))) => true,
+            (Some(Erase::Rederive(handler)), Some(Hide::Expires(_))) =>
+                t.name == "projection_work" && handler == "reports",
             _ => false,
         }));
         assert!(ops.tables.iter().all(|t| t.owner.is_none()));
@@ -508,12 +513,12 @@ mod tests {
     }
 
     // 0129 §1 (A6); 22 §1.2 rule 13: a table's erasure and hiding handler is its owner's
-    // module, but for nine tables whose handler is the module that does one act for
+    // module, but for eight tables whose handler is the module that does one act for
     // several owners and writes each table through its owner's functions: `moderation`,
     // which sets the stored flag of a hiding, and `entities`, whose composition an
-    // erasure runs. A tenth is a decision, not an entry: this list is the whole of it.
+    // erasure runs. A ninth is a decision, not an entry: this list is the whole of it.
     #[test]
-    fn a_handler_is_the_owners_module_but_for_nine() {
+    fn a_handler_is_the_owners_module_but_for_eight() {
         let [view, private, _] = declared().unwrap();
         let mut elsewhere = Vec::new();
         let mut own = 0;
@@ -550,7 +555,6 @@ mod tests {
         let pinned = [
             ("view.activity", p("activity"), "hide", "moderation"),
             ("view.page", p("pages"), "hide", "moderation"),
-            ("view.post", p("threads"), "hide", "moderation"),
             ("view.entity", p("entities"), "hide", "moderation"),
             ("view.entity_ref", p("refs"), "erase", "entities"),
             ("view.entity_ref_delta", p("refs"), "erase", "entities"),

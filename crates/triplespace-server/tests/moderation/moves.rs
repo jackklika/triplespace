@@ -17,7 +17,7 @@ fn libel() -> String {
 
 /// An instance of its own with Alice, who may erase, her token, and a reader with no
 /// account.
-async fn moderated(name: &str) -> (String, App, Client, String, Client) {
+pub(super) async fn moderated(name: &str) -> (String, App, Client, String, Client) {
     let (database, app, mut alice) = instance(name).await;
     grant(&app, "Alice", "suppress").await;
     let token = alice.csrf().await;
@@ -29,7 +29,7 @@ async fn moderated(name: &str) -> (String, App, Client, String, Client) {
 }
 
 /// Saves `text` as the page's, and gives the revision.
-async fn save(c: &mut Client, token: &str, title: &str, text: &str) -> u64 {
+pub(super) async fn save(c: &mut Client, token: &str, title: &str, text: &str) -> u64 {
     let r = c
         .api_post(&format!(
             "action=edit&title={}&text={}&token={}",
@@ -44,7 +44,7 @@ async fn save(c: &mut Client, token: &str, title: &str, text: &str) -> u64 {
 }
 
 /// Moves the page without a redirect, and gives the move's revision.
-async fn move_page(c: &mut Client, token: &str, from: &str, to: &str) -> u64 {
+pub(super) async fn move_page(c: &mut Client, token: &str, from: &str, to: &str) -> u64 {
     let r = c
         .api_post(&format!(
             "action=move&from={}&to={}&noredirect=1&token={}",
@@ -66,7 +66,7 @@ async fn move_page(c: &mut Client, token: &str, from: &str, to: &str) -> u64 {
 }
 
 /// `action=revisiondelete` of one revision's text, `how` being `hide` or `show`.
-async fn text_of_revision(c: &mut Client, token: &str, how: &str, revid: u64) {
+pub(super) async fn text_of_revision(c: &mut Client, token: &str, how: &str, revid: u64) {
     let r = c
         .api_post(&format!(
             "action=revisiondelete&type=revision&ids={revid}&{how}=content&token={}",
@@ -77,7 +77,7 @@ async fn text_of_revision(c: &mut Client, token: &str, how: &str, revid: u64) {
 }
 
 /// The page's revisions with their texts, oldest first.
-async fn history(c: &mut Client, title: &str) -> Vec<Value> {
+pub(super) async fn history(c: &mut Client, title: &str) -> Vec<Value> {
     let r = c
         .api(&format!(
             "action=query&prop=revisions&titles={}&rvprop=ids|content|flags&rvslots=main\
@@ -92,7 +92,7 @@ async fn history(c: &mut Client, title: &str) -> Vec<Value> {
 }
 
 /// The text `prop=revisions` shows at a revision, if any.
-fn shown(history: &[Value], revid: u64) -> Option<String> {
+pub(super) fn shown(history: &[Value], revid: u64) -> Option<String> {
     history
         .iter()
         .find(|r| r["revid"] == revid)
@@ -102,7 +102,7 @@ fn shown(history: &[Value], revid: u64) -> Option<String> {
 }
 
 /// The flags of a revision's hidden text: `texthidden`, `erased`, `suppressed`.
-fn flags(history: &[Value], revid: u64) -> (bool, bool, bool) {
+pub(super) fn flags(history: &[Value], revid: u64) -> (bool, bool, bool) {
     let r = history
         .iter()
         .find(|r| r["revid"] == revid)
@@ -112,7 +112,7 @@ fn flags(history: &[Value], revid: u64) -> (bool, bool, bool) {
 }
 
 /// The page with its whole history as `POST /export` writes it for the caller.
-async fn exported(c: &mut Client, title: &str) -> String {
+pub(super) async fn exported(c: &mut Client, title: &str) -> String {
     let r = c
         .rest(
             "POST",
@@ -133,7 +133,7 @@ fn exported_revision(xml: &str, revid: u64) -> &str {
         .unwrap_or_else(|| panic!("r{revid} in {xml}"))
 }
 
-fn ask(token: &str) -> Value {
+pub(super) fn ask(token: &str) -> Value {
     json!({"reason": "privacy", "authority": "ticket:1", "token": token})
 }
 
@@ -397,10 +397,15 @@ async fn a_hidden_text_is_hidden_at_the_moves_that_kept_it() {
         ))
         .await;
     assert_eq!(r["revisiondelete"]["items"][0]["suppressed"], true, "{r}");
-    for (who, c) in [("Alice", &mut alice), ("a reader", &mut anon)] {
+    // Alice is in the suppression group, which a history gives the text (0126 A63), and
+    // which a parse and a comparison refuse as they refuse everyone.
+    for (who, c, left) in [
+        ("Alice", &mut alice, Some(libel())),
+        ("a reader", &mut anon, None),
+    ] {
         let h = history(c, "Project:Moved").await;
         for r in [held, moved] {
-            assert_eq!(shown(&h, r), None, "{who}, r{r}: {h:?}");
+            assert_eq!(shown(&h, r), left, "{who}, r{r}: {h:?}");
             assert_eq!(flags(&h, r), (true, false, true), "{who}, r{r}: {h:?}");
             let p = c.api(&read(r)).await;
             assert_eq!(p["error"]["code"], "permissiondenied", "{who}, r{r}: {p}");
@@ -505,6 +510,248 @@ async fn a_rollback_to_a_move_puts_back_the_text_it_kept_or_none() {
         now(&mut alice).await.as_deref(),
         Some("Bob was here again.")
     );
+}
+
+/// Fails unless `c` is told at each of `revs` that its text is hidden, by `prop=revisions`
+/// or, where the page is deleted, by `prop=deletedrevisions`, and is given the text beside
+/// that where `left`, in an answer no shared cache may keep, and nothing of it otherwise.
+async fn text_left(c: &mut Client, title: &str, module: &str, revs: &[u64], left: bool, who: &str) {
+    let p = if module == "revisions" { "rv" } else { "drv" };
+    let r = c
+        .send(
+            "GET",
+            &format!(
+                "/w/api.php?action=query&prop={module}&titles={}&{p}prop=ids%7Ccontent%7Cflags\
+                 &{p}slots=main&{p}limit=20&format=json&formatversion=2",
+                enc(title)
+            ),
+            None,
+            None,
+            &[],
+        )
+        .await;
+    let h = r.body["query"]["pages"][0][module]
+        .as_array()
+        .unwrap_or_else(|| panic!("{who}: {}", r.body));
+    for rev in revs {
+        let (hidden, erased, _) = flags(h, *rev);
+        assert!(hidden && !erased, "{who}, r{rev}: {h:?}");
+        let given = left.then(libel);
+        assert_eq!(shown(h, *rev), given, "{who}, r{rev}: {h:?}");
+        // The same where the revision is asked for alone, so that the answer does not hold
+        // the row of the record whose hiding is meant.
+        if module == "revisions" {
+            let one = c
+                .api(&format!(
+                    "action=query&prop=revisions&revids={rev}&rvprop=ids%7Ccontent&rvslots=main"
+                ))
+                .await;
+            let h = one["query"]["pages"][0][module]
+                .as_array()
+                .unwrap_or_else(|| panic!("{who}: {one}"));
+            assert_eq!(h.len(), 1, "{who}: {one}");
+            assert!(flags(h, *rev).0, "{who}, r{rev} alone: {one}");
+            assert_eq!(shown(h, *rev), given, "{who}, r{rev} alone: {one}");
+        }
+    }
+    if left {
+        let cache = r
+            .headers
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        assert!(
+            cache.contains("private") && !cache.contains("s-maxage"),
+            "{who}: kept by `{cache}`"
+        );
+    }
+}
+
+/// Fails unless `GET /record` says the text of the record that holds it is `state`, to `c`,
+/// gives it only where that is `hidden`, and says nothing of the text at the record of a
+/// move, which holds none.
+async fn record_says(
+    c: &mut Client,
+    holder: (u64, u64),
+    moves: &[(u64, u64)],
+    state: &str,
+    who: &str,
+) {
+    let r = c
+        .rest("GET", &format!("/record/{}/{}", holder.0, holder.1), None)
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{who}: {}", r.body);
+    // The text is the part a page's record adds to the three every record has.
+    assert_eq!(r.body["parts"][3]["state"], state, "{who}: {}", r.body);
+    assert_eq!(
+        r.body.to_string().contains(LIBEL),
+        state == "hidden",
+        "{who}: {}",
+        r.body
+    );
+    for m in moves {
+        let r = c
+            .rest("GET", &format!("/record/{}/{}", m.0, m.1), None)
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{who}: {}", r.body);
+        assert!(!r.body.to_string().contains(LIBEL), "{who}: {}", r.body);
+    }
+}
+
+/// 09 §6.3; 0006 A78; 0126 A63: a hidden text is given, flagged as hidden, to the group its
+/// hiding leaves it to, at the revision and at every move that kept it. That group is the
+/// one the hiding of the record that holds the text names: the deletion group, and the
+/// suppression group alone once it is suppressed, though the move's own record hides
+/// nothing. A move whose own record is hidden gives the text to those both hidings leave it
+/// to. The same holds of a deleted page's history, and an erased text is given to nobody.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn a_hidden_text_at_a_move_is_left_to_the_group_its_records_hiding_names() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (_database, app, mut alice, token, mut anon) = moderated("moveleft").await;
+    let mut reader = account(&alice.router, "Movereader", "movereader-secret-1234").await;
+    let mut sysop = account(&alice.router, "Movesysop", "movesysop-secret-1234").await;
+    grant(&app, "Movesysop", "sysop").await;
+    save(&mut alice, &token, "Project:Moving", "Clean start.").await;
+    let held = save(&mut alice, &token, "Project:Moving", &libel()).await;
+    let one = move_page(&mut alice, &token, "Project:Moving", "Project:Moved").await;
+    let two = move_page(&mut alice, &token, "Project:Moved", "Project:Moved on").await;
+    save(&mut alice, &token, "Project:Moved on", "Clean end.").await;
+    let title = "Project:Moved on";
+    let all = [held, one, two];
+    let holder = record_of(&mut alice, held).await;
+    let moves = [
+        record_of(&mut alice, one).await,
+        record_of(&mut alice, two).await,
+    ];
+
+    // Hidden from all but the deletion group, which Alice and an administrator are in.
+    text_of_revision(&mut alice, &token, "hide", held).await;
+    for (who, c, left) in [
+        ("no account", &mut anon, false),
+        ("an account", &mut reader, false),
+        ("an administrator", &mut sysop, true),
+        ("Alice", &mut alice, true),
+    ] {
+        text_left(c, title, "revisions", &all, left, who).await;
+        let state = if left { "hidden" } else { "withheld" };
+        record_says(c, holder, &moves, state, who).await;
+    }
+    text_left(
+        &mut anon,
+        title,
+        "revisions",
+        &all,
+        false,
+        "no account, again",
+    )
+    .await;
+
+    // Suppressed at the record that holds it: the deletion right alone is not enough, at
+    // the moves as at the revision.
+    let suppress = async |c: &mut Client, revid: u64, how: &str| {
+        let r = c
+            .api_post(&format!(
+                "action=revisiondelete&type=revision&ids={revid}&{how}&token={}",
+                enc(&token)
+            ))
+            .await;
+        assert_eq!(r["revisiondelete"]["items"][0]["status"], "Success", "{r}");
+    };
+    suppress(&mut alice, held, "hide=content&suppress=yes").await;
+    for (who, c, left) in [
+        ("suppressed, no account", &mut anon, false),
+        ("suppressed, an account", &mut reader, false),
+        ("suppressed, an administrator", &mut sysop, false),
+        ("suppressed, Alice", &mut alice, true),
+    ] {
+        text_left(c, title, "revisions", &all, left, who).await;
+        let state = if left { "hidden" } else { "withheld" };
+        record_says(c, holder, &moves, state, who).await;
+    }
+
+    // A deleted page's history says the same to those who may read it.
+    let t = enc(&token);
+    let r = alice
+        .api_post(&format!("action=delete&title={}&token={t}", enc(title)))
+        .await;
+    assert!(r["delete"].is_object(), "{r}");
+    let deleted = "deletedrevisions";
+    text_left(
+        &mut sysop,
+        title,
+        deleted,
+        &all,
+        false,
+        "deleted, an administrator",
+    )
+    .await;
+    text_left(&mut alice, title, deleted, &all, true, "deleted, Alice").await;
+    suppress(&mut alice, held, "hide=content&suppress=no").await;
+    text_left(
+        &mut sysop,
+        title,
+        deleted,
+        &all,
+        true,
+        "deleted, no longer suppressed",
+    )
+    .await;
+    let r = alice
+        .api_post(&format!("action=undelete&title={}&token={t}", enc(title)))
+        .await;
+    assert!(r["undelete"].is_object(), "{r}");
+
+    // One move's own record is suppressed as well: at that move both hidings are asked,
+    // and at the revision and the other move the holder's alone.
+    suppress(&mut alice, one, "hide=content&suppress=yes").await;
+    text_left(
+        &mut sysop,
+        title,
+        "revisions",
+        &[held, two],
+        true,
+        "a move suppressed",
+    )
+    .await;
+    text_left(
+        &mut sysop,
+        title,
+        "revisions",
+        &[one],
+        false,
+        "the suppressed move",
+    )
+    .await;
+    text_left(
+        &mut alice,
+        title,
+        "revisions",
+        &all,
+        true,
+        "a move suppressed, Alice",
+    )
+    .await;
+
+    // Erased, the text is given to nobody, though the hiding stands.
+    let r = erase(&mut alice, holder, ask(&token)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    for (who, c) in [
+        ("erased, no account", &mut anon),
+        ("erased, an administrator", &mut sysop),
+        ("erased, Alice", &mut alice),
+    ] {
+        let h = history(c, title).await;
+        for r in all {
+            assert_eq!(shown(&h, r), None, "{who}, r{r}: {h:?}");
+            let (hidden, erased, _) = flags(&h, r);
+            assert!(hidden && erased, "{who}, r{r}: {h:?}");
+        }
+        record_says(c, holder, &moves, "erased", who).await;
+    }
 }
 
 /// 0006 A39, A78; 0023 §8: a page that was moved is deleted, its history read by its
@@ -778,4 +1025,69 @@ async fn a_mention_is_told_once_across_an_erased_text() {
     rebuilds_alike(&database).await;
     app.catch_up_async().await.expect("addressing");
     assert_eq!(told().await, 1, "and of no other, after a rebuild");
+}
+
+/// 03 §6.1; 0013 A131: a page is moved away, leaving a redirect, and moved back over it.
+/// One step deletes the redirect, in the tenant's `log`, and moves the page to its title,
+/// in `pages`, both at one append time, and a partition's ID is random. A rebuild replays
+/// the deletion first whichever ID is the smaller, or two pages would hold one title and
+/// the rebuild would stop.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_moved_back_over_its_redirect_rebuilds_whatever_the_partitions_ids() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    // Instances are made until each order of the two IDs has been seen.
+    let mut seen = std::collections::BTreeSet::new();
+    for n in 0..64 {
+        let (database, _app, mut alice, token, mut anon) = moderated(&format!("moveback{n}")).await;
+        let ids = async |name: &str| -> u64 {
+            let id: i64 = direct(&database)
+                .await
+                .query_one(
+                    "SELECT partition FROM log.partition WHERE tenant = $1 AND name = $2",
+                    &[&TENANT, &name],
+                )
+                .await
+                .expect("the partition")
+                .get(0);
+            scatter_log_postgres::ids::partition_from_db(id)
+        };
+        if !seen.insert(ids("pages").await < ids("log").await) {
+            continue;
+        }
+        save(&mut alice, &token, "Library Base:Home", "The page.").await;
+        for (from, to) in [
+            ("Library Base:Home", "Library Base:Away"),
+            ("Library Base:Away", "Library Base:Home"),
+        ] {
+            let r = alice
+                .api_post(&format!(
+                    "action=move&from={}&to={}&token={}",
+                    enc(from),
+                    enc(to),
+                    enc(&token)
+                ))
+                .await;
+            assert_eq!(r["move"]["redirectcreated"], true, "{r}");
+        }
+        rebuilds_alike(&database).await;
+        let h = history(&mut anon, "Library Base:Home").await;
+        assert_eq!(
+            h.last().expect("a revision")["slots"]["main"]["content"],
+            "The page.",
+            "{h:?}"
+        );
+        let h = history(&mut anon, "Library Base:Away").await;
+        assert_eq!(
+            h.last().expect("a revision")["slots"]["main"]["content"],
+            "#REDIRECT [[Library Base:Home]]",
+            "{h:?}"
+        );
+        if seen.len() == 2 {
+            return;
+        }
+    }
+    panic!("only {seen:?} of the two orders of the IDs came up");
 }

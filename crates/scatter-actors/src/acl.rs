@@ -498,6 +498,28 @@ impl Acl {
             .filter(move |(_, r)| r.active_at(at))
     }
 
+    /// Whether one of this ACL's `read` restrictions leaves its target to `who`: the one
+    /// test of a `read` restriction, for a chain ([`read_decision`]), an index, a record's
+    /// parts and a name alike. A confidential one, which says who the target is for, asks
+    /// the groups alone ([`Effective::reads_in`]). One that hides something, a moderation
+    /// restriction or a hidden user's name wherever it is shown, asks also what a block or
+    /// the request's credential takes away ([`Effective::reads_hidden`]). One that names no
+    /// group leaves the target to nobody.
+    // implements 0126 §2 (A72)
+    #[must_use]
+    pub fn left_to(&self, kind: ReadKind, restriction: &Restriction, who: &Effective) -> bool {
+        // A hidden user's pages are absent, not removed, so their restriction comes here as
+        // a confidential one (09 §6.3); an actor's name is restricted only to hide it.
+        let hides = kind == ReadKind::Moderation || matches!(self.target, Target::Actor(_));
+        restriction.group.as_deref().is_some_and(|g| {
+            if hides {
+                who.reads_hidden(g)
+            } else {
+                who.reads_in(g)
+            }
+        })
+    }
+
     /// The right that sets this ACL (0016 §4; 0023 §1; 0056 §4): `protect` for a
     /// protection or a confidential restriction, the moderation rights for a moderation
     /// `read` restriction by target, `ts-config` for graphs and the tenant, `ts-takedown`
@@ -623,8 +645,9 @@ pub fn check<'a>(
 
 /// [`check`] for a target that `enclosing` namespaces and sets enclose (the target
 /// itself among them when it is one), so that a permission a scoped group grants counts
-/// there (09 §3.4). A `read` restriction is passed by a member of the group or of a group
-/// that includes it; every other restriction by members alone (09 §3.2).
+/// there (09 §3.4). A `read` restriction is passed by those [`Acl::left_to`] leaves its
+/// target to, a member of the group or of a group that includes it; every other restriction
+/// by members alone (09 §3.2).
 pub fn check_on<'a>(
     permission: &str,
     effective: &Effective,
@@ -635,20 +658,25 @@ pub fn check_on<'a>(
     if !effective.holds_on(permission, enclosing) {
         return Err(Denied::Permission(permission.to_string()));
     }
-    let passes = |g: &str| {
-        if permission == READ {
-            effective.reads_in(g)
-        } else {
-            effective.in_group(g)
-        }
-    };
     let mut restricted = false;
     for acl in chain {
         let kept = (permission == READ)
             .then(|| acl.confidential.as_ref().filter(|r| r.active_at(at)))
             .flatten();
-        for r in acl.restriction_at(permission, at).into_iter().chain(kept) {
+        let kind = acl.read_kind.unwrap_or(ReadKind::Confidential);
+        let main = acl.restriction_at(permission, at).map(|r| (kind, r));
+        for (kind, r) in main
+            .into_iter()
+            .chain(kept.map(|r| (ReadKind::Confidential, r)))
+        {
             restricted = true;
+            let passes = |g: &str| {
+                if permission == READ {
+                    acl.left_to(kind, r, effective)
+                } else {
+                    effective.in_group(g)
+                }
+            };
             match &r.group {
                 None => {
                     return Err(Denied::Nobody {
@@ -691,7 +719,9 @@ impl Visibility {
         self.groups.is_empty() && !self.nobody
     }
 
-    /// Whether a principal that holds `read` satisfies this visibility.
+    /// Whether a principal that holds `read` satisfies this visibility by its groups, which
+    /// is all a set of groups can say: whether a target hidden for one of them is left to
+    /// the principal is decided on its chain ([`read_decision`]).
     #[must_use]
     pub fn satisfied_by(&self, effective: &Effective) -> bool {
         !self.nobody && self.groups.iter().all(|g| effective.reads_in(g))
@@ -771,8 +801,7 @@ pub fn read_decision<'a>(
     let mut removed: Option<String> = None;
     for acl in chain {
         for (kind, r) in acl.read_restrictions_at(at) {
-            let satisfied = r.group.as_ref().is_some_and(|g| effective.reads_in(g));
-            if satisfied {
+            if acl.left_to(kind, r, effective) {
                 continue;
             }
             match kind {
@@ -1340,5 +1369,49 @@ mod tests {
         assert!(with_public.nobody);
         assert!(with_public.groups.is_empty());
         assert_eq!(with_public.key(), "!");
+    }
+
+    /// 09 §6.3 (0126 A72): a confidential restriction asks who is in its group, whatever
+    /// credential the request has; one that hides, on a target, a record or a name, and on
+    /// the pages of a hidden user, which are absent, asks what the credential gives too.
+    #[test]
+    fn what_hides_asks_the_credential_and_what_is_confidential_does_not() {
+        let key = |grants: &[&str]| {
+            evaluate(
+                &Principal {
+                    credential: Some(crate::evaluate::Credential {
+                        grants: grants.iter().map(|s| (*s).to_string()).collect(),
+                    }),
+                    ..Principal::registered(["board", "sysop", "suppress"].map(String::from))
+                },
+                GroupRegistry::default_registry(),
+                GrantRegistry::default_registry(),
+            )
+        };
+        let (basic, viewing) = (key(&[]), key(&["viewdeleted"]));
+        let session = eff(&["board", "sysop", "suppress"]);
+        let read = |t: Target, kind, group| Acl::read(t, kind, group, None);
+        let decide = |a: &Acl, who: &Effective| read_decision(who, [a], NOW);
+        let board = read(Target::Page(1), ReadKind::Confidential, "board");
+        for who in [&session, &basic, &viewing] {
+            assert_eq!(decide(&board, who), ReadDecision::Readable);
+            assert!(check("read", who, [&board], NOW).is_ok());
+        }
+        let deleted = read(Target::Page(2), ReadKind::Moderation, "sysop");
+        let suppressed = read(Target::Page(3), ReadKind::Moderation, "suppress");
+        let name = Target::Actor(ActorKey::local(9));
+        let hidden = read(name.clone(), ReadKind::Moderation, "suppress");
+        let their_page = read(name, ReadKind::Confidential, "suppress");
+        for (acl, readers) in [
+            (&deleted, [true, true, false]),
+            (&suppressed, [true, false, false]),
+            (&hidden, [true, false, false]),
+            (&their_page, [true, false, false]),
+        ] {
+            for (who, reads) in [&session, &viewing, &basic].into_iter().zip(readers) {
+                assert_eq!(decide(acl, who) == ReadDecision::Readable, reads, "{acl:?}");
+                assert_eq!(check("read", who, [acl], NOW).is_ok(), reads, "{acl:?}");
+            }
+        }
     }
 }

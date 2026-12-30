@@ -91,7 +91,7 @@ Actor records are projected to `view.actor`, whose columns, including `operator`
 
 ### 1.4 Actors with no stable numeric ID
 
-*Sources: [0007](../decisions/0007-actor-identity.md) §5; [0103](../decisions/0103-export-transfer-and-backup.md) §6.*
+*Sources: [0007](../decisions/0007-actor-identity.md) §5; [0103](../decisions/0103-export-transfer-and-backup.md) §6; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A61.*
 
 | Case | Treatment |
 |---|---|
@@ -102,7 +102,7 @@ Actor records are projected to `view.actor`, whose columns, including `operator`
 | **States with no revision metadata** | Observed states from JSON dumps carry no actor ([0002](../decisions/0002-source-graphs-and-mass-ingest.md) §8.3). Their actor is known only after a backfill from the API or the XML history dumps. |
 | **Fediverse actors** replying to a federated talk page | A surrogate `{base}/actor/{n}` of kind `federated`, whose actor record holds the remote actor IRI and its last-seen name; the IRI is content, never a key ([0022](../decisions/0022-federation.md) §8). |
 
-**Surrogates are minted by the tenant, in sequence,** from `log."{tenant}.actor_surrogate"` ([03](03-storage-caches-and-search.md) §2.3). Their actor key is `actor:{n}`: like `local`, the code `actor` is never registered, reads as the current tenant's, and is reserved in the shared namespace of slugs and issuer codes; outside the tenant a surrogate is named by its IRI. Its actor record is in the tenant's `actors` partition, keyed by that key. Surrogates carry no information about what they stand for. If a surrogate's actor record is erased, the surrogate stays behind as an opaque anonymous actor, and its revisions stay grouped. An IP seen after that erasure gets a new surrogate.
+**Surrogates are minted by the tenant, in sequence,** from `log."{tenant}.actor_surrogate"` ([03](03-storage-caches-and-search.md) §2.3). Their actor key is `actor:{n}`: like `local`, the code `actor` is never registered, reads as the current tenant's, and is reserved in the shared namespace of slugs and issuer codes; outside the tenant a surrogate is named by its IRI. Its actor record is in the tenant's `actors` partition, keyed by that key. Surrogates carry no information about what they stand for. If a surrogate's actor record is erased, the surrogate stays behind as an opaque anonymous actor, shown by its key, and its revisions stay grouped. A holder of `ts-erase` asks for it by the record ([01](01-log-and-records.md) §5.1), since a surrogate has no account that could ask to vanish. An IP or a name seen after that erasure gets a new surrogate, which shares nothing with the erased one: a later import of the same author does not bring the name back onto the old revisions, and the two are not one actor again (0126 A61).
 
 **No export carries a surrogate's raw value.** RDF, dumps, the update stream and federation name a surrogate by its IRI, `{base}/actor/{n}`, and nothing else; the raw value it stands for, an upstream IP address among them, stays in the actor record, which transfers and backups carry with the `actors` partition ([0103](../decisions/0103-export-transfer-and-backup.md) §6).
 
@@ -342,7 +342,7 @@ As built: `triplespace logins delete <name>` deletes a login (`accounts::delete_
 
 ### 3.1 Linking is opt-in
 
-*Sources: [0007](../decisions/0007-actor-identity.md) §7; [0122](../decisions/0122-credential-registries.md) §4, A5.*
+*Sources: [0007](../decisions/0007-actor-identity.md) §7; [0122](../decisions/0122-credential-registries.md) §4, A5; [0024](../decisions/0024-subsidiary-accounts.md) A40; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A74.*
 
 A user can **link** their local account to a foreign account they control, so that their attribution carries across sources. Nothing links accounts except the user's own request. The one link made without a separate request is a tenant account's link to the farm account it was created from, by the consent given once at farm signup ([0028](../decisions/0028-tenancy-policy.md) §2).
 
@@ -391,7 +391,7 @@ The first form holds the foreign account's actor key. The second, with no `forei
 - **A link is made through a binding.** An identity that signs in to another login is refused (`ts-oauth-bound-elsewhere`): the account is that person's to link. One that signs in to no login becomes a sign-in method of the holder's login in the same act, since the binding is what keeps the central ID and what a later login refreshes the link from; under strict names, where a login holds one identity (§2.10), it is refused (`ts-strict-identity`). Since a subject is bound to one login and a login has one account on a tenant, a foreign account is linked to at most one local account; a row that says otherwise is refused (`ts-link-taken`).
 - **Anyone reads an account's links at `GET /actor/{key}`,** its public profile ([18](18-api.md) §3.2), in the shape `GET /account` gives the holder: the target, the issuer and its label, the username and display name, and the account's page. The profile carries nothing private. Where the account's name is hidden from the reader ([09](09-security-and-moderation.md) §6.3) it answers `actor-not-found`, as for an account that does not exist, since a link would name the person the hide was meant to cover; an operator or a bot whose name is hidden is left out of another account's profile.
 - **One live record stands for a link.** When the profile gives another username or display name, at the holder's next login with that provider or the next time they link it, the link's record is erased and written again, never amended by a second record: unlinking then erases all there is, and no history keeps a name the holder has dropped. A link by name moves to the new username the same way.
-- **Unlinking.** `DELETE /account/links/{target}`, where the target is the link's as `GET /account` lists it: the foreign actor key, or `{issuer}:{username}` for a link by name. It erases the record as above and leaves the sign-in method.
+- **Unlinking.** `DELETE /account/links/{target}`, where the target is the link's as `GET /account` lists it: the foreign actor key, or `{issuer}:{username}` for a link by name. It erases the record as above and leaves the sign-in method. The erasure reaches the link's own record and no answer of the wiki's, since none but the two that are kept nowhere shows a link ([03](03-storage-caches-and-search.md) §9.10), and it is counted in the `link` rate class as making a link is (§6.2): over the limit both answer `429` with `Retry-After`.
 
 **Actor links are not identity clusters.** [0004](../decisions/0004-identity-clusters-and-equivalence.md) clusters content entities and rewrites them to a canonical ID ([04](04-entities-and-identifiers.md)). Actor links do neither:
 
@@ -487,13 +487,13 @@ A subsidiary may also be created on the OAuth consent page (§7.4), under the sa
 
 ### 4.6 Jobs, attribution and notifications
 
-*Sources: [0024](../decisions/0024-subsidiary-accounts.md) §6; [0025](../decisions/0025-oauth-server.md) §4; [0118](../decisions/0118-enforcement-below-the-handler.md) §6.*
+*Sources: [0024](../decisions/0024-subsidiary-accounts.md) §6; [0025](../decisions/0025-oauth-server.md) §4; [0118](../decisions/0118-enforcement-below-the-handler.md) §6, A36.*
 
 A job's **actor** is the subsidiary that submitted it; its **operator** is read from the actor record, and `requested_by` ([0012](../decisions/0012-api-requirements.md) §3, [0011](../decisions/0011-logs.md) §6.3) is kept only for the case where an administrator runs a job on someone else's behalf. The activity row's `operator` field ([0012](../decisions/0012-api-requirements.md) §3; [16](16-logs-feeds-and-notifications.md)) is filled for every row whose actor is a subsidiary, not only for jobs. In the metadata graph the subsidiary is a `prov:SoftwareAgent` with `prov:actedOnBehalfOf` its operator as of the revision's time (§1.5). Every record written with an OAuth token is attributed the same way, with the consumer tag beside it (§7.5).
 
 [0021](../decisions/0021-notifications.md) §2's routing stands: a mention of a subsidiary and the `job` reason for its jobs reach the operator's inbox, and a subsidiary has no inbox of its own. A `rights` notification for a subsidiary, its approval or a block, also goes to the operator. A `talk` message on the subsidiary's user talk page reaches the operator, since that is who can answer it.
 
-**A job has the authority it was submitted with.** The grants of the submitting credential are kept with the queued job and narrow what the runner may do in its name, and the runner evaluates the actor's groups and blocks as they are when the job runs ([09](09-security-and-moderation.md) §9.5; [0118](../decisions/0118-enforcement-below-the-handler.md) §6).
+**A job has the authority it was submitted with.** The grants of the submitting credential are kept with the queued job and narrow what the runner may do in its name, and the runner evaluates the actor's groups and blocks as they are when the job runs ([09](09-security-and-moderation.md) §9.5; [0118](../decisions/0118-enforcement-below-the-handler.md) §6, A36). So a revert queued with a key that has `ts-jobs` alone deletes, edits and moves nothing, and an export queued with a key that lacks `viewdeleted` holds nothing hidden. Revoking a key does not cancel the jobs it queued.
 
 ## 5. API keys and signing keys
 
@@ -522,13 +522,13 @@ Both forms authenticate the same subsidiary with the same grants:
 
 ### 5.3 Grants
 
-*Sources: [0024](../decisions/0024-subsidiary-accounts.md) §4; [0025](../decisions/0025-oauth-server.md) §3; [0075](../decisions/0075-mcp-server.md) §5.*
+*Sources: [0024](../decisions/0024-subsidiary-accounts.md) §4; [0025](../decisions/0025-oauth-server.md) §3; [0075](../decisions/0075-mcp-server.md) §5; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A72.*
 
 **Grants** restrict what a key may do below what the subsidiary may do. The effective permissions of a request are the subsidiary's permissions (§4.5) **intersected with** the permissions its key's grants cover; the same rule applies to the grants of an OAuth token (§7.4). Grants use MediaWiki's names where MediaWiki has them, so a Pywikibot user recognises them:
 
 | Grant | Covers |
 |---|---|
-| `basic` | `read`, and every read route. Always included |
+| `basic` | `read`, and every read route. Always included. Nothing hidden: see below |
 | `highvolume` | Bot rate limits (§6) and the `bot` flag, if the subsidiary holds `bot` |
 | `editpage` | `edit` on document pages, threads and posts |
 | `createeditmovepage` | `editpage` plus `createpage` and `move`; `property-create`, where Wikibase puts it |
@@ -536,7 +536,7 @@ Both forms authenticate the same subsidiary with the same grants:
 | `editprotected` | Edits admitted by protection ACLs the subsidiary's groups satisfy ([0023](../decisions/0023-moderation.md) §1) |
 | `patrol` | `patrol` |
 | `delete`, `protect`, `blockusers` | The administrative permissions of those names |
-| `viewdeleted` | `deletedhistory`, `deletedtext` |
+| `viewdeleted` | `deletedhistory`, `deletedtext` and `browsearchive`, and with them the reading of what is hidden or deleted |
 | `uploadfile` | `upload` and `reupload-own`: new files, and new versions of files the subsidiary uploaded |
 | `uploadeditmovefile` | `uploadfile` plus `reupload`, `reupload-shared`, `upload_by_url` and `movefile` |
 | `ts-jobs` *(Triplespace)* | `ts-runjob`, `ts-revertjob`, `ts-viewrejects`, `ts-retain`, `ts-convert` |
@@ -544,6 +544,8 @@ Both forms authenticate the same subsidiary with the same grants:
 **A key uploads only with one of the two upload grants** ([0024](../decisions/0024-subsidiary-accounts.md) A37), which are MediaWiki's, with what MediaWiki's cover less `suppressredirect`, which `createeditmovepage` has. Before them no grant covered `upload`, so no key and no token could store a file. A credential registry's issuer takes `uploadeditmovefile`, since a status list is a file another issuer may have uploaded ([25](25-credential-registries.md) §4.2).
 
 **A key that creates entities takes `createeditmovepage` as well as `editentity`** ([0024](../decisions/0024-subsidiary-accounts.md) A29). Creating an item or a property asks `createpage` with `edit` ([0016](../decisions/0016-permissions-and-access-control.md) A54), and `createpage` is one permission for entities and document pages, which `createeditmovepage` covers and `editentity` does not. A key with `editentity` alone edits entities that exist and creates none, and a key made to create entities can create document pages too, as its counterpart on a stock Wikibase can.
+
+**A key reads what is hidden with the grant `viewdeleted` and not without it** (0126 A72). The group a hiding names decides who reads what it hides, and a grant adds no group and takes none away; but a key, a token or a bot password whose grants do not cover `deletedhistory` and `deletedtext` is given nothing hidden, whatever groups its account is in ([09](09-security-and-moderation.md) §5.2). No grant covers `viewsuppressed`, so no credential reads a suppressed part, a suppression's event or a hidden name: that takes a session. What a confidential restriction leaves to a group is read with `basic`, since `read` is all it asks beside the group.
 
 A grant covers a permission only if the subsidiary holds it; a grant is never a way to gain one. The set is registry data (`docs/registry/grants.toml`, [0015](../decisions/0015-record-format-and-partition-registry.md) §5; [23](23-configuration-and-registry.md)), so an instance may add a grant for a permission it adds.
 
@@ -585,14 +587,14 @@ A request made with an OAuth token is limited as the **subsidiary** is limited: 
 
 ### 6.2 The class catalogue
 
-*Sources: [0024](../decisions/0024-subsidiary-accounts.md) §5; [0025](../decisions/0025-oauth-server.md) §6; [0027](../decisions/0027-preferences-and-portability.md) §3; [0039](../decisions/0039-files-and-media.md) §15; [0042](../decisions/0042-template-expansion-and-parsoid.md) §16; [0053](../decisions/0053-mirrored-pages.md) §11; [0054](../decisions/0054-forking-a-mirrored-page.md) §8; [0075](../decisions/0075-mcp-server.md) §5; [0083](../decisions/0083-write-path-in-three-tiers.md) §1; [0087](../decisions/0087-account-registration-and-challenges.md) §4; [0100](../decisions/0100-email-addresses-and-verification-codes.md) §2.*
+*Sources: [0024](../decisions/0024-subsidiary-accounts.md) §5, A40; [0025](../decisions/0025-oauth-server.md) §6; [0027](../decisions/0027-preferences-and-portability.md) §3; [0039](../decisions/0039-files-and-media.md) §15; [0042](../decisions/0042-template-expansion-and-parsoid.md) §16; [0053](../decisions/0053-mirrored-pages.md) §11; [0054](../decisions/0054-forking-a-mirrored-page.md) §8; [0075](../decisions/0075-mcp-server.md) §5; [0083](../decisions/0083-write-path-in-three-tiers.md) §1; [0087](../decisions/0087-account-registration-and-challenges.md) §4; [0100](../decisions/0100-email-addresses-and-verification-codes.md) §2.*
 
 | Class | Counts | Default (`user` / `bot`) |
 |---|---|---|
 | `edit` | Local change sets and page and thread records | 90 / 3,000 per minute |
 | `create` | New entities, pages and threads | 30 / 1,000 per minute |
 | `move` | Page and thread renames and moves | 8 / 100 per minute |
-| `link` | `same-as`, `different-from`, `equivalent-property` | 30 / 1,000 per minute |
+| `link` | `same-as`, `different-from`, `equivalent-property`; an account's public links, each begun and each removed (§3.1; [0024](../decisions/0024-subsidiary-accounts.md) A40) | 30 / 1,000 per minute |
 | `job` | Bulk-job submissions ([0002](../decisions/0002-source-graphs-and-mass-ingest.md) §8.1); an administrator starts a Nuke or a job revert through a subsidiary they operate (§4.1) | 0 / 10 per hour |
 | `read` | API requests of any kind, by key or session; token refreshes, against the subsidiary ([0025](../decisions/0025-oauth-server.md) §6); every MCP tool call ([0075](../decisions/0075-mcp-server.md) §5). Counted for authenticated principals only once a per-process count passes a fraction of the limit, and never for a response served from L0 or L1 (§6.3) | 5,000 / 50,000 per minute |
 | `stream`, `atom` | Open streams and Atom fetches ([0020](../decisions/0020-change-feeds.md) §4) | 5 / 20 concurrent; 60 / 600 per hour |

@@ -26,15 +26,16 @@
 //!   ([`scatter_log_postgres::Frontiers`]), so an append writes the nodes it completes
 //!   without reading siblings or the root back.
 
-use std::collections::{BTreeMap, HashMap};
-use std::sync::Mutex;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
 
 use deadpool_postgres::{ClientWrapper, Pool};
 use scatter_log_postgres::ids::{partition_to_db, to_db};
 use scatter_log_postgres::{Frontiers, PgClient};
 use scatter_projection::{Backend, ProjectionError, QueueLag, Queued, Stored, Work};
 use triplespace_db::lease::{self, Conn};
-use triplespace_db::projection_state;
+use triplespace_db::rebuild::{Found, Patience};
+use triplespace_db::{projection_state, rebuild};
 
 use crate::common::{PartitionInfo, Partitions};
 
@@ -95,8 +96,14 @@ pub struct PgCx {
     /// The partitions with records whose composition waits for this unit of work to
     /// commit (03 §6.2), where the store composes after commit.
     deferred: Vec<u64>,
+    /// The entities a restriction took out of each tenant's public form in this unit of
+    /// work, which leave its update stream before it commits. Behind a mutex as
+    /// `partitions` is.
+    leaving: Mutex<BTreeMap<String, BTreeSet<String>>>,
     /// The instance act this unit of work writes as part of, where one is open.
     attester: Option<AttesterSlot>,
+    /// The rebuild this unit of work empties the views for, by its name in the mark it set.
+    rebuild: Option<String>,
 }
 
 /// [`Attester`], shown by its presence alone.
@@ -116,6 +123,20 @@ struct PartitionCache {
 }
 
 impl PgCx {
+    /// A unit of work on a connection whose transaction is open.
+    fn on(conn: Held) -> Self {
+        Self {
+            conn,
+            positions: BTreeMap::new(),
+            partitions: Mutex::new(PartitionCache::default()),
+            frontiers: Frontiers::new(),
+            deferred: Vec::new(),
+            leaving: Mutex::default(),
+            attester: None,
+            rebuild: None,
+        }
+    }
+
     /// Notes that `partition` has records to compose once this unit of work commits.
     pub fn defer(&mut self, partition: u64) {
         if !self.deferred.contains(&partition) {
@@ -126,6 +147,26 @@ impl PgCx {
     /// The partitions noted with [`Self::defer`], which are then forgotten.
     pub fn take_deferred(&mut self) -> Vec<u64> {
         std::mem::take(&mut self.deferred)
+    }
+
+    /// Notes that `ids`, or something they showed, are hidden from now on, and so leave the
+    /// update stream of `tenant` in this unit of work (02 §6.3; 0126 A51). A crate above
+    /// this one holds the stream, and takes them from it ([`Self::take_leaving`]).
+    pub fn leaves_stream(&self, tenant: &str, ids: &[String]) {
+        if ids.is_empty() {
+            return;
+        }
+        self.leaving
+            .lock()
+            .expect("the note")
+            .entry(tenant.to_string())
+            .or_default()
+            .extend(ids.iter().cloned());
+    }
+
+    /// What [`Self::leaves_stream`] noted, by tenant, which is then forgotten.
+    pub fn take_leaving(&mut self) -> BTreeMap<String, BTreeSet<String>> {
+        std::mem::take(self.leaving.get_mut().expect("the note"))
     }
 
     /// The driver's own client, for SQL outside the store's functions. Statements sent
@@ -235,13 +276,42 @@ impl Partitions for PgCx {
 }
 
 /// The backend.
+///
+/// While the mark of a rebuild that has not finished stands (`ops.rebuild`; 03 §6.1; 0013
+/// A133), it opens no unit of work but that rebuild's own: whatever would be composed,
+/// written or judged in one would go by views that may lack what hides a thing they show.
+/// Each unit of work it does open shares a lock that a rebuild takes alone before it empties
+/// the views, so that a rebuild waits for what is open and what comes meanwhile is refused
+/// as under the mark (0013 A134).
 #[derive(Debug, Clone)]
 pub struct PgBackend {
     pool: Pool,
+    /// The rebuild this backend and its clones are running, by its name in the mark.
+    rebuild: Arc<Mutex<Option<String>>>,
+    /// Whether it opens units of work whatever the mark says.
+    any_state: bool,
+    /// How long its rebuild waits for the units of work of others.
+    patience: Patience,
 }
 
 fn backend(e: impl std::fmt::Display) -> ProjectionError {
     ProjectionError::Backend(e.to_string())
+}
+
+/// A row of `ops.projection_work` as a worker leases it: its ID, consumer, tenant,
+/// partition, offset, key and attempts.
+fn queued(r: &tokio_postgres::Row) -> Result<Queued, ProjectionError> {
+    Ok(Queued {
+        id: u64::try_from(r.get::<_, i64>(0)).map_err(backend)?,
+        work: Work {
+            projection: r.get(1),
+            tenant: r.get(2),
+            partition: scatter_log_postgres::ids::partition_from_db(r.get(3)),
+            offset: u64::try_from(r.get::<_, i64>(4)).map_err(backend)?,
+            key: r.get(5),
+        },
+        attempts: u32::try_from(r.get::<_, i32>(6)).unwrap_or(u32::MAX),
+    })
 }
 
 /// A Postgres error, with the server's message rather than the driver's "db error".
@@ -250,11 +320,142 @@ fn pg(e: tokio_postgres::Error) -> ProjectionError {
     ProjectionError::Backend(crate::common::describe(&e))
 }
 
+/// When the worker tries a stalled row of `ops.projection_work` again, in SQL, with `$1` the
+/// attempts after which a row is leased with the others no longer: a second after the
+/// attempt that made it one, twice as long after each that follows, and five minutes at
+/// most, as a partition's composition is tried again (0083 A11). A stalled row is one that
+/// `restricts` (03 §6.1; 0126 A75): while it waits the reports are read live, so it is
+/// never given up. `NULL` for a row that has not failed.
+pub const NEXT_ATTEMPT: &str =
+    "failed_at + least(300, power(2, least(attempts - $1, 16))) * interval '1 second'";
+
+/// What a failed row of the queue holds in place of its error once an erasure has taken
+/// the error's text (`forget_errors`). Trying the row again says the error again.
+pub const ERROR_ERASED: &str = "the text of this error went with an erasure";
+
+/// Takes the text of the errors the queue keeps, for an erasure (03 §9.9; 0126 A57): an
+/// error can quote the value it met. The rows of `tenant`, or every row for a mirror's
+/// takedown (`""`), whose content every tenant's composition reads. That a row failed, how
+/// often and when stand, so an operator still finds it and can have it tried again.
+///
+/// A row a worker holds at that moment is not waited for: it may be the composition of
+/// what this erasure has locked. It is no row a worker has given up on, so it is tried
+/// until it is done or its error is written anew.
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn forget_errors(cx: &PgCx, tenant: &str) -> Result<(), String> {
+    cx.execute(
+        "UPDATE ops.projection_work SET last_error = $2
+         WHERE id IN (SELECT id FROM ops.projection_work
+                      WHERE last_error IS NOT NULL AND ($1 = '' OR tenant = $1)
+                      ORDER BY id FOR UPDATE SKIP LOCKED)",
+        &[&tenant, &ERROR_ERASED],
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| crate::common::describe(&e))
+}
+
 impl PgBackend {
     /// Over a pool.
     #[must_use]
     pub fn new(pool: Pool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            rebuild: Arc::default(),
+            any_state: false,
+            patience: Patience::default(),
+        }
+    }
+
+    /// The same backend, whose rebuild waits for the units of work of others as `patience`
+    /// says.
+    #[must_use]
+    pub fn with_patience(mut self, patience: Patience) -> Self {
+        self.patience = patience;
+        self
+    }
+
+    /// The same pool behind a backend that opens units of work whatever state the views
+    /// are in, and does not ask: for what reads how far each stands, and nothing they hold.
+    #[must_use]
+    pub fn in_any_state(&self) -> Self {
+        Self {
+            any_state: true,
+            ..Self::new(self.pool.clone())
+        }
+    }
+
+    /// Goes on under the mark `run`, which a restore set before it wrote the log
+    /// ([`rebuild::set_for_restore`]): this backend's rebuild is the restore's.
+    pub fn restoring(&self, run: &str) {
+        *self.rebuild.lock().expect("the rebuild") = Some(run.to_owned());
+    }
+
+    /// Takes away the mark of the rebuild this backend ran ([`Backend::begin_rebuild`]): the
+    /// views are whole, and are read again from here. Not while one of `projections`, which
+    /// are the rebuild's, has records of a partition left to apply: the mark then stays, and
+    /// what is behind is returned, each partition with the projection and how many it lacks.
+    ///
+    /// Asked, and the mark taken away, under the lock that every unit of work shares, taken
+    /// alone, so that nothing is appended between the two (0013 A134).
+    ///
+    /// # Errors
+    ///
+    /// The database's; or another rebuild has emptied the views since, whose mark stays.
+    pub async fn rebuilt(
+        &self,
+        projections: &[&str],
+    ) -> Result<Vec<(u64, String, u64)>, ProjectionError> {
+        let Some(run) = self.rebuild.lock().expect("the rebuild").clone() else {
+            return Ok(Vec::new());
+        };
+        let conn = self.connection().await?;
+        conn.batch_execute("BEGIN").await.map_err(pg)?;
+        self.alone(&conn).await?;
+        let cx = PgCx::on(conn);
+        if !rebuild::clear(cx.conn(), &run).await.map_err(pg)? {
+            self.rollback(cx).await?;
+            return Err(backend(rebuild::SUPERSEDED));
+        }
+        let behind = projection_state::behind(&cx, projections)
+            .await
+            .map_err(pg)?;
+        if !behind.is_empty() {
+            self.rollback(cx).await?;
+            return Ok(behind);
+        }
+        self.commit(cx).await?;
+        *self.rebuild.lock().expect("the rebuild") = None;
+        Ok(behind)
+    }
+
+    /// Takes the lock every unit of work shares alone, saying what it waits for.
+    async fn alone(&self, conn: &Held) -> Result<(), ProjectionError> {
+        rebuild::alone(&***conn, self.patience, |holders| {
+            eprintln!(
+                "rebuild: waits for what was open before it, and meanwhile nothing else that \
+                 writes is begun: {holders}"
+            );
+        })
+        .await
+        .map_err(|e| match e {
+            rebuild::AloneError::Database(e) => pg(e),
+            held @ rebuild::AloneError::Held { .. } => backend(held),
+        })
+    }
+
+    /// A connection for a unit of work, not yet in a transaction: the request's, unless a
+    /// unit of work is open on it already, since one opened inside another takes a
+    /// connection of its own.
+    async fn connection(&self) -> Result<Held, ProjectionError> {
+        let mut conn = lease::get(&self.pool).await.map_err(backend)?;
+        if !conn.begin_unit() {
+            conn = Conn::from(self.pool.get().await.map_err(backend)?);
+        }
+        Ok(Held(Some(conn)))
     }
 
     /// The pool.
@@ -268,22 +469,50 @@ impl Backend for PgBackend {
     type Cx = PgCx;
 
     async fn begin(&self) -> Result<PgCx, ProjectionError> {
-        // The request's connection, unless a unit of work is open on it already: one
-        // opened inside another takes a connection of its own.
-        let mut conn = lease::get(&self.pool).await.map_err(backend)?;
-        if !conn.begin_unit() {
-            conn = Conn::from(self.pool.get().await.map_err(backend)?);
+        let conn = self.connection().await?;
+        if self.any_state {
+            conn.batch_execute("BEGIN").await.map_err(pg)?;
+            return Ok(PgCx::on(conn));
         }
-        let conn = Held(Some(conn));
+        let ours = self.rebuild.lock().expect("the rebuild").clone();
+        // The lock shared and the mark read in the round trip that opens the transaction
+        // (0013 A133, A134).
+        let why = match (
+            rebuild::begin(&conn, ours.is_some()).await.map_err(pg)?,
+            ours,
+        ) {
+            (Found::Whole, None) => return Ok(PgCx::on(conn)),
+            (Found::Marked { run, .. }, Some(ours)) if run == ours => return Ok(PgCx::on(conn)),
+            (_, Some(_)) => rebuild::SUPERSEDED,
+            (Found::Marked { why, .. }, None) => why,
+            (Found::Beginning, None) => rebuild::BEGINNING,
+        };
+        conn.batch_execute("ROLLBACK").await.map_err(pg)?;
+        conn.release();
+        if rebuild::refused(why) {
+            lease::note_refused();
+        }
+        Err(backend(why))
+    }
+
+    /// Waits for the units of work that are open, and lets none open from then on. The mark
+    /// is set before anything is emptied and in the same transaction, in place of one an
+    /// earlier rebuild left, but not of a restore's (0013 A133, A134).
+    /// [`PgBackend::rebuilt`] takes it away.
+    async fn begin_rebuild(&self) -> Result<PgCx, ProjectionError> {
+        let conn = self.connection().await?;
         conn.batch_execute("BEGIN").await.map_err(pg)?;
-        Ok(PgCx {
-            conn,
-            positions: BTreeMap::new(),
-            partitions: Mutex::new(PartitionCache::default()),
-            frontiers: Frontiers::new(),
-            deferred: Vec::new(),
-            attester: None,
-        })
+        // First, holding nothing that a unit of work it waits for could want.
+        self.alone(&conn).await?;
+        let ours = self.rebuild.lock().expect("the rebuild").clone();
+        let Some(run) = rebuild::set(&**conn, ours.as_deref()).await.map_err(pg)? else {
+            conn.batch_execute("ROLLBACK").await.map_err(pg)?;
+            conn.release();
+            return Err(backend(rebuild::RESTORING));
+        };
+        let mut cx = PgCx::on(conn);
+        cx.rebuild = Some(run);
+        Ok(cx)
     }
 
     async fn commit(&self, cx: PgCx) -> Result<(), ProjectionError> {
@@ -302,6 +531,11 @@ impl Backend for PgBackend {
         scatter_log_postgres::client::commit(&cx)
             .await
             .map_err(pg)?;
+        lease::note_committed();
+        // The views are emptied, and this backend's to fill, from the commit on.
+        if let Some(run) = cx.rebuild {
+            *self.rebuild.lock().expect("the rebuild") = Some(run);
+        }
         cx.conn.release();
         Ok(())
     }
@@ -369,10 +603,14 @@ impl Backend for PgBackend {
     ) -> Result<Vec<String>, ProjectionError> {
         let rows = cx
             .query(
-                "SELECT tenant FROM ops.projection_work
-                 WHERE projection = $1 AND attempts < $2
-                 GROUP BY tenant ORDER BY min(id)",
-                &[&consumer, &i32::try_from(max_attempts).unwrap_or(i32::MAX)],
+                &format!(
+                    "SELECT tenant FROM ops.projection_work
+                     WHERE projection = $2
+                       AND (attempts < $1
+                            OR restricts AND coalesce({NEXT_ATTEMPT} <= now(), true))
+                     GROUP BY tenant ORDER BY min(id)"
+                ),
+                &[&i32::try_from(max_attempts).unwrap_or(i32::MAX), &consumer],
             )
             .await
             .map_err(pg)?;
@@ -460,21 +698,40 @@ impl Backend for PgBackend {
             )
             .await
             .map_err(pg)?;
-        rows.iter()
-            .map(|r| {
-                Ok(Queued {
-                    id: u64::try_from(r.get::<_, i64>(0)).map_err(backend)?,
-                    work: Work {
-                        projection: r.get(1),
-                        tenant: r.get(2),
-                        partition: scatter_log_postgres::ids::partition_from_db(r.get(3)),
-                        offset: u64::try_from(r.get::<_, i64>(4)).map_err(backend)?,
-                        key: r.get(5),
-                    },
-                    attempts: u32::try_from(r.get::<_, i32>(6)).unwrap_or(u32::MAX),
-                })
-            })
-            .collect()
+        rows.iter().map(queued).collect()
+    }
+
+    /// The stalled rows are those that `restrict`; the key whose last attempt is longest
+    /// ago comes first, so that one that keeps failing holds up no other.
+    async fn claim_stalled(
+        &self,
+        cx: &mut PgCx,
+        consumer: &str,
+        tenant: &str,
+        max_attempts: u32,
+    ) -> Result<Vec<Queued>, ProjectionError> {
+        let rows = cx
+            .query(
+                &format!(
+                    "SELECT id, projection, tenant, partition, \"offset\", key, attempts
+                     FROM ops.projection_work
+                     WHERE projection = $2 AND tenant = $3 AND restricts AND attempts >= $1
+                       AND key = (SELECT key FROM ops.projection_work
+                                  WHERE projection = $2 AND tenant = $3 AND restricts
+                                    AND attempts >= $1
+                                    AND coalesce({NEXT_ATTEMPT} <= now(), true)
+                                  ORDER BY failed_at NULLS FIRST, id LIMIT 1)
+                     ORDER BY id FOR UPDATE SKIP LOCKED"
+                ),
+                &[
+                    &i32::try_from(max_attempts).unwrap_or(i32::MAX),
+                    &consumer,
+                    &tenant,
+                ],
+            )
+            .await
+            .map_err(pg)?;
+        rows.iter().map(queued).collect()
     }
 
     async fn finish(&self, cx: &mut PgCx, ids: &[u64]) -> Result<(), ProjectionError> {
@@ -510,9 +767,11 @@ impl Backend for PgBackend {
         let rows = cx
             .query(
                 "SELECT projection, tenant,
-                        count(*) FILTER (WHERE attempts < $1),
-                        count(*) FILTER (WHERE attempts >= $1),
-                        coalesce(extract(epoch FROM now() - min(queued_at) FILTER (WHERE attempts < $1)), 0)::bigint
+                        count(*) FILTER (WHERE attempts < $1 OR restricts),
+                        count(*) FILTER (WHERE attempts >= $1 AND NOT restricts),
+                        coalesce(extract(epoch FROM now() - min(queued_at)
+                                         FILTER (WHERE attempts < $1 OR restricts)), 0)::bigint,
+                        count(*) FILTER (WHERE attempts >= $1 AND restricts)
                  FROM ops.projection_work
                  GROUP BY projection, tenant ORDER BY projection, tenant",
                 &[&i32::try_from(max_attempts).unwrap_or(i32::MAX)],
@@ -525,6 +784,7 @@ impl Backend for PgBackend {
                 consumer: r.get(0),
                 tenant: r.get(1),
                 waiting: u64::try_from(r.get::<_, i64>(2)).unwrap_or(0),
+                stalled: u64::try_from(r.get::<_, i64>(5)).unwrap_or(0),
                 failed: u64::try_from(r.get::<_, i64>(3)).unwrap_or(0),
                 oldest_seconds: u64::try_from(r.get::<_, i64>(4)).unwrap_or(0),
             })

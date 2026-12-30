@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-11-08
-- **Updated:** 2026-12-07 (A20)
+- **Updated:** 2026-12-30 (A23)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0007](0007-actor-identity.md), [0024](0024-subsidiary-accounts.md), [0030](0030-edit-filters.md), [0047](0047-special-pages.md)
 
@@ -251,3 +251,30 @@ Replaced text: 16 §2.2.
 - **Source:** Direct: Claude, while testing the job routes against restricted pages, 2026-12-07; confirmed by James, 2026-12-07
 - **Change:** extends §3; extends §6
 - **Summary:** Two calls made while attacking the job routes. A revert reaches no further than its actor reads: a record whose target a confidential restriction keeps from the person reverting is listed and left as it is, whatever its inverse would be, as §3 already had it for an undeletion; before, a holder of `ts-revertjob` outside a page's group could put back text on that page, or take it away, by reverting a job. And a queued job's parameters are shown to its submitter alone: `GET /jobs` and `GET /jobs/{id}` answer `params: null` for a job that waits or runs under the runner to everyone else, since the parameters are the request as it was made and may name what only the submitter reads; before, a queued export listed its pages, restricted ones among them, to every reader. Chapter text: 05 §3.3; 18 §3.2.
+
+### A21. A revert puts back no hidden text or state
+
+- **Date:** 2026-12-30
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-30; unconfirmed
+- **Change:** amends §3
+- **Summary:** A job's revert skips a record whose previous text or state is hidden from anyone and lists it with that reason, as it does where the previous text is erased. It wrote the hidden text as a new, public edit. The previous state is read under the lock of the write, and a deletion it lifts or a post it hides is written over the restrictions that stand then (0023 A29). The reasons are 0126 A67. Chapter text: 05 §3.3.
+
+Replaced text: none.
+
+### A22. A revert deletes an entity only where the job created it
+
+- **Date:** 2026-12-30
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-30 review of 0126's branch, 2026-12-30; unconfirmed
+- **Change:** amends §3
+- **Summary:** A job's revert took a record with no earlier state for the entity's creation and deleted the entity. There are three reasons for there being none, and the record's own operation tells the first from the rest. (1) The record is a `create` or an `adopt`: the job made the entity, and the inverse is its deletion, as before. (2) The wiki has earlier change sets of the entity and all of them are erased: the revert deleted an entity that the job had only changed. The record is now listed, with the reason a page's gets, that the previous state is erased. (3) The wiki has no earlier change set, and the entity is a mirror's or a source's: the job's was the first local statement about it, and the revert tried to delete an entity that is not the wiki's to delete. Now what the wiki said is taken back to nothing, by the operations that remove it, and the entity stays as its source has it. A record whose own content is erased is listed, since its operation is gone with it. An earlier state that is hidden was listed already (A21). Chapter text: 05 §3.3.
+
+Replaced text: none.
+
+### A23. A revert's edits need `edit`, and a key moves nothing back that its grants do not cover
+
+- **Date:** 2026-12-30
+- **Source:** Direct: Claude, while building the fixes of the second 2026-12-30 review of 0126's branch, 2026-12-30; unconfirmed
+- **Change:** amends §3; extends A18
+- **Summary:** A job's revert puts back a text or a state where the person reverting holds `edit` on the page or the entity, and `editinterface` for a page of the interface. What they may not write is listed with the right it needs, as a deletion without `delete` was. The edits had no test but reading. So a restriction of `edit` on the target holds against a revert as against an edit. A move back needs nothing beyond `ts-revertjob`, as A18 has it. A18 speaks of a person and not of a credential: where the request that asked for the revert had less than its account, by a key's grants or by a block on its address, a move back needs what `action=move` asks at both titles, so that a key does by a revert no more than its grants allow (0118 A36). 0118 §6, written two days after A18, has every record a job writes pass the checks of the write path, "the edits and moves a revert undoes" among them, which would ask for `move` in a session too. A18 is the more explicit of the two on this act and is kept; which of them is to hold for a session is James's to say. The rest of A18 stands as well: a revision that changed the content model is taken back without a test of `editcontentmodel`, and the move back leaves no redirect. Chapter text: 05 §3.3; 09 §9.5; `routes.toml`.
+
+Replaced text: 05 §3.3, of the rights of a revert's records.

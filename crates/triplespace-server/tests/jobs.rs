@@ -505,6 +505,7 @@ async fn a_large_import_runs_through_the_queue() {
             .unwrap(),
             payload: Some(xml.clone()),
             actor: owner_key(&database).await,
+            authority: triplespace_api_ingest::authority::Authority::operators(),
         },
     )
     .await
@@ -602,6 +603,7 @@ async fn a_large_import_runs_through_the_queue() {
         params: serde_json::json!({"source": "upload", "prefix": "librarybase", "issuer": "librarybase"}),
         payload: Some(payload.to_vec()),
         actor: importer.clone(),
+        authority: triplespace_api_ingest::authority::Authority::operators(),
     };
     let held = jobs::submit(store, &import(&xml)).await.expect("submit");
     let claimed = jobs::claim(
@@ -739,6 +741,7 @@ async fn a_large_import_runs_through_the_queue() {
             params: serde_json::json!({"source": "upload", "prefix": "imported"}),
             payload: Some(b"<mediawiki></mediawiki>".to_vec()),
             actor: "local:1".into(),
+            authority: triplespace_api_ingest::authority::Authority::operators(),
         },
     )
     .await
@@ -759,6 +762,7 @@ async fn a_large_import_runs_through_the_queue() {
             params: serde_json::json!({"source": "upload", "prefix": "imported"}),
             payload: Some(b"not xml at all".to_vec()),
             actor: "local:1".into(),
+            authority: triplespace_api_ingest::authority::Authority::operators(),
         },
     )
     .await
@@ -854,6 +858,7 @@ async fn a_dump_runs_through_the_queue() {
             params: serde_json::json!({"keep": 2}),
             payload: None,
             actor: "local:1".into(),
+            authority: triplespace_api_ingest::authority::Authority::operators(),
         },
     )
     .await
@@ -936,6 +941,7 @@ fn broken_job(tenant: &str, kind: jobs::Kind) -> jobs::Submission {
         params: serde_json::json!({"source": "upload", "prefix": "imported", "reverts": 1}),
         payload: Some(b"not xml at all".to_vec()),
         actor: "local:1".into(),
+        authority: triplespace_api_ingest::authority::Authority::operators(),
     }
 }
 
@@ -1279,6 +1285,7 @@ async fn a_job_that_loses_its_claim_is_stopped() {
             .unwrap(),
             payload: Some(dump_xml()),
             actor: owner_key(&database).await,
+            authority: triplespace_api_ingest::authority::Authority::operators(),
         },
     )
     .await

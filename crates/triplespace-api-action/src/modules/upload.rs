@@ -27,8 +27,8 @@
 use std::time::{Duration, SystemTime};
 
 use scatter_files::{Action, FileName, FileTypes, PAYLOAD_UPLOAD, Upload};
-use scatter_ingest::IngestError;
 use scatter_ingest::write::{Attestation, RawRecord, Request, write_raw};
+use scatter_ingest::{IngestError, IngestStore as _};
 use scatter_log::cbor::Value as Cbor;
 use scatter_pages::{PAYLOAD_PAGE, PageOp};
 use scatter_projection::Backend as _;
@@ -294,11 +294,13 @@ struct Append<'a> {
 }
 
 /// Appends the records of a file write in one unit of work and commits; the last
-/// record's page ID and revision ID.
+/// record's page ID and revision ID. For a revert, `back` is the version it puts back, with
+/// the refusal where that was hidden or erased since it was read (0126 A67).
 async fn append(
     ctx: &Ctx,
     comment: Option<&str>,
     records: Vec<Append<'_>>,
+    back: Option<(&queries::files::Version, ApiError)>,
 ) -> Result<(u64, Option<u64>), ApiError> {
     let actor = ctx
         .caller
@@ -329,6 +331,21 @@ async fn append(
         if let Err(e) = held {
             let _ = store.rollback(cx).await;
             return Err(e.into());
+        }
+    }
+    if let Some((version, bad)) = back {
+        let partition = scatter_log_postgres::ids::partition_from_db(version.partition);
+        let stands = async {
+            store
+                .lock_partition(&mut cx, partition)
+                .await
+                .map_err(|e| ApiError::new("failed-save", e.to_string()))?;
+            Ok::<_, ApiError>(queries::files::may_put_back(&cx, version).await?)
+        }
+        .await;
+        if !matches!(stands, Ok(true)) {
+            let _ = store.rollback(cx).await;
+            return Err(stands.err().unwrap_or(bad));
         }
     }
     let mut last = (0, None);
@@ -578,7 +595,7 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
         content: upload.to_json(),
         extra: Vec::new(),
     });
-    let (page_id, _) = append(ctx, comment.as_deref(), records).await?;
+    let (page_id, _) = append(ctx, comment.as_deref(), records, None).await?;
     triplespace_files::finish(ctx.db(), &entry.key).await?;
     let out = written(ctx, &t, page_id, t.page.is_none()).await?;
     Ok(ApiResponse::ok(json!({"upload": Value::Object(out)})))
@@ -664,6 +681,7 @@ pub async fn revert(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
             content: upload.to_json(),
             extra: Vec::new(),
         }],
+        Some((old, bad())),
     )
     .await?;
     let out = written(ctx, &t, page_id, false).await?;

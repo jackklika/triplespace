@@ -200,9 +200,25 @@ pub(crate) async fn flag(cx: &PgCx, hiding: &Hiding<'_>, shown: &mut Shown) -> R
     // restriction written, changed or retired, or a protection, which purges
     // nothing. The hidden set is decided per request, so the purge is for the
     // layers that hold public forms: a proxy's tags, and the tenant epoch.
+    let previous = previous_content(cx, h.partition, key, h.offset).await?;
     let now = json.as_ref().and_then(read_part);
-    let before = read_before(cx, h.partition, key, h.offset).await?;
+    let before = previous.as_ref().and_then(read_part);
     if now.is_some() || before.is_some() {
+        // An answer about one subject may hold another's label, which no tag of the
+        // other reaches, and a list carries the tenant's tag alone (03 §10.3, §10.5): what
+        // is hidden for privacy takes every public answer of the tenant with it. A
+        // deletion and an ordinary hiding of a part are routine and can be undone, and
+        // do not: the line a dump's withdrawal draws (09 §9.7; 0118 A24; 0126 A53).
+        let previous: Option<Acl> = previous
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|e: serde_json::Error| e.to_string())?;
+        let at = scatter_actors::Timestamp(h.appended_at);
+        if acl.is_some() && marked_suppression(record)
+            || crate::activity::newly_confidential(acl.as_ref(), previous.as_ref(), at)
+        {
+            shown.tags.push(Tag::Tenant(tenant.to_owned()));
+        }
         // A set whose restriction is as it was changed its members only, and those
         // are bumped and tagged at the step that writes the members (crate::actors).
         let restriction_changed = now != before;
@@ -219,9 +235,9 @@ fn read_part(j: &serde_json::Value) -> Option<serde_json::Value> {
     (read.is_some() || confidential.is_some()).then(|| serde_json::json!([read, confidential]))
 }
 
-/// The read part ([`read_part`]) of the previous ACL record under the key: a retirement or
-/// a change of a read restriction is a visibility change too.
-async fn read_before(
+/// The content of the previous ACL record under the key: a retirement or a change of a
+/// read restriction is a visibility change too.
+async fn previous_content(
     cx: &PgCx,
     partition: u64,
     key: &str,
@@ -237,11 +253,12 @@ async fn read_before(
     let Some(r) = previous else {
         return Ok(None);
     };
-    Ok(content(&r)?.and_then(|v| read_part(&to_jsonb(&v))))
+    Ok(content(&r)?.map(|v| to_jsonb(&v)))
 }
 
 /// Reports what a read ACL on `target` makes stale (03 §9.6), for the dispatch of the
-/// hiding to bump and tag ([`crate::hiding::dispatch`]): the entities and pages whose
+/// hiding to bump and tag, with the pages that show what they hold
+/// ([`crate::hiding::dispatch`]; [`crate::purges::listed`]): the entities and pages whose
 /// public form it changes, whose generations go up so that no cache key for the old form
 /// is reachable, and whose tags are queued for the proxy. The
 /// target's own tag goes with them; a statement's entity, and a record's page or entity,
@@ -259,6 +276,11 @@ async fn read_before(
 /// the answers that show an account carry their own subjects' tags and none the
 /// account's (0014 A50). `talk` is the talk page whose deletion the ACL changed with its
 /// page, if any; a page's talk page is bumped and tagged either way (0127 A15).
+///
+/// What may hold a title or an entity's terms that a suggestion list held, a page, an
+/// entity, a set and whatever encloses them, reports the tenant's suggestions' tag too:
+/// every ACL moves the tenant's L0 epoch, which a list's key names, so no read asks for a
+/// kept list again, and the tag deletes it (03 §9.6 step 2; 0126 A52).
 async fn stale(
     cx: &PgCx,
     tenant: &str,
@@ -267,6 +289,20 @@ async fn stale(
     restriction_changed: bool,
     shown: &mut Shown,
 ) -> Result<(), String> {
+    match target {
+        Target::Page(_)
+        | Target::Entity(_)
+        | Target::Set(_)
+        | Target::Namespace(_)
+        | Target::Graph(_)
+        | Target::Tenant(_) => shown.tags.push(Tag::Suggest(tenant.to_owned())),
+        // No list holds a part of a record, an account, a statement or a file.
+        Target::Record { .. }
+        | Target::Actor(_)
+        | Target::Statement(_)
+        | Target::Property(_)
+        | Target::Blob(_) => {}
+    }
     match target {
         Target::Page(p) => {
             let mut subjects = vec![Subject::Page(*p)];
@@ -286,15 +322,7 @@ async fn stale(
             crate::purges::enclosed(cx, tenant, &mut subjects).await?;
             shown.subjects.extend(subjects);
         }
-        Target::Entity(e) => {
-            // The page the entity is filed under answers with the entity's change sets
-            // under its own tag, as a comparison of two of its revisions does: it is
-            // bumped and tagged with the entity, by the function an erasure calls for
-            // the same (03 §10.5; 0127 A13).
-            let mut subjects = vec![Subject::Entity(e.clone())];
-            crate::purges::listed(cx, tenant, &mut subjects).await?;
-            shown.subjects.extend(subjects);
-        }
+        Target::Entity(e) => shown.subjects.push(Subject::Entity(e.clone())),
         Target::Actor(a) => {
             shown.tags.push(Tag::Actor(a.to_string()));
             // A history, a thread, a diff and the account's own pages show the account
@@ -305,16 +333,12 @@ async fn stale(
         Target::Record { partition, offset } => {
             // The record, the page or entity it was written to and, for an upload's, the
             // file version: each queues the tags its answers carry (03 §10.5).
-            let mut subjects =
-                crate::purges::subjects_of_record(cx, tenant, *partition, *offset).await?;
-            // A post's record is written to its thread, and the talk pages that list the
-            // thread draw its posts in their own answers, their histories among them:
-            // each is bumped and tagged as the thread is, by the function an erasure
-            // calls for the same (0127 A7; 0019 A45; 03 §9.10).
-            crate::purges::listed(cx, tenant, &mut subjects).await?;
-            shown.subjects.extend(subjects);
+            shown
+                .subjects
+                .extend(crate::purges::subjects_of_record(cx, tenant, *partition, *offset).await?);
         }
         Target::Namespace(n) => {
+            shown.messages |= *n == i64::from(scatter_titles::INTERFACE);
             shown.tags.push(Tag::Ns(*n));
             shown.tags.push(Tag::Tenant(tenant.to_owned()));
             shown.epoch = true;
@@ -328,6 +352,7 @@ async fn stale(
             shown.epoch = true;
         }
         Target::Graph(g) => {
+            shown.messages |= g == "pages";
             shown.tags.push(Tag::Graph(g.clone()));
             shown.tags.push(Tag::Tenant(tenant.to_owned()));
             shown.epoch = true;
@@ -359,10 +384,9 @@ async fn stale(
                     }
                     subjects.push(subject);
                 }
-                // What a member page encloses, and the page a member entity is filed
-                // under, answer under their own tags (03 §10.5; 0127 A13, A14).
+                // What a member page encloses answers under its own tags (03 §10.5; 0127
+                // A14).
                 crate::purges::enclosed(cx, tenant, &mut subjects).await?;
-                crate::purges::listed(cx, tenant, &mut subjects).await?;
                 shown.subjects.extend(subjects);
             }
         }

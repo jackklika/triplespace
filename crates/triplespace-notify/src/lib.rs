@@ -41,7 +41,8 @@
 //! **Only local accounts have inboxes**, and a subsidiary's go to its operator; a thread
 //! notification goes to a registered account, or a bot's operator, and to no surrogate or
 //! temporary account. **A thread the recipient may not read addresses them not at all**, and
-//! a record already hidden addresses nobody. **What is hidden later leaves the inbox**: a
+//! a record already hidden in any part addresses nobody, a block, a membership or a job's
+//! end as well as a post. **What is hidden later leaves the inbox**: a
 //! `record` ACL that hides any part of a record deletes every row it was delivered as, and a
 //! `read` ACL on a thread deletes its rows from the inboxes of those who may no longer read
 //! it. Restrictions that reach a thread through its talk page, its namespace or the tenant
@@ -328,6 +329,15 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for AddressingProjection {
             if h.payload_type == triplespace_projections::erasure::PAYLOAD {
                 return erased(cx, record).await;
             }
+            // Addressing runs behind the write path, and an ACL lies in another partition
+            // than what it hides: the hiding may have been applied before the record is
+            // addressed, and then has nothing to take from an inbox. So a hidden or erased
+            // record addresses nobody, whatever its kind (0126 A73).
+            let part = triplespace_db::ids::partition_to_db(h.partition);
+            let offset = i64::try_from(h.offset).unwrap_or(i64::MAX);
+            if activity_hidden(cx, part, offset).await? {
+                return Ok(Applied::rows(0));
+            }
             if h.payload_type == PAYLOAD_LOGEVENT {
                 return job_done(cx, &tenant, record).await;
             }
@@ -338,12 +348,7 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for AddressingProjection {
                 None => None,
             };
             let published = i64::try_from(h.appended_at).unwrap_or(i64::MAX);
-            let part = triplespace_db::ids::partition_to_db(h.partition);
-            let offset = i64::try_from(h.offset).unwrap_or(i64::MAX);
             let deliveries = if h.payload_type == scatter_threads_payload::THREAD {
-                if activity_hidden(cx, part, offset).await? {
-                    return Ok(Applied::rows(0));
-                }
                 match threads::addressed(cx, &tenant, record).await? {
                     Some(a) => {
                         let mut found = thread_deliveries(cx, &tenant, &a).await?;
@@ -367,7 +372,7 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for AddressingProjection {
                     None => Vec::new(),
                 }
             } else if h.payload_type == scatter_threads_payload::PAGE {
-                if activity_hidden(cx, part, offset).await? || content(record)?.is_none() {
+                if content(record)?.is_none() {
                     return Ok(Applied::rows(0));
                 }
                 let Some(page) = h.page_id else {

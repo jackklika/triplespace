@@ -8,7 +8,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use scatter_actors::{Effective, KeyRecord, ReadDecision, Timestamp, read_decision};
-use scatter_integrity::bundle::{BundlePartition, Needs, Withhold, add_extract, export_scoped};
+pub use scatter_integrity::bundle::Withhold;
+use scatter_integrity::bundle::{BundlePartition, Needs, add_extract, export_scoped};
 use scatter_integrity::checkpoint::{instance_origin, tenant_origin};
 use scatter_integrity::keys::KeyChain;
 use scatter_integrity::records::{Entry, RecordsPartition};
@@ -406,6 +407,50 @@ impl Reader {
         self.decide_versions(tx, tenant, ids, window, &mut out)
             .await?;
         Ok(out)
+    }
+
+    /// The parts of a record that a hiding withholds from the rest and leaves to this
+    /// reader (0023 §5; 09 §6.2; 0126 A63), of those [`Self::decide`] gives as
+    /// [`Withhold::Parts`]. The attestation of an account whose name is hidden from the
+    /// reader is not one, whatever the record's own hiding says. For the record's route
+    /// alone, which says of each that it is hidden: an export, a bundle and a dump carry no
+    /// hidden part, whoever asks for them.
+    ///
+    /// # Errors
+    ///
+    /// A database failure.
+    pub async fn left_parts<C: Partitions>(
+        &self,
+        tx: &C,
+        tenant: &str,
+        partition: u64,
+        offset: u64,
+    ) -> Result<Vec<usize>, String> {
+        let rows =
+            triplespace_projections::queries::activity::hiding_of(tx, tenant, partition, &[offset])
+                .await
+                .map_err(|e| format!("reading what is hidden of a record: {e}"))?;
+        let Some((_, visibility, actor)) = rows.into_iter().next() else {
+            return Ok(Vec::new());
+        };
+        let bits = self
+            .viewer
+            .left_parts(tx, [(partition, offset, visibility)])
+            .await?
+            .remove(&(partition, offset))
+            .unwrap_or(0);
+        let mut parts = withheld_parts(bits, false);
+        if let Some(actor) = actor
+            && parts.contains(&ATTESTATION)
+            && self
+                .viewer
+                .hidden_names(tx, std::slice::from_ref(&actor))
+                .await?
+                .contains(&actor)
+        {
+            parts.retain(|p| *p != ATTESTATION);
+        }
+        Ok(parts)
     }
 
     /// What to withhold of the file versions' own parts, added to `out` (12 §9; 0039

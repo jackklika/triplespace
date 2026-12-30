@@ -20,8 +20,12 @@
 //! answers as one that does not exist. A record is shown as an export shows it to the
 //! caller (01 §8): parts the caller may not read are their commitments, listed in
 //! `withheld`, and a record of a target a confidential restriction hides is its leaf
-//! alone, as a compacted record is (0103 A1). Partition IDs are 64 random bits, so JSON
-//! carries them as decimal strings; hashes and bytes are base64.
+//! alone, as a compacted record is (0103 A1). One thing an export does not do: a part a
+//! `record` ACL hides is given to a reader the hiding leaves it to, its `state` `hidden`,
+//! in an answer that is private (09 §6.3; 0126 A63). The bytes alone cannot say that a
+//! part is hidden, so `application/cbor` withholds it from that reader too. Partition IDs
+//! are 64 random bits, so JSON carries them as decimal strings; hashes and bytes are
+//! base64.
 
 use std::collections::BTreeMap;
 
@@ -42,7 +46,7 @@ use triplespace_api_action::http_cache::{self, Keep, TenantWide};
 use triplespace_api_action::lease::Conn;
 use triplespace_projections::feed::iso8601;
 use triplespace_rdf::bundle::{
-    Offsets, PartitionRef, PartitionRow, Reader, Shown, published, redact,
+    Offsets, PartitionRef, PartitionRow, Reader, Shown, Withhold, published, redact,
 };
 
 use crate::entity_route::{error, internal};
@@ -153,13 +157,14 @@ fn respond(
     credentialed: bool,
     body: &Value,
     tags: &[http_cache::Subject],
+    keep: Keep,
 ) -> Response {
     http_cache::respond(
         headers,
         StatusCode::OK,
         "application/json; charset=utf-8",
         body.to_string(),
-        Keep::About.permitted(method, credentialed, false, false),
+        keep.permitted(method, credentialed, false, false),
         tags,
     )
 }
@@ -173,8 +178,9 @@ fn part_name(index: usize) -> Option<&'static str> {
     }
 }
 
-/// The record as JSON, its withheld parts named.
-fn record_json(partition: u64, record: &Record, withheld: &[usize]) -> Value {
+/// The record as JSON, its withheld parts named, and those of `hidden` that it has given
+/// as hidden.
+fn record_json(partition: u64, record: &Record, withheld: &[usize], hidden: &[usize]) -> Value {
     let h = record.header();
     let parts: Vec<Value> = record
         .body()
@@ -186,6 +192,8 @@ fn record_json(partition: u64, record: &Record, withheld: &[usize]) -> Value {
                 "withheld"
             } else if p.is_erased() {
                 "erased"
+            } else if hidden.contains(&i) {
+                "hidden"
             } else {
                 "present"
             };
@@ -265,7 +273,7 @@ pub async fn get(
         Ok(s) => s,
         Err(e) => return internal(&e),
     };
-    let withhold = match o
+    let mut withhold = match o
         .reader
         .decide(
             &**o.client,
@@ -278,6 +286,21 @@ pub async fn get(
         Ok(w) => w,
         Err(e) => return internal(&e),
     };
+    // What is hidden and left to the caller is given, and said to be hidden (0126 A63).
+    let mut hidden = Vec::new();
+    if let Some(Withhold::Parts(parts)) = withhold.get_mut(&(partition, offset))
+        && !wants_cbor(&headers)
+    {
+        hidden = match o
+            .reader
+            .left_parts(&**o.client, &o.tenant, partition, offset)
+            .await
+        {
+            Ok(left) => left,
+            Err(e) => return internal(&e),
+        };
+        parts.retain(|p| !hidden.contains(p));
+    }
     let shown = match redact(slot, withhold.get(&(partition, offset))) {
         Ok(s) => s,
         Err(e) => return internal(&e),
@@ -303,7 +326,14 @@ pub async fn get(
                 "partition": partition.to_string(), "offset": offset, "leaf": B64.encode(leaf),
                 "header": null, "parts": null, "withheld": null, "record": null, "signature": null,
             });
-            respond(&method, &headers, o.credentialed, &body, &about)
+            respond(
+                &method,
+                &headers,
+                o.credentialed,
+                &body,
+                &about,
+                Keep::About,
+            )
         }
         Shown::Record { record, withheld } => {
             if wants_cbor(&headers) {
@@ -323,8 +353,14 @@ pub async fn get(
                 &method,
                 &headers,
                 o.credentialed,
-                &record_json(partition, &record, &withheld),
+                &record_json(partition, &record, &withheld, &hidden),
                 &about,
+                // An answer that gives its reader a hidden part is that reader's alone.
+                if hidden.is_empty() {
+                    Keep::About
+                } else {
+                    Keep::Private
+                },
             )
         }
     }

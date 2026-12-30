@@ -211,7 +211,7 @@ fn part(acl: Option<&scatter_actors::Acl>, name: &str, who: &Effective, at: Time
     let Some(a) = acl else {
         return Part::default();
     };
-    let Some(r) = a.restriction_at(scatter_actors::acl::READ, at) else {
+    let Some((kind, r)) = a.read_restrictions_at(at).next() else {
         return Part::default();
     };
     if !(a.parts.is_empty() || a.parts.iter().any(|p| p == name)) {
@@ -219,7 +219,7 @@ fn part(acl: Option<&scatter_actors::Acl>, name: &str, who: &Effective, at: Time
     }
     Part {
         hidden: true,
-        visible: r.group.as_ref().is_some_and(|g| who.reads_in(g)),
+        visible: a.left_to(kind, r, who),
     }
 }
 

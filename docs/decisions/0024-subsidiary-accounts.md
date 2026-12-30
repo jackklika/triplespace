@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-27
-- **Updated:** 2026-12-29 (A39)
+- **Updated:** 2026-12-30 (A40)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0006](0006-log-integrity-and-erasure.md), [0018](0018-tenants.md), [0023](0023-moderation.md), [MediaWiki API contract](../api/mediawiki-compat.md)
 
@@ -423,3 +423,12 @@ Replaced text: none.
 - **Summary:** An export bundle that does not hold the tenant's `actors` carries, for each key that signs in it, the key records of the actor that owns the key, and no longer those of a later registrant of the same key. It follows from 0129 A5, which states A32's rule as a unique index on `view.signing_key`, so the table holds one row per key, the first registrant's, and the bundle reads its holders from the table. A later registrant's copy signs for nobody (A32), so a verifier that sees the owner's records alone reaches the same verdicts; only a log from before A32 can hold such a copy. Reading every registrant from the log instead, to keep the bundle as it was, was not taken: it would carry records that change no verdict. The projection likewise holds one row per key where it held one per actor and key. Chapter text: 01 §8.5, 07 §5.4.
 
 Replaced text: 01 §8.5, 07 §5.4.
+
+### A40. An account's public links are counted in the `link` class
+
+- **Date:** 2026-12-30
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-30 review of 0126's branch, 2026-12-30; unconfirmed
+- **Change:** extends §5
+- **Summary:** `POST /account/links` and `DELETE /account/links/{target}` each count one act of the `link` class (30 a minute for `user`, 1,000 for `bot`), and answer `429` with `Retry-After` over it. Neither was counted: the class was described for entities' equivalence links and no route charged it. A removal is an erasure, with a record, a purge and a VACUUM of its own, so it costs the instance more than an edit; making a link begins a login with a provider. The act is counted once the caller and the CSRF token are checked, so that another site's form uses up nobody's count, and before the link is looked for, so that asking for links that do not exist is counted. `account` (10 an hour) was the alternative, and is for what guesses at a login; a holder who sorts out several links would meet it. Changed: 07 §3.1, §6.2.
+
+Replaced text: 07 §6.2, the row `link`.

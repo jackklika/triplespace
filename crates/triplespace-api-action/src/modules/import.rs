@@ -25,6 +25,7 @@
 use mwdump::Page;
 use scatter_wikibase_model::sites::SiteRegistry;
 use serde_json::{Value, json};
+use triplespace_api_ingest::authority::Authority;
 use triplespace_api_ingest::import::{ImportRequest, census_for, issuer_for, run_request};
 use triplespace_api_ingest::jobs;
 
@@ -247,6 +248,7 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
         .value("import.sync_pages")
         .and_then(|v| v.as_u64())
         .unwrap_or(DEFAULT_SYNC_PAGES);
+    let authority = Authority::of(&ctx.caller.narrowing, "import");
     if c.imported + c.talk > sync_pages {
         let id = jobs::submit(
             ctx.app.store(),
@@ -256,6 +258,7 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
                 params: serde_json::to_value(&request).map_err(ApiError::internal)?,
                 payload: Some(bytes),
                 actor: actor.clone(),
+                authority,
             },
         )
         .await
@@ -281,6 +284,7 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
         ctx.db(),
         &ctx.tenant.slug,
         &actor,
+        &authority,
         &request,
         None,
         pages,
@@ -296,7 +300,7 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
         .pages
         .iter()
         .map(|p| {
-            json!({
+            let mut page = json!({
                 "ns": p.ns,
                 "title": site.prefixed(p.ns, &p.title),
                 "revisions": p.revisions,
@@ -304,7 +308,12 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
                 "created": p.created,
                 "restored": p.restored,
                 "pageid": p.page_id,
-            })
+            });
+            // Of `present`, those whose text was erased here (0008 A60).
+            if p.erased > 0 {
+                page["erased"] = json!(p.erased);
+            }
+            page
         })
         .collect();
     response

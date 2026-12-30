@@ -7,7 +7,7 @@ use scatter_log::registry::{Export, History, Integrity};
 use scatter_log::tree::Segments;
 use scatter_log_postgres::{PartitionInfo, log};
 use tokio_postgres::{Client, Config, NoTls};
-use triplespace_api_ingest::worker::{Which, discard, parked, retry};
+use triplespace_api_ingest::worker::{Discarded, Which, discard, parked, retry, stalled};
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -65,6 +65,7 @@ async fn parked_items_are_listed_retried_and_discarded() {
         .await
         .unwrap();
     let all = Which::default();
+    let removed = |removed| Discarded { removed, kept: 0 };
     let keys = |items: Vec<triplespace_api_ingest::worker::Parked>| -> Vec<String> {
         items.into_iter().map(|p| p.key).collect()
     };
@@ -102,15 +103,70 @@ async fn parked_items_are_listed_retried_and_discarded() {
         key: Some("Q1".into()),
         ..Which::default()
     };
-    assert_eq!(discard(&client, 5, &q1).await.unwrap(), 1);
+    assert_eq!(discard(&client, 5, &q1).await.unwrap(), removed(1));
     assert!(parked(&client, 5, &all, 100).await.unwrap().is_empty());
-    assert_eq!(discard(&client, 5, &all).await.unwrap(), 0);
+    assert_eq!(discard(&client, 5, &all).await.unwrap(), removed(0));
     let left: i64 = client
         .query_one("SELECT count(*) FROM ops.projection_work", &[])
         .await
         .unwrap()
         .get(0);
     assert_eq!(left, 4);
+    assert!(stalled(&client, 5).await.unwrap().is_empty());
+}
+
+// 03 §6.1 (0126 A75, 0083 A13): an item that hides something is stalled and not parked once
+// it has failed as often. A retry puts it back with its attempts forgotten; a discard
+// keeps it, and says how many it kept.
+#[tokio::test]
+async fn a_stalled_item_is_listed_and_retried_and_not_discarded() {
+    let Some(client) = fresh().await else {
+        return;
+    };
+    client
+        .batch_execute(
+            "INSERT INTO ops.projection_work (projection, tenant, partition, \"offset\", key, attempts, failed_at, last_error, restricts)
+             VALUES ('report', 'alpha', 1, 1, 'page:1', 5, now() - interval '1 hour', 'old', true),
+                    ('report', 'alpha', 1, 1, 'title:4:X', 9, now(), 'new', true),
+                    ('report', 'alpha', 1, 2, 'page:2', 1, now(), 'still trying', true),
+                    ('report', 'alpha', 1, 3, 'title:4:Y', 5, now(), 'parked', false)",
+        )
+        .await
+        .unwrap();
+    let all = Which::default();
+    let listed = parked(&client, 5, &all, 100).await.unwrap();
+    let listed: Vec<_> = listed.iter().map(|p| (p.key.as_str(), p.stalled)).collect();
+    assert_eq!(
+        listed,
+        [("page:1", true), ("title:4:X", true), ("title:4:Y", false)]
+    );
+    let told = stalled(&client, 5).await.unwrap();
+    assert_eq!(told.len(), 1, "{told:?}");
+    let t = &told[0];
+    assert_eq!((t.items, t.attempts, t.next_seconds), (2, 9, 0));
+    assert_eq!(
+        (t.consumer.as_str(), t.tenant.as_str()),
+        ("report", "alpha")
+    );
+    assert_eq!(t.error, "new", "the latest attempt's");
+    assert_eq!(
+        discard(&client, 5, &all).await.unwrap(),
+        Discarded {
+            removed: 1,
+            kept: 2
+        }
+    );
+    assert_eq!(retry(&client, 5, &all).await.unwrap(), 2);
+    assert!(stalled(&client, 5).await.unwrap().is_empty());
+    let waiting: i64 = client
+        .query_one(
+            "SELECT count(*) FROM ops.projection_work WHERE restricts AND attempts < 5",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(waiting, 3, "none went");
 }
 
 // 0013 A109: the page ID lookup opens the record tables of the tenant's partitions and the

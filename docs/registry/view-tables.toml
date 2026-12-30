@@ -18,7 +18,8 @@
 #   erase  where `holds` is not empty: { rederive = "<handler>" }, the handler that
 #          rewrites its rows from the log in the erasure's unit of work (03 §9.10).
 #   hide   where `holds` is not empty: "read-time", filtered by the viewer at every read
-#          (09 §9.3), or { flag = "<handler>" }, the handler that sets a stored flag.
+#          (09 §9.3), or { flag = "<handler>" }, the handler that sets a stored flag, or
+#          that takes the rows while the part is hidden (0126 A69).
 #   why    required with `holds = []`, optional otherwise.
 #
 # 09 §9.8 rule 1 puts a table's reading in the same entry (covered by the reader role's
@@ -33,7 +34,7 @@ owner = "triplespace-projections::activity"
 holds = ["content", "comment", "attestation", "name"]
 erase = { rederive = "activity" }
 hide = { flag = "moderation" }
-why = "A row per record: its summary, comment, actor and what it changed. An erasure writes the row again from the erased record with the erased parts' bits (`activity::apply_record`); a `read` ACL on the record sets its visibility bits (`moderation`), which every read applies."
+why = "A row per record: its summary, comment, actor and what it changed. An erasure writes the row again from the erased record with the erased parts' bits, and puts right what that changes in the rows beside it (`activity::erased`; 0126 A77); a `read` ACL on the record sets its visibility bits (`moderation`), which every read applies. The comment of a job's event is not copied here, since it is not public (09 §9.5; 0126 A60), and a change of the settings that lost its content stays as a change with no value (0126 A59)."
 
 [[table]]
 name = "site_stats"
@@ -55,39 +56,39 @@ owner = "triplespace-projections::pages"
 holds = ["content"]
 erase = { rederive = "pages" }
 hide = { flag = "moderation" }
-why = "A page's namespace, title and content model, from its records' operations, and where its latest revision is. An erasure of every record of the page takes the row (`pages::clear`); the text the page shows cannot be erased, whatever moves and uploads follow its record. A `read` ACL on the page sets `deleted`, and every list filters by the viewer's index besides."
+why = "A page's namespace, title and content model, from its records' operations, and where its latest revision is. Its column `owner_actor` is written and read by nothing, and is null in every row. An erasure of every record of the page takes the row (`pages::clear`); the text the page shows cannot be erased, whatever moves and uploads follow its record. A `read` ACL on the page sets `deleted` (`moderation`), and every list filters by the viewer's index besides. What it says of the text the page shows, `len` and `is_redirect`, goes while that text is hidden, by the handler that takes the links (`pages`; 0126 A69)."
 
 [[table]]
 name = "page_text"
 owner = "triplespace-projections::pages"
 holds = ["content"]
 erase = { rederive = "pages" }
-hide = "read-time"
-why = "The search vector of a page's latest text. It goes with the page (`pages::clear`); a search joins the page and filters by the viewer."
+hide = { flag = "pages" }
+why = "The search vector of a page's title and latest text. It goes with the page (`pages::clear`). While the text the page shows is hidden, the row holds the title's words alone, and is written again from the text when it is shown (`pages::hide_text`; 0126 A69). A restriction on the page is filtered at the read: a search joins the page and asks the viewer's index."
 
 [[table]]
 name = "page_link"
 owner = "triplespace-projections::pages"
 holds = ["content"]
 erase = { rederive = "pages" }
-hide = "read-time"
-why = "The links a page's latest text makes. They go with the page (`pages::clear`); a list of links filters the page they are from by the viewer."
+hide = { flag = "pages" }
+why = "The links a page's latest text makes. They go with the page (`pages::clear`), and while the text the page shows is hidden there is none (`pages::hide_text`; 0126 A69). A restriction on the page is filtered at the read: a list of links filters the page they are from by the viewer. A thread's rows here are written from the texts its posts show, and a hidden one's are taken and written again likewise (`threads::hide_text`; 0126 A76)."
 
 [[table]]
 name = "page_category"
 owner = "triplespace-projections::pages"
 holds = ["content"]
 erase = { rederive = "pages" }
-hide = "read-time"
-why = "The categories a page's latest text puts it in, with their sort keys. They go with the page (`pages::clear`); a category's members are filtered by the viewer."
+hide = { flag = "pages" }
+why = "The categories a page's latest text puts it in, with their sort keys. They go with the page (`pages::clear`), and while the text the page shows is hidden there is none (`pages::hide_text`; 0126 A69). A restriction on the page is filtered at the read: a category's members are filtered by the viewer."
 
 [[table]]
 name = "redirect"
 owner = "triplespace-projections::pages"
 holds = ["content"]
 erase = { rederive = "pages" }
-hide = "read-time"
-why = "Where a redirect's latest text points. The row goes with the page, and a redirect to an erased page no longer resolves (`pages::clear`); following one answers a hidden target as it answers none."
+hide = { flag = "pages" }
+why = "Where a redirect's latest text points. The row goes with the page, and a redirect to an erased page no longer resolves (`pages::clear`). While the text the page shows is hidden the page is no redirect (`pages::hide_text`; 0126 A69). A restriction on the page is filtered at the read: following a redirect answers a hidden target as it answers none."
 
 [[table]]
 name = "thread"
@@ -102,8 +103,8 @@ name = "post"
 owner = "triplespace-projections::threads"
 holds = ["content", "attestation", "name"]
 erase = { rederive = "threads" }
-hide = { flag = "moderation" }
-why = "A post's author, times and where its current text is, and an imported post's DiscussionTools name, which is made of its author's. An erasure clears the author of a post whose attestation went and writes its links again (`threads::unauthor`, `threads::relink`), and the row goes with the thread (`threads::clear`); a `read` ACL on a post's record sets `hidden`."
+hide = { flag = "threads" }
+why = "A post's author, times and where its current text is, and an imported post's DiscussionTools name, which is made of its author's. An erasure clears the author of a post whose attestation went and writes its links again (`threads::unauthor`, `threads::relink`), and the row goes with the thread (`threads::clear`). While the text a post shows is hidden the links it made are taken, and written again once it is shown (`threads::hide_text`; 0126 A76). The row itself has no text, and stays: who wrote a post, and the name an imported one has of its author, are filtered at the read, by the ACLs on its record and on the account (09 §6.3)."
 
 [[table]]
 name = "thread_attachment"
@@ -140,10 +141,10 @@ why = "An entity's local graph as its change sets fold. An erasure of a change s
 [[table]]
 name = "entity_source"
 owner = "triplespace-projections::sources"
-holds = ["content"]
+holds = ["content", "attestation"]
 erase = { rederive = "sources" }
 hide = "read-time"
-why = "Which graphs hold an entity, and each graph's version cursor: the offset, upstream version, content hash and size of its newest change set. An erasure sets the cursor back to the newest change set left (`sources::reset_cursor`); a read of an entity's sources takes the viewer."
+why = "Which graphs hold an entity, and each graph's version cursor: the offset, upstream version, content hash and size of its newest change set, and the job that wrote it, which the change set's attestation names. An erasure sets the cursor back to the newest change set left, and writes it again where only the attestation went (`sources::reset_cursor`); a read of an entity's sources takes the viewer."
 
 [[table]]
 name = "entity"
@@ -228,7 +229,7 @@ owner = "triplespace-projections::reports"
 holds = ["content"]
 erase = { rederive = "reports" }
 hide = { flag = "reports" }
-why = "A stored report's rows: a title or a category that pages' latest texts name, with a count. An erasure that takes a page's rows or a thread's links recomputes the entries of every title and category they named, in its own unit of work (`reports::recompute`; 0126 A7). The rows are kept for a reader with no account and shown to every reader: a page under a read restriction is left out once the report projection has applied the key the ACL projection queued, which is the worker's doing and not the restriction's."
+why = "A stored report's rows: a title or a category that pages' latest texts name, with a count. An erasure that takes a page's rows or a thread's links recomputes the entries of every title and category they named, in its own unit of work (`reports::recompute`; 0126 A7). The rows are kept for a reader with no account and shown to every reader: a page under a read restriction is left out once the report projection has applied the key the ACL projection queued, which is the worker's doing and not the restriction's, and while such a key waits no read answers from the rows (`reports::read`; 0126 A51)."
 
 [[table]]
 name = "report_state"
@@ -250,7 +251,7 @@ owner = "triplespace-rdf::updates"
 holds = ["content"]
 erase = { rederive = "updates" }
 hide = { flag = "updates" }
-why = "The update stream's deltas: the triples an entity's public form gained and lost, as text. An erasure rewrites every delta stored for the entity to patterns and stores one of patterns, in its unit of work (`triplespace_rdf::updates::erased`); the consumer does the same when the entity is deleted or put behind a read restriction (`retract`), and the stream exists only for a tenant an anonymous reader may read (02 §6.3)."
+why = "The update stream's deltas: the triples an entity's public form gained and lost, as text. An erasure rewrites every delta stored for the entity to patterns and stores one of patterns, in its unit of work (`triplespace_rdf::updates::erased`); so does the record that deletes the entity or puts it behind a read restriction, before it is answered, for the entity and for each whose public form held something of it (0126 A49, A51), and the stream exists only for a tenant an anonymous reader may read (02 §6.3)."
 
 [[table]]
 name = "rdf_shown"
@@ -258,7 +259,7 @@ owner = "triplespace-rdf::updates"
 holds = ["content"]
 erase = { rederive = "updates" }
 hide = { flag = "updates" }
-why = "What the stream last showed of an entity: its public form's triples, the old side of its next delta. An erasure forgets it in its unit of work (`triplespace_rdf::updates::erased`), and the consumer writes it again from what is left; a hidden entity's row holds nothing. Only the consumer reads it."
+why = "What the stream last showed of an entity: its public form's triples, the old side of its next delta. An erasure and a read restriction forget it as they rewrite the deltas (`triplespace_rdf::updates::erased`), and the consumer writes it again from what is left; a hidden entity's row holds nothing. Only the consumer reads it."
 
 [[table]]
 name = "rdf_node"
@@ -302,7 +303,7 @@ owner = "triplespace-projections::identity"
 holds = ["content"]
 erase = { rederive = "identity" }
 hide = { flag = "identity" }
-why = "An identity cluster and its canonical member, worked out from the links. An erasure that takes a link works the clusters around its ends out again and resolves their members, in its unit of work (`identity::erased`); a member that is deleted or behind a read restriction leaves its cluster when that is recorded (`identity::recompute`)."
+why = "An identity cluster and its canonical member, worked out from the links. An erasure that takes a link works the clusters around its ends out again and resolves their members, in its unit of work (`identity::erased`); a member that is deleted or behind a read restriction leaves its cluster when that is recorded (`identity::recompute`), and the members it leaves are bumped and tagged with it, since they shared its body (0126 A49)."
 
 [[table]]
 name = "cluster_member"
@@ -318,7 +319,7 @@ owner = "triplespace-projections::inverse"
 holds = ["content"]
 erase = { rederive = "entities" }
 hide = { flag = "inverse" }
-why = "A statement an inverse rule projects from one entity onto another, in the storage form. An erasure composes the source again, which replaces its rows from the states that are left, and then composes each entity the rows were projected onto, in its unit of work (`erasure::rederive`). A source behind a read restriction projects nothing (`inverse::acl_changed`)."
+why = "A statement an inverse rule projects from one entity onto another, in the storage form. An erasure composes the source again, which replaces its rows from the states that are left, and then composes each entity the rows were projected onto, in its unit of work (`erasure::rederive`). A source behind a read restriction projects nothing: the record that restricts it deletes its rows and has each entity they were projected onto bumped, tagged and withdrawn from the update stream (`inverse::acl_changed`; 0126 A49)."
 
 [[table]]
 name = "projection_rule"
@@ -332,7 +333,7 @@ owner = "triplespace-projections::actors"
 holds = ["content", "name"]
 erase = { rederive = "actors" }
 hide = "read-time"
-why = "An account's row: its name, its raw value (an address, an imported name, a remote actor's IRI), kind, status, operator and groups, from its newest actor record. No entry point erases such a record yet (03 §9.10); replaying an erased actor record empties the name and the raw value and marks the account vanished (`actors`). A name reaches an answer only through the viewer, who withholds one an `actor` ACL hides (09 §9.9)."
+why = "An account's row: its name, its raw value (an address, an imported name, a remote actor's IRI), kind, status, operator and groups, from its newest actor record. An account's name leaves by vanishing. A surrogate's record may be erased (03 §9.10; 0126 A61): its row then keeps the key alone, with the kind `anonymous` (`actors::erased_surrogate`), as replaying the erased record leaves it. A name reaches an answer only through the viewer, who withholds one an `actor` ACL hides (09 §9.9)."
 
 [[table]]
 name = "group"
@@ -340,7 +341,7 @@ owner = "triplespace-projections::actors"
 holds = ["content"]
 erase = { rederive = "actors" }
 hide = "read-time"
-why = "A permission group's current definition: its permissions and scope, from its newest group record. No entry point erases such a record yet (03 §9.10); replaying an erased group record deletes the row (`actors`). It names no target and no account."
+why = "A permission group's current definition: its permissions and scope, from its newest group record. The erase route takes a group record's comment alone (03 §9.10; 0126 A29), which this table does not hold; replaying a group record that lost its content deletes the row (`actors`). It names no target and no account."
 
 [[table]]
 name = "membership"
@@ -348,7 +349,7 @@ owner = "triplespace-projections::actors"
 holds = ["content"]
 erase = { rederive = "actors" }
 hide = "read-time"
-why = "An account's current memberships, by layer, with their expiry. No entry point erases such a record yet (03 §9.10); replaying an erased membership record writes nothing, so a rebuild has no row where the record that added it is erased and an incremental replay keeps it. A member's groups are told with the account, which the viewer may withhold."
+why = "An account's current memberships, by layer, with their expiry. The erase route takes a membership record's comment alone (03 §9.10; 0126 A29), which this table does not hold; replaying one that lost its content writes nothing. A member's groups are told with the account, which the viewer may withhold."
 
 [[table]]
 name = "block"
@@ -356,7 +357,7 @@ owner = "triplespace-projections::actors"
 holds = ["content"]
 erase = { rederive = "actors" }
 hide = "read-time"
-why = "An account's current blocks, by layer: what each removes and when it lapses. No entry point erases such a record yet (03 §9.10); replaying an erased block record writes nothing, as for a membership. A block is told with its account, by the viewer."
+why = "An account's current blocks, by layer: what each removes and when it lapses. The erase route takes a block record's comment alone (03 §9.10; 0126 A29), which this table does not hold; replaying one that lost its content writes nothing. A block is told with its account, by the viewer. The row holds no reason: a block's reason and who set it are read from the log event it was made by, and are withheld where that event's comment or user is hidden, from whoever the hiding does not leave them to (09 §6.3; 0126 A62)."
 
 [[table]]
 name = "acl"
@@ -364,7 +365,7 @@ owner = "triplespace-projections::actors"
 holds = ["content"]
 erase = { rederive = "actors" }
 hide = "read-time"
-why = "The current ACL of a target: its restrictions, the kind of a read restriction, and what else the record says (the parts, a reserved title, a set's members and name). No entry point erases such a record yet (03 §9.10). It is read to decide what a viewer may read (`acl_read`) and by the projections that apply a restriction; hiding a target is itself a row here."
+why = "The current ACL of a target: its restrictions, the kind of a read restriction, and what else the record says (the parts, a reserved title, a set's members and name). The erase route takes an ACL record's comment alone (03 §9.10; 0126 A29), which this table does not hold. It is read to decide what a viewer may read (`acl_read`) and by the projections that apply a restriction; hiding a target is itself a row here."
 
 [[table]]
 name = "set_member"
@@ -372,7 +373,7 @@ owner = "triplespace-projections::actors"
 holds = ["content"]
 erase = { rederive = "actors" }
 hide = "read-time"
-why = "The pages and entities a set's ACL record lists, by ID, rewritten whole from each record of the set. No entry point erases such a record yet (03 §9.10). Read with the set's ACL, by the viewer."
+why = "The pages and entities a set's ACL record lists, by ID, rewritten whole from each record of the set. The erase route takes an ACL record's comment alone (03 §9.10; 0126 A29), which this table does not hold. Read with the set's ACL, by the viewer."
 
 [[table]]
 name = "signing_key"
@@ -380,15 +381,15 @@ owner = "triplespace-projections::actors"
 holds = ["content"]
 erase = { rederive = "actors" }
 hide = "read-time"
-why = "An account's registered signing keys: the public key, its ID, its validity and whether it is revoked. One account owns a key on a tenant, by the unique index on `(tenant, key_id)` (0129 A5). No entry point erases such a record yet (03 §9.10); replaying an erased registration writes nothing, so the row an incremental replay made stays and a rebuild makes none. A key is listed for its account, which the viewer may withhold."
+why = "An account's registered signing keys: the public key, its ID, its validity and whether it is revoked. One account owns a key on a tenant, by the unique index on `(tenant, key_id)` (0129 A5). The erase route takes a key record's comment alone (03 §9.10; 0126 A29), which this table does not hold; replaying one that lost its content writes nothing. A key is listed for its account, which the viewer may withhold."
 
 [[table]]
 name = "registry"
 owner = "triplespace-projections::registry"
-holds = ["content"]
+holds = ["content", "attestation"]
 erase = { rederive = "registry" }
 hide = "read-time"
-why = "The current configuration, an entry per kind and code, with who set it. The erase route takes the content of a config record other than a group's or one the instance set (03 §9.10; 0126 A29): the entry falls back to the newest record of its key that survives (`registry::erased`), and replaying an erased config record changes nothing. It names no target a `read` ACL hides; it is read by its kind, by the code that applies it and by the settings routes."
+why = "The current configuration, an entry per kind and code, with who set it. The erase route takes the content of a config record other than a group's or one the instance set (03 §9.10; 0126 A29): the entry falls back to the newest record of its key that survives (`registry::erased`), and replaying an erased config record changes nothing. Its attestation, which says who set the entry, goes only with its content, and an entry written again is written with what its record still says. It names no target a `read` ACL hides; it is read by its kind, by the code that applies it and by the settings routes."
 
 [[table]]
 name = "keyed_surrogate"
@@ -412,15 +413,15 @@ owner = "triplespace-projections::sources"
 holds = ["content"]
 erase = { rederive = "sources" }
 hide = "read-time"
-why = "The keys of a mirror partition that no sync writes, each with the position of its `hold` record: an entity's ID and nothing of its content. A takedown writes the hold so that what it erased does not come back, and nothing erases a hold; releasing it marks the row, which stays to say when the takedown was (`sources`; 09 §9.7). A sync reads it, the query that says whether a key is held, and the dump routes."
+why = "The keys of a mirror's partition, or of a tenant's entity source's (0126 A64), that nothing writes, each with the position of its `hold` record: an entity's ID and nothing of its content. A takedown writes the hold so that what it erased does not come back, and nothing erases a hold; releasing it marks the row, which stays to say when the takedown was (`sources`; 09 §9.7). A sync, a batch and a single write read it, the query that says whether a key is held, and the dump routes."
 
 [[table]]
 name = "job"
 owner = "triplespace-projections::jobs"
-holds = ["content"]
+holds = ["content", "comment", "attestation"]
 erase = { rederive = "jobs" }
 hide = "read-time"
-why = "A job's row, from its events in the log: who ran it and for whom, its source, mode, parameters, status and counts. The erase route takes the content of a job's event that carries rejected lines and of no other (03 §9.10; 0126 A32): replaying an erased job event closes its job as `erased`, with no counts, where the job is still running. A job's accounts reach an answer through the viewer, and its parameters without a hidden account's key (09 §9.9)."
+why = "A job's row, from its events in the log: who ran it, from its start's attestation, and for whom, its source, mode, parameters, status and counts. Why it was run is among the parameters, from the comment of its start, or from the content of a start written before that. An erasure of a job's event writes the row again from the job's events (`jobs::erased`; 03 §9.10; 0126 A32, A60, A66): without the reason where the comment went, with no source, graph or parameters where an older start's content went with it, as `erased`, with no counts, where the event that closed the job lost its content, and with no account where the start lost its attestation, which no route takes. A job's accounts reach an answer through the viewer, its parameters without a hidden account's key (09 §9.9), and its reason only while the start's comment is not hidden."
 
 [[table]]
 name = "job_reject"

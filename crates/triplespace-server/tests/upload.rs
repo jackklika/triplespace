@@ -807,12 +807,11 @@ async fn an_erased_version_is_served_to_no_one() {
         let (status, _, _) = who.raw("GET", &old, &[], None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
-    let r = owner
-        .api(
-            "action=query&prop=imageinfo&titles=File:Logo.png&iiprop=sha256|url|comment|user\
-             &iilimit=10",
-        )
-        .await;
+    let history = "action=query&prop=imageinfo&titles=File:Logo.png\
+                   &iiprop=sha256|url|comment|user&iilimit=10";
+    let r = owner.api(history).await;
+    let kept = r["query"]["pages"][0]["imageinfo"].as_array().unwrap();
+    assert_eq!(kept.len(), 2, "the erased version keeps its place: {r}");
     let shown = r.to_string();
     assert!(!shown.contains(&sha(&first)), "{shown}");
     assert!(!shown.contains("A libellous logo"), "{shown}");
@@ -854,6 +853,25 @@ async fn an_erased_version_is_served_to_no_one() {
         .await
         .unwrap();
     assert!(counted.is_none());
+    // 0126 §2 (A70): the file's history shows that a version was erased, as it showed the
+    // version, and the activity table, which never listed the upload, does not; so a
+    // rebuild gives every row as the erasure left it.
+    let listed: i64 = db
+        .query_one(
+            "SELECT count(*) FROM view.activity
+              WHERE tenant = $1 AND partition = $2 AND \"offset\" = $3",
+            &[
+                &TENANT,
+                &scatter_log_postgres::ids::partition_to_db(partition),
+                &offset,
+            ],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(listed, 0, "an upload is no row of the activity table");
+    common::rebuilds_alike(&database, TENANT).await;
+    assert_eq!(owner.api(history).await, r, "after a rebuild");
 }
 
 /// A hidden field of a page's first form that has it.
@@ -1648,6 +1666,20 @@ async fn an_erased_version_loses_its_bytes() {
         .execute("UPDATE ops.blob_delete SET attempts = 0", &[])
         .await
         .unwrap();
+    // 0013 A134: while a rebuild waits for the views or empties them, which it does under
+    // this lock alone, nothing is destroyed for want of a row that names it.
+    let rebuilding = triplespace_db::rebuild::LOCK;
+    client
+        .execute("SELECT pg_advisory_lock($1)", &[&rebuilding])
+        .await
+        .unwrap();
+    let pass = blob_worker::drain(&app).await.unwrap();
+    assert_eq!((pass.destroyed, pass.deferred, pass.failed), (0, 1, 0));
+    assert!(at(&sha(&first)).exists());
+    client
+        .execute("SELECT pg_advisory_unlock($1)", &[&rebuilding])
+        .await
+        .unwrap();
     let pass = blob_worker::drain(&app).await.unwrap();
     assert_eq!((pass.destroyed, pass.kept, pass.failed), (1, 0, 0));
     assert!(!at(&sha(&first)).exists());
@@ -1694,6 +1726,17 @@ async fn an_erased_version_loses_its_bytes() {
     assert_eq!(ours(&done).orphans, 0);
     assert!(orphan.exists());
     let later = now + std::time::Duration::from_hours(25);
+    client
+        .execute("SELECT pg_advisory_lock($1)", &[&rebuilding])
+        .await
+        .unwrap();
+    let done = ours(&blob_worker::sweep(&app, later).await.unwrap());
+    assert_eq!((done.orphans, done.behind), (0, true));
+    assert!(orphan.exists());
+    client
+        .execute("SELECT pg_advisory_unlock($1)", &[&rebuilding])
+        .await
+        .unwrap();
     let done = ours(&blob_worker::sweep(&app, later).await.unwrap());
     assert_eq!((done.orphans, done.behind), (1, false));
     assert_eq!(done.strays.len(), 1, "{:?}", done.strays);
@@ -1707,32 +1750,7 @@ async fn an_erased_version_loses_its_bytes() {
     assert_eq!(refs(sha(&first)).await, Some((1, "present".into())));
 
     // A rebuild derives the same rows, queues nothing and destroys nothing (0083 §6).
-    let views = || {
-        let client = &client;
-        async move {
-            let mut out = Vec::new();
-            for table in ["view.file", "view.file_version", "view.blob"] {
-                let rows: String = client
-                    .query_one(
-                        &format!(
-                            "SELECT coalesce(json_agg(t ORDER BY t::text)::text, '') FROM {table} t"
-                        ),
-                        &[],
-                    )
-                    .await
-                    .unwrap()
-                    .get(0);
-                out.push(rows);
-            }
-            out
-        }
-    };
-    let before = views().await;
-    let farm = triplespace_cli::common::farm_at(&database).await.unwrap();
-    triplespace_cli::status::rebuild_database(&database, &farm)
-        .await
-        .expect("the rebuild");
-    assert_eq!(views().await, before);
+    common::rebuilds_alike(&database, TENANT).await;
     assert_eq!(queued().await, 0);
     let pass = blob_worker::drain(&app).await.unwrap();
     assert_eq!((pass.destroyed, pass.kept, pass.failed), (0, 0, 0));
@@ -1885,6 +1903,7 @@ async fn an_erased_upload_is_in_no_store() {
         "when the version's erasure answers",
     )
     .await;
+    common::rebuilds_alike(&database, TENANT).await;
     drain().await;
     common::held_only(&database, &[&old_hash], &[purge], "after the workers ran").await;
     common::held_only(&database, &[FIRST_COMMENT], &[], "after the workers ran").await;
@@ -1939,6 +1958,7 @@ async fn an_erased_upload_is_in_no_store() {
     drain().await;
     common::held_only(&database, &texts, &[], "after the workers ran").await;
     common::held_only(&database, &hashes, &[purge], "after the workers ran").await;
+    common::rebuilds_alike(&database, TENANT).await;
 }
 
 /// 0126 A29, A36; 01 §5.1: an upload that gives no `text` makes its comment the
@@ -2041,6 +2061,7 @@ async fn a_first_uploads_comment_goes_from_the_pages_first_text() {
         .unwrap()
         .get(0);
     assert_eq!(holders, 1, "one record holds the text");
+    common::rebuilds_alike(&database, TENANT).await;
 }
 
 /// What a public answer at `path` carries in `Cache-Tag` beside its tenant's tag.
@@ -2899,4 +2920,132 @@ async fn a_file_page_moved_after_an_upload_has_its_move_in_the_feed() {
             .is_some_and(|c| c.contains("move")),
         "the newest revision is the move: {h}"
     );
+
+    // 0126 §2 (A70): the upload's record erased after the move, a rebuild makes the page,
+    // its move and its files as the erasure left them.
+    let db = triplespace_cli::common::connect(&database).await.unwrap();
+    let version = db
+        .query_one(
+            "SELECT partition, \"offset\" FROM view.file_version WHERE tenant = $1",
+            &[&TENANT],
+        )
+        .await
+        .unwrap();
+    let (partition, offset) = (
+        scatter_log_postgres::ids::partition_from_db(version.get(0)),
+        version.get::<_, i64>(1),
+    );
+    let (status, _, answer) = owner
+        .raw(
+            "POST",
+            &format!("/w/rest.php/triplespace/v0/record/{partition}/{offset}/erase"),
+            &[],
+            Some(serde_json::json!({
+                "reason": "legal", "authority": "court:7", "token": token,
+            })),
+        )
+        .await;
+    assert_eq!(
+        status,
+        axum::http::StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&answer)
+    );
+    common::rebuilds_alike(&database, TENANT).await;
+}
+
+/// 12 §3.1; 0023 §5: the newest record of a file's page is often an upload,
+/// which has no text. What reads the page's text without naming a revision, `action=parse`
+/// and `appendtext`, reads its newest revision that has one, after the first upload, after
+/// another version and after a move, and is refused only where that text is hidden.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_pages_text_is_read_past_its_uploads() {
+    let Some((database, key_file, blobs)) = setup("tsuploadparse_test").await else {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    };
+    let (_app, router) = site_app(&database, &key_file, &blobs).await;
+    let mut anon = Browser {
+        router: router.clone(),
+        cookie: None,
+    };
+    let mut owner = Browser {
+        router,
+        cookie: None,
+    };
+    owner.login("Owner", "owner-secret-1234").await;
+    let token = owner.csrf().await;
+    let mut upload = async |fill: u8| {
+        let r = owner
+            .multipart(
+                "upload",
+                &[
+                    ("filename", "Scan.png"),
+                    ("text", "A scanned page."),
+                    ("ignorewarnings", "1"),
+                    ("token", &token),
+                ],
+                Some(&png(fill)),
+            )
+            .await;
+        assert_eq!(r["upload"]["result"], "Success", "{r}");
+    };
+    let mut parsed = async |title: &str, when: &str| {
+        let r = anon
+            .api(&format!(
+                "action=parse&page={}&prop=wikitext|revid",
+                enc(title)
+            ))
+            .await;
+        assert_eq!(r["parse"]["wikitext"], "A scanned page.", "{when}: {r}");
+    };
+    upload(91).await;
+    parsed("File:Scan.png", "after the first upload").await;
+    upload(92).await;
+    parsed("File:Scan.png", "after another version").await;
+
+    // Text is added to what the page says, and not refused as missing.
+    let r = owner
+        .post_api(
+            "action=edit",
+            &format!(
+                "title=File:Scan.png&appendtext=+More.&token={}",
+                enc(&token)
+            ),
+        )
+        .await;
+    assert_eq!(r["edit"]["result"], "Success", "{r}");
+    let text = r["edit"]["newrevid"].as_u64().unwrap();
+    let r = owner
+        .multipart(
+            "upload",
+            &[
+                ("filename", "Scan.png"),
+                ("ignorewarnings", "1"),
+                ("token", &token),
+            ],
+            Some(&png(93)),
+        )
+        .await;
+    assert_eq!(r["upload"]["result"], "Success", "{r}");
+    let parse = "action=parse&page=File:Scan.png&prop=wikitext";
+    let r = anon.api(parse).await;
+    assert_eq!(r["parse"]["wikitext"], "A scanned page. More.", "{r}");
+
+    // The text is hidden: the upload after it does not show it, nor the text before it.
+    let r = owner
+        .post_api(
+            "action=revisiondelete",
+            &format!(
+                "type=revision&ids={text}&hide=content&token={}",
+                enc(&token)
+            ),
+        )
+        .await;
+    assert_eq!(r["revisiondelete"]["items"][0]["status"], "Success", "{r}");
+    let r = anon.api(parse).await;
+    assert_eq!(r["error"]["code"], "permissiondenied", "{r}");
+    common::rebuilds_alike(&database, TENANT).await;
+    let r = anon.api(parse).await;
+    assert_eq!(r["error"]["code"], "permissiondenied", "{r}");
 }

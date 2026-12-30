@@ -3,6 +3,10 @@
 //! The farm base serves the primary tenant, the one the `primary` record names (0046 §2).
 //! The auth base (0089 §1) is a registered host but no tenant's. Any other host is 421,
 //! unless development mode names a fallback.
+//!
+//! Every request that reads anything of a wiki passes here first, so this is where an
+//! instance whose views a rebuild has not finished answers nobody (0013 A133): it has no
+//! tenant to serve, and [`crate::rebuilding`] makes the 421 that follows a 503.
 
 use axum::http::HeaderMap;
 use tokio_postgres::GenericClient;
@@ -81,11 +85,12 @@ pub fn at_auth(app: &App, origin: &Origin, headers: &HeaderMap) -> bool {
     host_of(auth).is_some_and(|h| h.eq_ignore_ascii_case(&host))
 }
 
-/// Every registered tenant.
+/// Every registered tenant, and none while a rebuild has not finished the views (0013
+/// A133).
 pub async fn registered<C: GenericClient>(
     client: &C,
 ) -> Result<Vec<TenantEntry>, tokio_postgres::Error> {
-    triplespace_projections::tenants::tenants(client).await
+    triplespace_projections::tenants::served(client).await
 }
 
 fn served(t: &TenantEntry, public_base: String, host: String) -> Tenant {

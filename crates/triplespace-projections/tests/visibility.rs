@@ -254,6 +254,19 @@ async fn an_actor_asked_for_twice_is_shown_the_same_each_time() {
     assert!(shown.values().all(|a| !a.is_hidden()));
 }
 
+/// The viewer of `tenant` for a principal in these groups, with nothing hidden from it.
+fn member(tenant: &str, groups: &[String]) -> Viewer {
+    Viewer {
+        tenant: tenant.into(),
+        who: scatter_actors::Effective {
+            groups: groups.iter().cloned().collect(),
+            ..scatter_actors::Effective::default()
+        },
+        groups: groups.to_vec(),
+        ..Viewer::default()
+    }
+}
+
 // 0128 §1, A9; 09 §9.9: an account of another tenant, which a record of the instance may
 // name, is shown by its key alone, since its name is its own tenant's to show; and not at
 // all where its tenant hides its name, whatever group the reader holds here.
@@ -279,11 +292,7 @@ async fn another_tenants_account_is_shown_by_its_key_or_not_at_all() {
     let keys: Vec<String> = ["local:1", "other:1", "other:2"].map(String::from).into();
     // The suppression group here is not the other tenant's: it passes no restriction there.
     for groups in [vec![], vec!["suppress".to_string()]] {
-        let viewer = Viewer {
-            tenant: TENANT.into(),
-            groups,
-            ..Viewer::default()
-        };
+        let viewer = member(TENANT, &groups);
         let shown = viewer.actors(&db, &keys).await.expect("shown");
         assert_eq!(shown["local:1"].name(), Some("Alice"));
         assert_eq!(shown["other:1"].key(), Some("other:1"));
@@ -292,11 +301,7 @@ async fn another_tenants_account_is_shown_by_its_key_or_not_at_all() {
         assert_eq!(shown["other:2"].key(), None);
     }
     // On its own tenant the account is named, and hidden by that tenant's rule alone.
-    let there = Viewer {
-        tenant: "other".into(),
-        groups: vec!["suppress".into()],
-        ..Viewer::default()
-    };
+    let there = member("other", &["suppress".into()]);
     let shown = there.actors(&db, &keys).await.expect("shown");
     assert_eq!(shown["other:1"].name(), Some("Olga"));
     assert_eq!(shown["other:2"].name(), Some("Unseen"));

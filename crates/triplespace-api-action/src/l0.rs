@@ -12,13 +12,13 @@
 //!
 //! **How it learns of a change** (0014 A38, A39). Two ways. ACLs and sets are held under
 //! the tenant's **L0 epoch** (`ops.visibility_epoch.l0_epoch`), which the ACL projection
-//! moves on in the transaction that changes them: a [`Reader`] reads it once, on its first
-//! question about ACLs, and asks only for entries held under it, so a change is seen by
-//! every process from the moment it commits, and by the next request of the one that made
-//! it. Rows read after the epoch was are at least as new as it, so an entry stored under
-//! an epoch never holds a state older than that epoch's, and the epoch needs no counter
-//! against races. An entry under an older epoch is never asked for again, and goes as
-//! the least recently used do.
+//! moves on in the transaction that changes them, and an erasure in its own (0014 A52): a
+//! [`Reader`] reads it once, on its first question about ACLs, and asks only for entries
+//! held under it, so a change is seen by every process from the moment it commits, and by
+//! the next request of the one that made it. Rows read after the epoch was are at least
+//! as new as it, so an entry stored under an epoch never holds a state older than that
+//! epoch's, and the epoch needs no counter against races. An entry under an older epoch
+//! is never asked for again, and goes as the least recently used do.
 //!
 //! The rest learn of a change by notice. The projections say on
 //! [`triplespace_projections::common::L0_CHANNEL`] what changed, `cluster:{tenant}` or
@@ -56,7 +56,9 @@ pub const ENTRIES: u64 = 100_000;
 /// How long an entity's current versions are held for a request without credentials
 /// (03 §9.2, §9.3; 0014 A40): what a version `ETag` is checked against there. A request
 /// with credentials asks Postgres, so that an editor never gets a `304` for what they
-/// have just changed.
+/// have just changed. Neither an erasure nor a hiding waits for them: each moves the
+/// tenant's L0 epoch, which the `ETag` hashes beside them and every request reads from
+/// Postgres (0126 A55).
 pub const VERSION_TTL: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A key of an entry about one entity on one tenant.

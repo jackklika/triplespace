@@ -205,27 +205,6 @@ pub async fn tenant_at_base<C: tokio_postgres::GenericClient>(
         .map(|r| (r.get(0), r.get(1))))
 }
 
-/// An instance record of a kind and code: its content, its offset and the actor whose
-/// record it is.
-///
-/// # Errors
-///
-/// The database's.
-pub async fn instance_entry<C: tokio_postgres::GenericClient>(
-    client: &C,
-    kind: &str,
-    code: &str,
-) -> Result<Option<(serde_json::Value, i64, Option<String>)>, Error> {
-    Ok(client
-        .query_opt(
-            "SELECT config, \"offset\", actor FROM view.registry
-             WHERE tenant = '' AND kind = $1 AND code = $2",
-            &[&kind, &code],
-        )
-        .await?
-        .map(|r| (r.get(0), r.get(1), r.get(2))))
-}
-
 /// A site setting's stored values: the tenant's own (`kind` `site`) and the instance's
 /// template for it, each with the tenant that holds it (`""` for the instance's).
 ///

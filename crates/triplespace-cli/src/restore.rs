@@ -50,7 +50,7 @@ use tokio_postgres::Client;
 use triplespace_db::Migrator;
 
 use crate::carried::Carried;
-use crate::common::{connect, now};
+use crate::common::{connect_to_log, now};
 use crate::sealed::{Column, Sealed, columns, quote};
 
 /// `triplespace restore`'s arguments.
@@ -156,42 +156,6 @@ pub struct Restored {
 fn policy<T: serde::de::DeserializeOwned>(what: &str, value: &str) -> Result<T> {
     serde_json::from_value(serde_json::Value::String(value.to_string()))
         .with_context(|| format!("the backup's {what} `{value}`"))
-}
-
-/// The farm, from the newest `farm` record of the backup's instance `config` partition:
-/// what the projections need before the registry they read it from exists.
-async fn farm_of(bundle: &Bundle) -> Result<triplespace_projections::Farm> {
-    let store = bundle.store();
-    let head = store
-        .head(0)
-        .await
-        .context("the instance config partition")?;
-    let mut farm = None;
-    for offset in 0..head.size {
-        let slot = store.read(0, offset).await?;
-        let Some(record) = slot.record() else {
-            continue;
-        };
-        // Its key is `farm`; the registry gives it the code `farm` too.
-        if !matches!(record.header().key.as_deref(), Some("farm" | "farm:farm")) {
-            continue;
-        }
-        if let Ok(Some(v)) = record.body().content().value() {
-            farm = Some(v.to_json()?);
-        }
-    }
-    let c = farm.context("the backup's instance config holds no `farm` record")?;
-    let text = |k: &str| {
-        c.get(k)
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned)
-            .with_context(|| format!("the `farm` record's `{k}`"))
-    };
-    Ok(triplespace_projections::Farm {
-        slug: text("slug")?,
-        code: text("code")?,
-        base: text("base")?,
-    })
 }
 
 /// Loads `bytes`, a binary `COPY` of `columns`, into `schema.table`, after checking that the
@@ -703,9 +667,11 @@ pub async fn restore_with(args: &Restore, migrator: &Migrator) -> Result<Restore
         _ => None,
     };
     preflight(&carried, sealed.as_ref())?;
-    let farm = farm_of(&bundle).await?;
+    let farm = crate::common::farm_in(bundle.store())
+        .await
+        .context("the backup's instance")?;
 
-    let mut client = connect(&args.database).await?;
+    let mut client = connect_to_log(&args.database).await?;
     // Empty means never migrated: a restore that stopped part-way has made schemas, and
     // run again over them would take the backup's tables for ones already migrated.
     let made: Vec<String> = client
@@ -749,6 +715,13 @@ pub async fn restore_with(args: &Restore, migrator: &Migrator) -> Result<Restore
             .context("load the backup's tables into the schema it was written under")?;
     }
     migrator.apply(&mut client).await.context("migrate")?;
+    // From before there is a log to serve until the last of what a backup holds is back:
+    // what stops in between is half an instance, with its log and its views and perhaps
+    // without its logins or its frozen tenants, and neither a server that runs beside this
+    // nor `triplespace rebuild` may take it for a whole one (0013 A135).
+    let mark = triplespace_db::rebuild::set_for_restore(&client)
+        .await
+        .context("the mark of the restore")?;
     let kept = if older {
         Some(set_aside(&mut client, sealed.is_some()).await?)
     } else {
@@ -822,10 +795,19 @@ pub async fn restore_with(args: &Restore, migrator: &Migrator) -> Result<Restore
             .with_context(|| format!("sequence {}", s.name))?;
     }
 
-    // Every projection, from the log.
-    crate::status::rebuild_database(&args.database, &farm)
-        .await
-        .context("rebuild the projections")?;
+    // Every projection, from the log, under this restore's mark.
+    let views = crate::status::Replayed::from_the_log(
+        &args.database,
+        &farm,
+        crate::status::BATCH,
+        Some(&mark),
+    )
+    .await
+    .context(
+        "rebuild the projections; the restore did not finish, and the database holds the log \
+         without the backup's other rows, so once the cause is fixed restore again into an \
+         empty database",
+    )?;
 
     // The backup's own rows, in place of what the replay wrote: from the bundle, or, for
     // a backup migrated forward, from where the migrations' result was set aside.
@@ -877,6 +859,8 @@ pub async fn restore_with(args: &Restore, migrator: &Migrator) -> Result<Restore
     crate::lifecycle::freeze_as_recorded(&client)
         .await
         .context("freeze the tenants that were frozen")?;
+    // The database is whole, and is served from here.
+    views.end().await.context("the end of the restore")?;
     // The files' bytes, last: the database is whole without them, and the step can be
     // run again alone.
     restored.files = restore_files(&args.bundle, args.blob_dir.as_deref())

@@ -20,7 +20,7 @@ use scatter_log_postgres::{log, sequences};
 use std::path::PathBuf;
 use triplespace_projections::Farm;
 
-use crate::common::{connect, draft_attested, new_signing_key, now, signing_key};
+use crate::common::{connect, connect_to_log, draft_attested, new_signing_key, now, signing_key};
 use crate::tenant::{
     self, Attester, Spec, authority_of, check_base, check_name, found, graph_config,
     open_partition, provision,
@@ -98,7 +98,7 @@ pub async fn run(args: Create) -> Result<()> {
 /// Whether the database at `database` already holds an instance, asked without changing
 /// it: no migration is applied, and a database without the schema holds none.
 pub async fn exists(database: &str) -> Result<bool> {
-    let client = connect(database).await?;
+    let client = connect_to_log(database).await?;
     if !scatter_log_postgres::registry::present(&client).await? {
         return Ok(false);
     }

@@ -10,7 +10,8 @@
 //!
 //! **Refusals** are MediaWiki's where it has one: `alreadyrolled` when the latest revision
 //! is not `user`'s (someone edited or rolled back first, or the page changed while the
-//! rollback ran), `onlyauthor` when `user` wrote every revision, `missingtitle` and
+//! rollback ran), `onlyauthor` when `user` wrote every revision, `notvisiblerev` when the
+//! revision to go back to is hidden, whoever asks (0126 A67), `missingtitle` and
 //! `nosuchuser`. Triplespace's own: `ts-rollback-thread` for a thread, whose posts have no
 //! inverse (0117 §2), and `ts-rollback-nostate` where the earlier state cannot be put back.
 //!
@@ -279,6 +280,12 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
             return Err(ApiError::new(
                 "ts-rollback-thread",
                 "A thread cannot be rolled back: a post has no earlier state to return to. Hide the post instead.",
+            ));
+        }
+        Err(RollbackError::Hidden) => {
+            return Err(ApiError::new(
+                "notvisiblerev",
+                "The last revision by a different user has been deleted.",
             ));
         }
         Err(RollbackError::NoState(why)) => {

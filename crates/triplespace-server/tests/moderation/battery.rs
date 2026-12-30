@@ -16,27 +16,35 @@
 //!    on, the markers some value of it now holds are held to [`IN_L1`], both ways: step 4's
 //!    search of L1 can fail for those alone. That a marker is in some answer that carries
 //!    its subject's tag, unless [`NOT_TAGGED`] lists it, is held apart from `fill`, by
-//!    `the_open_fixtures_are_served_and_their_answers_tagged` alone.
+//!    `the_open_fixtures_are_served_and_their_answers_tagged` alone. A marker is a text,
+//!    and an answer can name what is gone by its ID and no text: the item an inverse rule
+//!    projects the erased one's statement onto does, and so does the other member of its
+//!    cluster. A test whose act takes such a statement asks for those two as well, and
+//!    looks for the ID in what they answer ([`fill_withholding`]). Nowhere else is an ID
+//!    looked for: another item's own statement, a page's link and the stream's patterns
+//!    name an erased or hidden item by design (09 §9.8).
 //! 2. **Erase**, through the erase route, one test for a comment, for a content and a
 //!    text, for the subjects whole, for what a job wrote and for an attestation alone.
-//! 3. **Search the stores** ([`seen_first`] before, [`gone`] and [`gone_but`] after).
+//! 3. **Search the stores** ([`seen_first`] before, [`gone`] after).
 //!    Every column of every table of `view`, `private`, `log` and `ops` is read from
 //!    `information_schema`, so a table added later is searched without anyone listing
 //!    it. A search that finds nothing proves nothing, so each marker is looked for
 //!    before the erasure too, and one in no column of `log`, or in none of `view` unless
-//!    [`LOG_ONLY`] lists it, fails the test. What an erasure is meant to leave is named
-//!    by its columns ([`gone_but`]) and held to the one record that keeps it.
+//!    [`LOG_ONLY`] lists it, fails the test. What an erasure leaves for an erasure of
+//!    its own, an imported author's name, is held to the one record that keeps it
+//!    ([`records_holding`]).
 //! 4. **Search the outputs** ([`outputs_gone`]). Every answer of step 1 that held a
-//!    marker carried a tag the act queued, letter for letter; an answer about no one
-//!    subject is held to its life ([`TENANT_WIDE_SECONDS`]) instead. The reads are sent
+//!    marker carried a tag the act queued, letter for letter. An erasure queues its
+//!    tenant's tag too (0126 A54), which reaches the answers about another subject and
+//!    those about no one subject; after a hiding that does not queue it, an answer about
+//!    no one subject is held to its life ([`TENANT_WIDE_SECONDS`]) instead. The reads are sent
 //!    again when the act answers and once the worker, L1's consumer, the purge hook and
 //!    the blob worker have run; the stub purge address was then sent every tag queued.
 //!    L1 is searched when its consumer has passed and before the second reads, which
-//!    keep again what they compose ([`l1_held_to`]), and is held to one of three things
-//!    ([`InL1`]): no value holds a marker; or none but a suggestion list's, after a
-//!    hiding that left the lists kept before it to lapse ([`InL1::Kept`]; 0126 Q18); or,
-//!    after a hiding of the whole tenant's answers, which deletes no key, what L1 keeps
-//!    is printed and held to nothing ([`InL1::Unreachable`]).
+//!    keep again what they compose ([`l1_held_to`]), and is held to one of two things
+//!    ([`InL1`]): no value holds a marker; or, after a hiding of the whole tenant's
+//!    answers, which deletes no key, what L1 keeps is printed and held to nothing
+//!    ([`InL1::Unreachable`]).
 //!
 //! **Every list is checked both ways**, so each only shrinks, and an entry whose finding
 //! no longer shows fails the test as an unlisted finding does:
@@ -44,24 +52,16 @@
 //!   operations or named as out of the reads' path with what stands for it, held against
 //!   the registry and `Output::may_hold_after`; [`REACHED_HOLDS_NONE`] names the reached
 //!   outputs whose reads hold no marker of the fixtures, for which step 4 cannot fail.
-//! - [`KNOWN`]: a marker a column still holds (a setting's value in its `settings/change`
-//!   event; 0126 Q9). [`OUTPUT_KNOWN`]: a marker an answer still holds (the same value in
-//!   the public log; a block's reason in `list=blocks` after its event's comment is
-//!   hidden, 0126 Q15).
-//! - [`UNPURGED_KNOWN`]: answers no queued tag reaches, which draw an erased item's label
-//!   as a label source (0126 Q11).
-//! - [`WORKER_HIDES`]: the two outputs a worker rewrites, which after a hiding, and never
-//!   after an erasure, may answer with what was hidden until the worker's pass (0126 Q14).
-//! - [`L1_SERVES`]: the read L1 answers from a key an erasure does not move, a suggestion
-//!   list, which with L1 on may answer with what was erased until L1's consumer has read
-//!   the queue (0126 Q17).
+//! - [`UNPURGED_KNOWN`]: answers no tag a deletion queued reaches, which draw a deleted
+//!   item's label as a label source: a ceiling the registry names (0126 A53). An erasure
+//!   and a confidential restriction leave none (0126 A53, A54).
 //!
-//! Three findings are asserted where they are measured, so that closing one fails its
-//! test: the `304` a held version answers for five seconds after an erasure
-//! (`an_erased_content_is_in_no_store`; 0126 Q10), and, in
-//! `a_record_a_job_wrote_is_erased_from_every_store`, an imported author's name, which
-//! `list=users` still serves by the surrogate's key (0126 Q12), and a job's reason
-//! (0126 Q13).
+//! No list excuses a marker found: in a column after an erasure, or in an answer after an
+//! erasure or a hiding.
+//!
+//! An erasure is allowed no wait: every read answers without what was erased as soon as
+//! the erasure does, a suggestion list that L1 kept among them (0126 A56), and an `ETag`
+//! from before it answers `304` in no process (0126 A55).
 //!
 //! Not looked for: an attestation's actor key, which the actor's own rows hold as well,
 //! so it is no marker; the comparison with a rebuild covers it
@@ -131,21 +131,6 @@ pub(super) const ALL: &[&str] = &[
 /// for in the reads.
 pub(super) const FILE: &[&str] = &[FILE_TITLE, FILE_COMMENT, FILE_TEXT];
 
-/// The leaks the search finds and that are not closed yet: the column as
-/// `schema.table.column`, the marker, and where the leak is recorded. Checked both ways.
-const KNOWN: &[(&str, &str, &str)] = &[
-    (
-        "log.record.body",
-        SITE_NAME,
-        "a setting's change is also a `settings/change` event of the `log` partition, whose          parameters hold the old and the new value; erasing the config record's content          leaves the event, of which the route takes the comment alone (0126 Q9)",
-    ),
-    (
-        "view.activity.params",
-        SITE_NAME,
-        "the row of the same `settings/change` event (0126 Q9)",
-    ),
-];
-
 /// The markers no table of `view` holds: a post's text is read from its record.
 const LOG_ONLY: &[&str] = &[THREAD_TEXT, REPLY_TEXT];
 
@@ -157,7 +142,8 @@ pub(super) struct Planted {
     /// The item minted as the same thing as the source's [`ITEM_SAME`].
     pub(super) linked: String,
     /// The item the planted one is *part of*, which an inverse rule projects *has part*
-    /// onto (06 §7.5).
+    /// onto (06 §7.5). It is the same thing as the source's [`marker::LOADED_OPEN`],
+    /// which is the other member of its cluster and holds its fused body.
     pub(super) whole: String,
     /// The page, its first revision, and its subpage, whose title holds the page's.
     pub(super) page: u64,
@@ -250,34 +236,10 @@ pub(super) async fn seen_first(database: &str, markers: &[&str]) {
     }
 }
 
-/// Fails if a marker of `markers` is in any column, but for the leaks [`KNOWN`] lists, and
-/// fails if a listed leak of one of these markers is no longer found.
+/// Fails if a marker of `markers` is in any column.
 async fn gone(database: &str, markers: &[&str], when: &str) {
-    gone_but(database, markers, &[], when).await;
-}
-
-/// [`gone`], for an erasure that is meant to leave something: `kept` names each column
-/// that still holds a marker, the marker, and the rule that leaves it there. Checked both
-/// ways, as [`KNOWN`] is: a column named as kept that holds the marker no longer fails.
-async fn gone_but(database: &str, markers: &[&str], kept: &[(&str, &str, &str)], when: &str) {
     let found = held(database, markers).await;
-    let listed = || KNOWN.iter().chain(kept);
-    let mut problems = Vec::new();
-    for (column, ms) in &found {
-        for m in ms {
-            if !listed().any(|(c, k, _)| c == column && k == m) {
-                problems.push(format!("`{m}` is still in {column}"));
-            }
-        }
-    }
-    for (column, m, recorded) in listed() {
-        if markers.contains(m) && !found.get(*column).is_some_and(|ms| ms.contains(*m)) {
-            problems.push(format!(
-                "`{m}` is no longer in {column}: take it off the list ({recorded})"
-            ));
-        }
-    }
-    assert!(problems.is_empty(), "{when}:\n{}", problems.join("\n"));
+    assert!(found.is_empty(), "{when}, a marker is still in {found:#?}");
 }
 
 /// The records of the log whose bytes hold `marker`, as (partition, offset), in order.
@@ -455,51 +417,40 @@ const OUT_OF_PATH: &[(&str, &str, Option<&str>)] = &[
     ),
 ];
 
-/// The markers a read still answers with after an erasure, which are not closed yet: the
-/// operation as a probe's key names it, the marker, and where the leak is recorded.
-/// Checked both ways, as [`KNOWN`] is.
-const OUTPUT_KNOWN: &[(&str, &str, &str)] = &[
-    (
-        "list=blocks",
-        super::hiding::EVENT_REASON,
-        "hiding the comment of a block's log event hides it in the log and leaves the \
-         block's own row, whose reason the list of blocks shows (0126 Q15)",
-    ),
-    (
-        "list=logevents",
-        SITE_NAME,
-        "the `settings/change` event of an erased setting's record still holds its value, and      the log's events are public (0126 Q9)",
-    ),
-];
-
-/// The answers that held a marker and carried no tag the erasure queued, which are not
-/// closed: the operation as a probe's key names it, the beginning of the tag of the
-/// subject the answer is about, the markers such an answer may hold (the label and the
-/// description another entity is shown by), and where it is recorded. Only an answer
-/// about a subject the test did not erase, which holds no other marker, is excused: one
-/// that carries a tag of an erased subject and no queued tag is a leak whatever its
-/// operation. Checked both ways: an operation listed
-/// here whose every such answer is reached by a queued tag fails the test.
+/// The answers that held a marker and carried no tag an ordinary deletion or hiding
+/// queued, which are left to a proxy's `s-maxage` by decision (0126 A53): the operation as
+/// a probe's key names it, the beginning of the tag of the subject the answer is about, the
+/// markers such an answer may hold (the label and the description another entity is shown
+/// by), and why. Only an answer about a subject the test did not hide, which holds no other
+/// marker, is excused: one that carries a tag of a hidden subject and no queued tag is a
+/// leak whatever its operation. Checked both ways: an operation listed here whose every such
+/// answer is reached by a queued tag fails the test. An erasure and a confidential
+/// restriction are excused none of them: each queues its tenant's tag, which every such
+/// answer carries (0126 A53, A54).
 const UNPURGED_KNOWN: &[(&str, &str, &[&str], &str)] = &[
     (
         "GET /wiki/Special:EntityData/{file}",
         "entity:",
         &[ITEM_LABEL, ITEM_DESCRIPTION],
-        "the RDF of an item whose statement names the erased one holds that one's label and          description, and carries its own entity's tag alone: label sources are not tagged,          and a proxy keeps the answer to its `s-maxage` (03 §10.3; 0126 A44)",
+        "the RDF of an item whose statement names the deleted one holds that one's label and \
+         description, and carries its own entity's tag alone: label sources are not tagged, \
+         and a proxy keeps the answer to its `s-maxage` (03 §10.3; 0126 A53)",
     ),
     (
         "action=parse",
         "page:",
         &[ITEM_LABEL],
-        "the render of a page that links to the erased item holds its label, and carries its          own page's tag alone: label sources are not tagged (03 §10.3; 0126 A44)",
+        "the render of a page that links to the deleted item holds its label, and carries its \
+         own page's tag alone: label sources are not tagged (03 §10.3; 0126 A53)",
     ),
 ];
 
 /// The longest a proxy serves an answer about no one subject, which no purge of a subject
 /// reaches: the default `s-maxage` (03 §10.1, §10.4), which no setting lengthens for such
-/// an answer, and the `stale-while-revalidate` that follows it (0127 A5, A8). This
-/// allowance is the test's own and no entry of the registry's: `cache-l2` says `purge`.
-/// Whether it is accepted for an erasure is 0126 Q11.
+/// an answer, and the `stale-while-revalidate` that follows it (0127 A5, A8). What such an
+/// answer is held to after an ordinary deletion or hiding, which does not queue the
+/// tenant's tag (0126 A53); an erasure and a confidential restriction queue it, which
+/// purges the answer (0126 A54).
 const TENANT_WIDE_SECONDS: u64 = 60 + 300;
 
 /// 0126 §3; 03 §9.11 step 4: every output of the registry is one the battery's reads
@@ -672,6 +623,83 @@ pub(super) struct Filled {
     pub(super) in_l1: BTreeSet<String>,
     /// The outputs of [`REACHED`] a read of which answered with a marker to erase.
     pub(super) exercised: BTreeSet<&'static str>,
+    /// The ID no answer about the entities `through` asks for may hold once the act has
+    /// answered, where the test names one ([`fill_withholding`]).
+    withheld: Option<Withheld>,
+}
+
+/// An entity's ID that other entities' answers hold by a statement of its own, and never
+/// by one of theirs: what the act takes, or hides, takes the ID out of them with it.
+pub(super) struct Withheld {
+    id: &'static str,
+    /// The entities asked about, and the reads of them.
+    of: Vec<String>,
+    through: Vec<marker::Probe>,
+}
+
+/// The reads of `ids`, each of which answers with every statement of the entity: its own,
+/// those an inverse rule projects onto it (06 §7.2) and those of the other members of its
+/// cluster. The generator asks for none of the entities these are sent for.
+fn statements_of(ids: &[String]) -> Vec<marker::Probe> {
+    let mut out = Vec::new();
+    for id in ids {
+        let path = enc(id);
+        for (key, uri) in [
+            (
+                "action=wbgetentities",
+                format!("/w/api.php?action=wbgetentities&ids={path}&format=json&formatversion=2"),
+            ),
+            (
+                "GET /wiki/Special:EntityData/{file}",
+                format!("/wiki/Special:EntityData/{path}.json"),
+            ),
+            (
+                "GET /wiki/Special:EntityData/{file}",
+                format!("/wiki/Special:EntityData/{path}.ttl"),
+            ),
+            (
+                "GET /entity/{id}/page",
+                format!("/w/rest.php/triplespace/v0/entity/{path}/page"),
+            ),
+        ] {
+            out.push(marker::Probe {
+                key: key.to_string(),
+                uri,
+            });
+        }
+    }
+    out
+}
+
+/// The lines of the update stream, read again from where step 1 read it, that state
+/// something of one of the entities of `w` and name the withheld ID. A line about the
+/// withheld entity itself, or a pattern that takes it out, is none of them: the stream
+/// names what it withdraws to a reader who held it (02 §6.4).
+async fn stream_states(b: &Battery, filled: &Filled, w: &Withheld) -> Vec<String> {
+    let probe = filled
+        .probes
+        .iter()
+        .find(|p| p.key == STREAM_READ)
+        .expect("step 1 read the stream");
+    let got = marker::ask(&b.alice.router, None, "GET", &probe.uri, None).await;
+    assert_eq!(got.status, 200, "{}: {}", probe.uri, got.text);
+    let id = w.id.to_lowercase();
+    // An IRI ends in the source's own ID, whatever the instance names the source.
+    let of: Vec<String> =
+        w.of.iter()
+            .map(|id| id.rsplit(':').next().unwrap_or_default().to_lowercase())
+            .collect();
+    got.text
+        .lines()
+        .filter(|line| {
+            let subject = line
+                .find("<http")
+                .and_then(|at| line[at..].split_once('>'))
+                .map_or("", |(iri, _)| iri);
+            of.iter().any(|id| marker::holds_id(subject, id)) && marker::holds_id(line, &id)
+        })
+        .map(str::to_string)
+        .collect()
 }
 
 /// Step 1 (03 §9.11): every read the marker test's generator makes of the fixtures is
@@ -682,6 +710,50 @@ pub(super) struct Filled {
 /// would pass step 4 as gone. Which outputs' reads held one is kept
 /// ([`Filled::exercised`]), for the test that holds it to [`REACHED_HOLDS_NONE`].
 pub(super) async fn fill(b: &mut Battery, p: &Planted, erased: &[&'static str]) -> Filled {
+    fill_step(b, p, erased, Vec::new(), None).await
+}
+
+/// [`fill`], with the reads of the entities `of` ([`statements_of`]), which the generator
+/// asks for none of, sent and held to step 4 with its own.
+pub(super) async fn fill_about(
+    b: &mut Battery,
+    p: &Planted,
+    erased: &[&'static str],
+    of: &[&str],
+) -> Filled {
+    let of: Vec<String> = of.iter().map(|id| (*id).to_string()).collect();
+    fill_step(b, p, erased, statements_of(&of), None).await
+}
+
+/// [`fill`], for an act that takes a statement of `id` that the answers about the entities
+/// `of` show as theirs: the reads of those ([`statements_of`]) are sent with the
+/// generator's, each is required to name `id` before the act, and step 4 holds each to
+/// name it no longer, when the act answers and after the worker has run, and to have
+/// carried a tag the act queued (0126 A49, A50). The update stream is held to the same.
+pub(super) async fn fill_withholding(
+    b: &mut Battery,
+    p: &Planted,
+    erased: &[&'static str],
+    id: &str,
+    of: &[&str],
+) -> Filled {
+    let of: Vec<String> = of.iter().map(|id| (*id).to_string()).collect();
+    let withheld = Withheld {
+        id: Box::leak(id.to_string().into_boxed_str()),
+        through: statements_of(&of),
+        of,
+    };
+    fill_step(b, p, erased, Vec::new(), Some(withheld)).await
+}
+
+#[allow(clippy::too_many_lines)]
+async fn fill_step(
+    b: &mut Battery,
+    p: &Planted,
+    erased: &[&'static str],
+    also: Vec<marker::Probe>,
+    withheld: Option<Withheld>,
+) -> Filled {
     let modules = marker::modules(&mut b.alice).await;
     let mut probes = marker::reads(&p.fixtures, &modules);
     // The generator knows no cursor of the stream, so each read it makes of `GET /updates`
@@ -695,6 +767,7 @@ pub(super) async fn fill(b: &mut Battery, p: &Planted, erased: &[&'static str]) 
         key: STREAM_READ.to_string(),
         uri: format!("/w/rest.php/triplespace/v0/updates?from={epoch}%3A{horizon}&limit=1000"),
     });
+    probes.extend(also);
     for (name, keys, _) in REACHED {
         assert!(
             keys.is_empty()
@@ -708,7 +781,24 @@ pub(super) async fn fill(b: &mut Battery, p: &Planted, erased: &[&'static str]) 
         tokens: erased.to_vec(),
         ids: Vec::new(),
     };
-    let seen = marker::read_open(&b.alice.router, &probes, &marks).await;
+    let mut seen = marker::read_open(&b.alice.router, &probes, &marks).await;
+    if let Some(w) = &withheld {
+        let marks = marker::Marks {
+            tokens: erased.to_vec(),
+            ids: vec![w.id],
+        };
+        let through = marker::read_open(&b.alice.router, &w.through, &marks).await;
+        for s in &through {
+            assert!(
+                s.held.contains(w.id),
+                "{} {} does not name {} before the act, so nothing would show it left there",
+                s.key,
+                s.uri,
+                w.id
+            );
+        }
+        seen.extend(through);
+    }
     let served: BTreeSet<&str> = seen.iter().flat_map(|s| s.held.iter().copied()).collect();
     for m in erased {
         assert_ne!(
@@ -751,13 +841,23 @@ pub(super) async fn fill(b: &mut Battery, p: &Planted, erased: &[&'static str]) 
         .filter(|s| !s.held.is_empty())
         .filter_map(|s| output_of(&s.key))
         .collect();
-    Filled {
+    let filled = Filled {
         probes,
         seen,
         since,
         in_l1,
         exercised,
+        withheld,
+    };
+    if let Some(w) = &filled.withheld {
+        assert!(
+            !stream_states(b, &filled, w).await.is_empty(),
+            "the update stream states nothing of {:?} that names {} before the act",
+            w.of,
+            w.id
+        );
     }
+    filled
 }
 
 /// The markers some value of L1 holds once step 1's reads were answered, of those any
@@ -781,114 +881,50 @@ const IN_L1: &[&str] = &[
     THREAD_TEXT,
     THREAD_LINK,
     REPLY_TEXT,
-];
-
-/// The reads that L1 answers by itself, from a value whose key holds nothing an erasure
-/// moves, and why: between an erasure's answer and the next pass of L1's consumer of the
-/// purge queue, such a read still answers with what was erased. Allowed only where L1 is
-/// on, only after an erasure and only before the queues are consumed; the test that
-/// erases what such a value holds says that it found it ([`Reached::from_l1`]), both
-/// ways. Whether the wait is accepted is 0126 Q17.
-const L1_SERVES: &[(&str, &str)] = &[(
-    "GET /suggest",
-    "a suggestion list is kept 60 seconds under a key that names the reader's index and \
-     no entity or page (03 §12.1), and the erasure's `suggest:` tag deletes it when L1's \
-     consumer next reads the queue (03 §9.6 step 2)",
-)];
-
-/// The outputs a hiding reaches through a worker: the handler its entry names for a hiding
-/// queues the work, and the worker's next pass does it (03 §9.10), so between the hiding's
-/// answer and that pass a read of the output still answers with what was hidden. An
-/// erasure does the same work in its own unit of work, and is allowed no such time.
-/// Each test of a hiding says which of these its reads found waiting, both ways
-/// ([`Reached::waiting`]); whether the wait is accepted is 0126 Q14.
-const WORKER_HIDES: &[(&str, &str)] = &[
-    (
-        "reports",
-        "the stored reports are recomputed by the worker, from the queue the restriction \
-         wrote to (`reports::queue`)",
-    ),
-    (
-        "update-stream",
-        "the stream's stored deltas are rewritten by its worker, from the queue the \
-         restriction wrote to (`rdf_work::queue`)",
-    ),
+    super::hiding::TWIN_LABEL,
+    super::hiding::TWIN_DESC,
 ];
 
 /// Sends every read of step 1 again with no credential, and fails if one answers with a
-/// marker of `gone`: but for a leak [`OUTPUT_KNOWN`] lists, which fails once it is no
-/// longer found, for an output whose entry says `expires` for `act`, which is named, and,
-/// while the queues a hiding wrote to are not yet consumed (`settled` is false), for an
-/// output of [`WORKER_HIDES`] whose entry gives a hiding a handler; and, while L1's
-/// consumer has not read what an erasure queued, for a read of [`L1_SERVES`], where L1 is
-/// on. Answers with the outputs of the first of those two kinds a read of which still
-/// held a marker, and with the reads of the second that did.
+/// marker of `gone`, or one of an entity that showed another's statement with that one's
+/// ID ([`Withheld`]): but for an output whose entry says `expires` for `act`, which is
+/// named.
+/// No act is allowed a wait: neither for L1's consumer nor for a worker (0126 A51, A52,
+/// A56).
 async fn read_again(
     b: &Battery,
     filled: &Filled,
     gone: &[&'static str],
     act: triplespace_db::stores::Act,
-    settled: bool,
     when: &str,
-) -> (BTreeSet<&'static str>, BTreeSet<&'static str>) {
-    use triplespace_db::stores::Reach;
-    let outputs = triplespace_db::stores::outputs().unwrap();
-    let waits = |key: &str| -> Option<&'static str> {
-        let name = output_of(key)?;
-        let flagged = outputs
-            .iter()
-            .find(|o| o.name == name)
-            .is_some_and(|o| matches!(o.hide, Some(Reach::Flag(_))));
-        (act == Act::Hide
-            && !settled
-            && flagged
-            && WORKER_HIDES.iter().any(|(output, _)| *output == name))
-        .then_some(name)
-    };
-    let from_l1 = |key: &str| -> Option<&'static str> {
-        (act == Act::Erase && !settled && b.l1.is_some())
-            .then(|| {
-                L1_SERVES
-                    .iter()
-                    .find(|(read, _)| key.starts_with(read))
-                    .map(|(read, _)| *read)
-            })
-            .flatten()
-    };
-    let mut waiting = BTreeSet::new();
-    let mut served = BTreeSet::new();
+) {
     let marks = marker::Marks {
         tokens: gone.to_vec(),
         ids: Vec::new(),
     };
-    let seen = marker::read_open(&b.alice.router, &filled.probes, &marks).await;
+    let mut seen = marker::read_open(&b.alice.router, &filled.probes, &marks).await;
     assert_eq!(seen.len(), filled.probes.len());
     let mut problems = Vec::new();
-    let mut known = BTreeSet::new();
+    if let Some(w) = &filled.withheld {
+        let marks = marker::Marks {
+            tokens: gone.to_vec(),
+            ids: vec![w.id],
+        };
+        seen.extend(marker::read_open(&b.alice.router, &w.through, &marks).await);
+        for line in stream_states(b, filled, w).await {
+            problems.push(format!("the update stream still states {line}"));
+        }
+    }
     for s in &seen {
         for m in &s.held {
-            if OUTPUT_KNOWN.iter().any(|(k, km, _)| *k == s.key && km == m) {
-                known.insert((s.key.clone(), *m));
-            } else if let Some(until) = allowed_until(&s.key, act) {
+            if let Some(until) = allowed_until(&s.key, act) {
                 eprintln!("battery: `{m}` is still in {} ({until})", s.uri);
-            } else if let Some(output) = waits(&s.key) {
-                waiting.insert(output);
-            } else if let Some(read) = from_l1(&s.key) {
-                served.insert(read);
             } else {
                 problems.push(format!("`{m}` is still answered by {} {}", s.key, s.uri));
             }
         }
     }
-    for (key, m, recorded) in OUTPUT_KNOWN {
-        if gone.contains(m) && !known.contains(&((*key).to_string(), *m)) {
-            problems.push(format!(
-                "`{m}` is no longer answered by {key}: take it off the list ({recorded})"
-            ));
-        }
-    }
     assert!(problems.is_empty(), "{when}:\n{}", problems.join("\n"));
-    (waiting, served)
 }
 
 /// What the search of L1's values is held to after the act (step 4).
@@ -896,78 +932,76 @@ async fn read_again(
 pub(super) enum InL1 {
     /// No value holds a marker: the act queued the tags that delete the keys.
     Gone,
-    /// No value holds a marker but those of the families named, as the search names them
-    /// (`l1.sug`), each with why: the hiding made their keys ones that no read asks for
-    /// again and queued no tag that deletes them, so the values stay to their ceilings
-    /// (0126 Q18). Any other family that holds one fails the test. A family named is not
-    /// required to be found holding one: the one that is named, `sug:`, lapses in 60
-    /// seconds (03 §12.1), so whether a list is still there is the clock's to say.
-    Kept(&'static [(&'static str, &'static str)]),
     /// The values stay to their ceiling under keys that no read asks for again, and why:
     /// the act moved the tenant's visibility epoch, which every key of the tenant holds,
     /// and a tenant's, a namespace's and an actor's tag delete no key of L1
     /// (`triplespace_cache::key::purge_patterns_of`). Such an act is a hiding of the
-    /// whole tenant's answers, and queues the tenant's tag ([`InL1::tenant_wide`]).
+    /// whole tenant's answers.
     Unreachable(&'static str),
 }
 
-impl InL1 {
-    /// Whether the act is one that reaches every answer of the tenant, and so queues the
-    /// tenant's own tag: a restriction on a namespace, on the tenant or on an account's
-    /// name (03 §10.4, §10.5). Only for such an act does [`outputs_gone`] count an answer
-    /// as reached by the tenant's tag; for every other it fails if that tag was queued,
-    /// since every public answer carries it and step 4 would then hold nothing.
-    fn tenant_wide(self) -> bool {
-        matches!(self, InL1::Unreachable(_))
-    }
+/// Whether an act queues the tenant's own tag, which every public answer of the tenant
+/// carries (03 §10.4).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TenantTag {
+    /// It does not: an ordinary deletion and an ordinary hiding of a part of a record
+    /// (0126 A53). [`outputs_gone`] fails if the tag is in the queue at all, since every
+    /// answer would then be reached whatever its own tags.
+    Kept,
+    /// It does: an erasure (0126 A54), a restriction on a namespace, on the tenant or on
+    /// an account's name, and a confidential restriction on anything narrower (03 §9.6;
+    /// 0126 A53).
+    Queued,
 }
 
 /// What step 4 found the answers of step 1 that held a marker to be.
 pub(super) struct Reached {
     /// How many carried a subject's tag that the act queued.
     pub(super) purged: usize,
-    /// How many carried no queued tag of a subject and were reached by the tenant's own,
-    /// which a hiding of the whole tenant's answers queued ([`InL1::tenant_wide`]): none
-    /// for any other act.
-    pub(super) by_tenant: usize,
-    /// The operations of [`UNPURGED_KNOWN`] among them.
+    /// The operations of the answers about another subject that carried no queued tag of
+    /// their own and were reached by the tenant's ([`TenantTag::Queued`]), with how many of
+    /// each: none for any other act.
+    pub(super) by_tenant: BTreeMap<String, usize>,
+    /// How many were about no one subject, a list or a feed, and were reached by the
+    /// tenant's tag, the only one they carry: none for an act that does not queue it.
+    pub(super) lists: usize,
+    /// The operations of [`UNPURGED_KNOWN`] among them: none for an act that queues the
+    /// tenant's tag.
     pub(super) known: BTreeSet<&'static str>,
-    /// The outputs of [`WORKER_HIDES`] a read of which still answered with a marker when
-    /// a hiding answered, before the worker ran: none for an erasure.
-    pub(super) waiting: BTreeSet<&'static str>,
-    /// The reads of [`L1_SERVES`] that still answered with a marker when an erasure
-    /// answered, before L1's consumer ran: none for a hiding, and none without L1.
-    pub(super) from_l1: BTreeSet<&'static str>,
 }
 
 /// Step 4 (03 §9.11), after an act that reached the markers of `gone` has answered.
 ///
-/// 1. Every answer of step 1 that held one of them carried a tag, other than its tenant's,
-///    that the purge queue now holds, letter for letter. The tenant's own tag counts
-///    only after a hiding that reaches every answer of the tenant ([`InL1::tenant_wide`]),
-///    and those answers are counted apart ([`Reached::by_tenant`]); after any other act
-///    this fails if the tenant's tag is in the queue at all, since every public answer
-///    carries it and would then pass whatever its own tags. An answer about no one subject,
-///    which carries its tenant's tag alone, is one no purge of a subject reaches, and is
-///    held to the life such an answer has, [`TENANT_WIDE_SECONDS`] at most (03 §10.4); an
-///    answer that is not public is kept by no proxy. An answer no queued tag reaches is a
-///    leak, but for the operations [`UNPURGED_KNOWN`] lists, and for those only where the
-///    answer carries no tag of `erased`, the tags of the subjects the act reached
-///    ([`tags_of`]).
+/// 1. Every answer of step 1 that held one of them carried a tag that the purge queue now
+///    holds, letter for letter.
+///    - **Where the act queues the tenant's own tag** by its rule ([`TenantTag::Queued`]),
+///      every public answer carries it. So that this can still fail, an answer that carries
+///      a tag of `erased`, the tags of the subjects the act reached ([`tags_of`]), is held
+///      to one of its own tags being queued, its tenant's apart, unless the act hides the
+///      whole tenant's answers and names no subject ([`InL1::Unreachable`]). An answer about
+///      another subject is reached by the tenant's and named apart ([`Reached::by_tenant`]),
+///      for the caller to hold to the ones that carry no subject's tag, and one about no one
+///      subject is counted ([`Reached::lists`]).
+///    - **After any other act** this fails if the tenant's tag is in the queue at all, since
+///      every answer would then pass whatever its own tags. An answer about no one subject,
+///      which carries its tenant's tag alone, is one no purge of a subject reaches, and is
+///      held to the life such an answer has, [`TENANT_WIDE_SECONDS`] at most (03 §10.4). An
+///      answer no queued tag reaches is a leak, but for the operations [`UNPURGED_KNOWN`]
+///      lists, and for those only where the answer carries no tag of `erased`.
+///
+///    An answer that is not public is kept by no proxy.
 /// 2. Every read of step 1, sent again at once, answers with none of them: the generation
-///    moved, so no kept entry is reachable (03 §9.6 step 1). After a hiding, a read of an
-///    output that a worker rewrites may still answer with one ([`WORKER_HIDES`]), and
-///    which did is answered ([`Reached::waiting`]). After an erasure, where L1 is on, a
-///    read that L1 answers from a key the erasure does not move may ([`L1_SERVES`]), and
-///    which did is answered ([`Reached::from_l1`]).
+///    moved, so no kept entry is reachable (03 §9.6 step 1), and a suggestion list's key
+///    names the tenant's L0 epoch, which the act moved too (0126 A52, A56).
 /// 3. The worker, L1's consumer of the purge queue, the purge hook and the blob worker
 ///    run. The stub hook was sent every tag queued.
 /// 4. Every read, sent once more, answers with none of them.
-/// 5. No value of L1 holds one, where a test Valkey is given ([`InL1::Gone`]), but in the
-///    families a hiding is named as leaving to their ceilings ([`InL1::Kept`]); or, for a
-///    hiding that moves the tenant's visibility epoch and queues no tag that deletes a key
-///    of L1, what L1 still holds is named and not held against it ([`InL1::Unreachable`]):
-///    the reads of step 4, which go through L1, are what show that no key is asked for.
+/// 5. No value of L1 holds one, where a test Valkey is given ([`InL1::Gone`]); or, for a
+///    hiding that moves the tenant's visibility epoch and queues no tag that deletes an
+///    entry of a subject, what L1 still holds is named and not held against it
+///    ([`InL1::Unreachable`]): the reads of step 4, which go through L1, are what show that
+///    no key is asked for. Where it queued the suggestion lists' tag, as a restriction on a
+///    namespace or on the tenant does, no suggestion list is among what is left (0126 A52).
 ///
 /// Answers with what step 1 gave it to check ([`Reached`]), which its caller holds to
 /// what its erasure should have met.
@@ -978,6 +1012,7 @@ pub(super) async fn outputs_gone(
     gone: &[&'static str],
     erased: &BTreeSet<String>,
     act: triplespace_db::stores::Act,
+    tenant_tag: TenantTag,
     in_l1: InL1,
 ) -> Reached {
     let db = direct(&b.database).await;
@@ -985,36 +1020,49 @@ pub(super) async fn outputs_gone(
     let tenant = format!("tenant:{TENANT}");
     let mut problems = Vec::new();
     let mut unpurged: BTreeSet<&'static str> = BTreeSet::new();
-    let tenant_wide = act == Act::Hide && in_l1.tenant_wide();
-    assert!(
-        tenant_wide || !queued.contains(&tenant),
-        "the act queued the tenant's tag, which every public answer carries: no answer \
-         could then be found unreached (queued: {queued:?})"
+    let tenant_wide = tenant_tag == TenantTag::Queued;
+    assert_eq!(
+        queued.contains(&tenant),
+        tenant_wide,
+        "whether the act queued the tenant's tag, which every public answer carries, against \
+         the rule for such an act (queued: {queued:?})"
     );
-    let (mut purged_answers, mut tenant_answers, mut short_answers) = (0, 0, 0);
-    for s in filled
-        .seen
-        .iter()
-        .filter(|s| s.held.iter().any(|m| gone.contains(m)))
-    {
+    let names_no_subject = matches!(in_l1, InL1::Unreachable(_));
+    let (mut purged_answers, mut lists, mut short_answers) = (0, 0, 0);
+    let mut by_tenant: BTreeMap<String, usize> = BTreeMap::new();
+    let withheld = filled.withheld.as_ref().map(|w| w.id);
+    for s in filled.seen.iter().filter(|s| {
+        s.held
+            .iter()
+            .any(|m| gone.contains(m) || Some(*m) == withheld)
+    }) {
         let own: Vec<&String> = s.tags.iter().filter(|t| **t != tenant).collect();
         let kept = kept_seconds(s.cache_control.as_deref());
-        if own.is_empty() {
-            if kept.is_some_and(|secs| secs > TENANT_WIDE_SECONDS) {
+        // The tenant's own tag, where the act queued it, reaches every answer that carries
+        // it (03 §10.4), as a subject's tag reaches that subject's. An answer about a
+        // subject the act reached is not excused by it: its own tag is what it is purged by
+        // where the tenant's is not queued.
+        let reached_by_tenant = tenant_wide
+            && s.tags.contains(&tenant)
+            && (names_no_subject || own.iter().all(|t| !erased.contains(*t)));
+        if own.is_empty() && reached_by_tenant {
+            lists += 1;
+        } else if own.is_empty() {
+            // Where the tenant's tag is queued, a proxy may keep nothing it does not reach.
+            let most = if tenant_wide { 0 } else { TENANT_WIDE_SECONDS };
+            if kept.is_some_and(|secs| secs > most) {
                 problems.push(format!(
-                    "{} {} held {:?}, carries no tag of a subject, and is kept {:?}",
-                    s.key, s.uri, s.held, s.cache_control
+                    "{} {} held {:?}, carries no tag that is queued ({:?}), and is kept {:?}",
+                    s.key, s.uri, s.held, s.tags, s.cache_control
                 ));
             }
             short_answers += 1;
         } else if own.iter().any(|t| queued.contains(*t)) {
             purged_answers += 1;
-        } else if tenant_wide && queued.contains(&tenant) && s.tags.contains(&tenant) {
-            // The tenant's own tag, which a hiding of the whole tenant's answers queued,
-            // reaches every answer that carries it (03 §10.4), as a subject's tag
-            // reaches that subject's.
-            tenant_answers += 1;
-        } else if own.iter().all(|t| !erased.contains(*t))
+        } else if reached_by_tenant {
+            *by_tenant.entry(s.key.clone()).or_default() += 1;
+        } else if !tenant_wide
+            && own.iter().all(|t| !erased.contains(*t))
             && UNPURGED_KNOWN.iter().any(|(k, tag, labels, _)| {
                 *k == s.key
                     && own.iter().all(|t| t.starts_with(tag))
@@ -1034,7 +1082,7 @@ pub(super) async fn outputs_gone(
             );
         } else {
             problems.push(format!(
-                "{} {} held {:?} and carried {:?}, none of which is queued",
+                "{} {} held {:?} and carried {:?}, no subject's of which is queued",
                 s.key, s.uri, s.held, s.tags
             ));
         }
@@ -1046,16 +1094,19 @@ pub(super) async fn outputs_gone(
     );
     eprintln!(
         "battery: {purged_answers} answers reached by a queued tag of a subject, \
-         {tenant_answers} by the tenant's, {short_answers} about no one subject; {} tags queued",
+         {} by the tenant's and {lists} about no one subject by it, {short_answers} about no \
+         one subject by none; {} tags queued",
+        by_tenant.values().sum::<usize>(),
         queued.len()
     );
 
-    let (waiting, from_l1) = read_again(b, filled, gone, act, false, "when the act answers").await;
+    read_again(b, filled, gone, act, "when the act answers").await;
 
     drain(&b.database).await;
     if let Some(l1) = &b.l1 {
         super::l1::purge_l1(&b.app, l1).await;
-        l1_held_to(l1, filled, gone, in_l1, "after its purge").await;
+        let suggestions_go = queued.contains(&format!("suggest:{TENANT}"));
+        l1_held_to(l1, filled, gone, in_l1, suggestions_go).await;
     }
     let http = triplespace_api_action::purge_hook::client();
     while triplespace_api_action::purge_hook::pass(b.app.pool(), &http, &b.hook)
@@ -1074,15 +1125,13 @@ pub(super) async fn outputs_gone(
         "queued, and the hook was not sent them: {unsent:?}"
     );
 
-    let left = read_again(b, filled, gone, act, true, "after the queues were consumed").await;
-    assert!(left.0.is_empty() && left.1.is_empty(), "{left:?}");
+    read_again(b, filled, gone, act, "after the queues were consumed").await;
 
     Reached {
         purged: purged_answers,
-        by_tenant: tenant_answers,
+        by_tenant,
         known: unpurged,
-        waiting,
-        from_l1,
+        lists,
     }
 }
 
@@ -1100,29 +1149,20 @@ async fn l1_held_to(
     filled: &Filled,
     gone: &[&'static str],
     in_l1: InL1,
-    when: &str,
+    suggestions_go: bool,
 ) {
     let held = super::l1::held_in_l1(l1, gone).await;
     match in_l1 {
         InL1::Gone => assert!(
             held.is_empty(),
-            "L1 still holds, {when} (it held {:?} before): {held:#?}",
+            "L1 still holds, after its purge (it held {:?} before): {held:#?}",
             filled.in_l1
         ),
-        InL1::Kept(families) => {
-            let unnamed: Vec<&String> = held
-                .keys()
-                .filter(|f| !families.iter().any(|(family, _)| family == f))
-                .collect();
-            assert!(
-                unnamed.is_empty(),
-                "L1 still holds, {when}, in {unnamed:?}, which the hiding is \
-                 not named as leaving (it held {:?} before): {held:#?}",
-                filled.in_l1
-            );
-            eprintln!("battery: L1 keeps to its ceiling, under keys no read asks for: {held:#?}");
-        }
         InL1::Unreachable(why) => {
+            assert!(
+                !suggestions_go || !held.contains_key("l1.sug"),
+                "the suggestion lists' tag was queued, and L1 still holds: {held:#?}"
+            );
             eprintln!(
                 "battery: L1 keeps to its ceiling, under keys no read asks for ({why}): {held:#?}"
             );
@@ -1153,6 +1193,18 @@ pub(super) async fn conditional(
     (response.status(), etag)
 }
 
+/// Says so where the versions read at `read_at` were no longer held when an `ETag` was
+/// asked about: the check then passes whatever the act did, and the test shows nothing.
+fn still_held(read_at: std::time::Instant, act: &str) {
+    if read_at.elapsed() >= triplespace_api_action::l0::VERSION_TTL {
+        eprintln!(
+            "battery: {act} answered {:?} after the versions were read, when they were \
+             held no longer: the `ETag`'s check shows nothing here",
+            read_at.elapsed()
+        );
+    }
+}
+
 /// 0126 §3; 03 §9.11 steps 1 to 4, the comment: the summaries of an item's change sets
 /// and of a page's revisions, once erased, are in no column of any table, when the
 /// erasure answers and after the worker has run; every answer that held one carried a tag
@@ -1179,14 +1231,26 @@ async fn an_erased_comment_is_in_no_store() {
     .await;
     erase_at(&mut b.alice, &format!("/page/{}", p.page), body(parts, &at)).await;
     gone(&database, COMMENTS, "when the erasure answers").await;
-    let reached = outputs_gone(&b, &filled, COMMENTS, &erased, Act::Erase, InL1::Gone).await;
+    let reached = outputs_gone(
+        &b,
+        &filled,
+        COMMENTS,
+        &erased,
+        Act::Erase,
+        TenantTag::Queued,
+        InL1::Gone,
+    )
+    .await;
     assert!(reached.purged > 0, "no answer with a summary carried a tag");
     assert!(
-        reached.known.is_empty(),
+        reached.by_tenant.is_empty(),
         "a comment is no label: {:?}",
-        reached.known
+        reached.by_tenant
     );
-    assert!(reached.from_l1.is_empty(), "{:?}", reached.from_l1);
+    assert!(
+        reached.lists > 0,
+        "the lists of changes hold the summaries, and carry the tenant's tag alone"
+    );
     gone(&database, COMMENTS, "after the worker ran").await;
     seen_first(&database, &[ITEM_LABEL, SEALED_BODY]).await;
 }
@@ -1194,11 +1258,12 @@ async fn an_erased_comment_is_in_no_store() {
 /// 0126 §3; 03 §9.11 steps 1 to 4, the content and the text: the first change set of an
 /// item and the first revision of a page, once their content and text are erased, leave
 /// what only they said in no column of any table and in no answer; what the later ones
-/// say stays. And the `ETag` a reader with no account was given for the item before still
-/// answers `304` straight after the erasure, which is the known leak of 0126 Q10, and no
-/// longer does once the five seconds an entity's versions are held in a
-/// process's memory have passed (03 §9.3, §12.2; 0126 A43): what L0 files under a
-/// version's stamp is not asked for again, since the erasure moved the generation.
+/// say stays. And the `ETag` a reader with no account was given for the item before is
+/// current no longer when the erasure answers, though the process still holds the versions
+/// it read before: the `ETag` hashes the tenant's L0 epoch, which the erasure moved
+/// (03 §9.3, §12.2; 0126 A55). Nor is it once the five seconds the versions are held have
+/// passed (0126 A43): what L0 files under a version's stamp is not asked for again, since
+/// the erasure moved the generation.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_erased_content_is_in_no_store() {
     if admin_config().is_none() {
@@ -1233,42 +1298,37 @@ async fn an_erased_content_is_in_no_store() {
     let record = record_of(&mut b.alice, p.item_first).await;
     erase_at(&mut b.alice, &record, body(Some(json!(["content"])), &at)).await;
     let erased_at = std::time::Instant::now();
-    // The known leak (0126 Q10), asserted so that closing it fails here: while the
-    // process still holds the versions it read before the erasure, the `ETag` from before
-    // it answers `304`. When Q10 is closed for the process that applied the erasure, this
-    // is to expect `200`. Where the erasure took so long that the versions are no longer
-    // held, the test cannot tell, and says so.
+    // 0126 A55: the process still holds the versions it read before the erasure, and the
+    // `ETag` from before it is not current all the same.
     let (status, _) = conditional(&b.alice.router, &entity, Some(&etag)).await;
-    if read_at.elapsed() + std::time::Duration::from_secs(1)
-        < triplespace_api_action::l0::VERSION_TTL
-    {
-        assert_eq!(
-            status,
-            StatusCode::NOT_MODIFIED,
-            "known (0126 Q10): the `ETag` from before an erasure answers `304` while its \
-             process holds the versions; it no longer does, so take this off and expect `200`"
-        );
-    } else {
-        eprintln!(
-            "battery: the erasure answered {:?} after the versions were read; the held \
-             version (0126 Q10) is not checked",
-            read_at.elapsed()
-        );
-    }
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the `ETag` from before the erasure answers `304` when the erasure answers"
+    );
+    still_held(read_at, "the content's erasure");
     let record = record_of(&mut b.alice, p.page_first).await;
     erase_at(&mut b.alice, &record, body(Some(json!(["text"])), &at)).await;
     gone(&database, FIRSTS, "when the erasure answers").await;
-    let reached = outputs_gone(&b, &filled, FIRSTS, &erased, Act::Erase, InL1::Gone).await;
+    let reached = outputs_gone(
+        &b,
+        &filled,
+        FIRSTS,
+        &erased,
+        Act::Erase,
+        TenantTag::Queued,
+        InL1::Gone,
+    )
+    .await;
     assert!(
         reached.purged > 0,
         "no answer with a first text carried a tag"
     );
     assert!(
-        reached.known.is_empty(),
+        reached.by_tenant.is_empty(),
         "a first label is no current one: {:?}",
-        reached.known
+        reached.by_tenant
     );
-    assert!(reached.from_l1.is_empty(), "{:?}", reached.from_l1);
     gone(&database, FIRSTS, "after the worker ran").await;
     seen_first(&database, &[ITEM_LABEL, SEALED_BODY]).await;
     let held = triplespace_api_action::l0::VERSION_TTL + std::time::Duration::from_millis(300);
@@ -1567,9 +1627,17 @@ async fn an_erased_subject_is_in_no_store() {
         .await;
     ok(&r);
     let subject: Vec<&'static str> = ALL.iter().copied().chain([BLOCK_REASON]).collect();
-    let filled = fill(&mut b, &p, &subject).await;
+    // The item's statement is projected onto the item it is part of, which names it by ID
+    // alone, and that one's cluster holds the same body (0126 A13, A23, A50).
+    let shown_by = [p.whole.as_str(), marker::LOADED_OPEN];
+    let filled = fill_withholding(&mut b, &p, &subject, &p.item, &shown_by).await;
     let (database, app) = (b.database.clone(), b.app.clone());
-    let erased = tags_of(&database, &[&p.item, &p.linked], &[p.page, p.sub, p.thread]).await;
+    let erased = tags_of(
+        &database,
+        &[&p.item, &p.linked, &p.whole, marker::LOADED_OPEN],
+        &[p.page, p.sub, p.thread],
+    )
+    .await;
     // The colleague's reply mentioned the thread's author, whose inbox the notifier, run
     // as a server runs it, gives a row about the thread.
     app.catch_up_async().await.expect("addressing");
@@ -1651,27 +1719,35 @@ async fn an_erased_subject_is_in_no_store() {
         kept,
         "a build of the reports derives what the erasure left"
     );
-    // The list of answers no purge reaches, checked both ways: this erasure takes the
-    // item's current label, which is all the list is about.
-    let reached = outputs_gone(&b, &filled, &subject, &erased, Act::Erase, InL1::Gone).await;
+    // 0126 A54: this erasure takes the item's current label, which the RDF of the item
+    // whose statement names it and the render of the page that links to it hold too. They
+    // carry the tag of no erased subject, and the tenant's is what purges them.
+    let reached = outputs_gone(
+        &b,
+        &filled,
+        &subject,
+        &erased,
+        Act::Erase,
+        TenantTag::Queued,
+        InL1::Gone,
+    )
+    .await;
     assert!(reached.purged > 0, "no answer with a text carried a tag");
-    let listed: BTreeSet<&str> = UNPURGED_KNOWN.iter().map(|(k, _, _, _)| *k).collect();
+    for reader in ["GET /wiki/Special:EntityData/{file}", "action=parse"] {
+        assert!(
+            filled.seen.iter().any(|s| s.key == reader
+                && s.held.contains(&ITEM_LABEL)
+                && s.tags.iter().all(|t| !erased.contains(t))),
+            "no answer of {reader} about another subject held the item's label"
+        );
+    }
+    let by_tenant: BTreeSet<&str> = reached.by_tenant.keys().map(String::as_str).collect();
     assert_eq!(
-        reached.known, listed,
-        "the answers no queued tag reaches, against the list of them"
+        by_tenant,
+        BTreeSet::from(["GET /wiki/Special:EntityData/{file}", "action=parse"]),
+        "the answers about another subject that the tenant's tag alone reached"
     );
-    // With L1 on, the suggestion lists the reads kept still answered with the item's
-    // terms and the page's titles when the erasure answered, and until L1's consumer read
-    // the queue (0126 Q17); without it none did.
-    let from_l1: BTreeSet<&str> = if b.l1.is_some() {
-        L1_SERVES.iter().map(|(read, _)| *read).collect()
-    } else {
-        BTreeSet::new()
-    };
-    assert_eq!(
-        reached.from_l1, from_l1,
-        "the reads L1 still answered with what was erased when the erasure answered"
-    );
+    assert!(reached.lists > 0, "no list or feed held a marker");
     gone(&database, &subject, "after the worker ran").await;
 }
 
@@ -1772,6 +1848,140 @@ async fn what_reaches_an_entity_purges_the_page_it_is_filed_under() {
     }
 }
 
+/// 0126 §3 (03 §9.11 step 4, what a process keeps in memory); 03 §9.3, §12.2; 0126 A55:
+/// the `ETag` a reader with no account was given for an item is current in no process once
+/// an erasure or a hiding of something of the item's answers, though each process still
+/// holds the item's versions from before. Two servers over one database stand for two
+/// processes: the one that applies each act, and another. Neither listens for notices, so
+/// that nothing but the tenant's L0 epoch tells them (0014 A39, A52). The hidings are a part
+/// of a record, a restriction on an entity and one on a namespace; what another entity's
+/// `ETag` does is not held.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn an_etag_from_before_an_erasure_or_a_hiding_is_current_in_no_process() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice) = instance("batteryetag").await;
+    grant(&app, "Alice", "suppress").await;
+    grant(&app, "Alice", "board").await;
+    let at = alice.csrf().await;
+    let t = enc(&at);
+    let label = |value: &str| {
+        enc(&json!({"labels": {"en": {"language": "en", "value": value}}}).to_string())
+    };
+    let other_item = item(&mut alice, "Another", &t).await;
+    let mut revisions = Vec::new();
+    let made = alice
+        .api_post(&format!(
+            "action=wbeditentity&new=item&data={}&token={t}",
+            label("One")
+        ))
+        .await;
+    let first = ok(&made)["entity"]["id"].as_str().unwrap().to_string();
+    revisions.push(made["entity"]["lastrevid"].as_u64().unwrap());
+    for value in ["Two", "Three"] {
+        let edited = alice
+            .api_post(&format!(
+                "action=wbeditentity&id={first}&data={}&token={t}",
+                label(value)
+            ))
+            .await;
+        revisions.push(ok(&edited)["entity"]["lastrevid"].as_u64().unwrap());
+    }
+    drain(&database).await;
+    let other = unlimited(
+        &database,
+        triplespace_cli::common::farm_at(&database).await.unwrap(),
+    );
+    assert!(
+        !app.l0().live() && !other.l0().live(),
+        "neither server listens for notices"
+    );
+    let servers = [
+        ("the server that applied it", app, alice.router.clone()),
+        (
+            "another server",
+            other.clone(),
+            router_with(other, triplespace_api_rest::routes()),
+        ),
+    ];
+    let uri = |id: &str| format!("/w/api.php?action=wbgetentities&ids={id}&format=json");
+    let erased = record_of(&mut alice, revisions[0]).await;
+    for act in [
+        "an erasure",
+        "a part's hiding",
+        "an entity's",
+        "a namespace's",
+    ] {
+        let id = if act == "an entity's" {
+            &other_item
+        } else {
+            &first
+        };
+        // Each server reads the versions afresh and answers `304` while nothing changes.
+        let mut etags = Vec::new();
+        let read_at = std::time::Instant::now();
+        for (which, app, router) in &servers {
+            app.l0()
+                .forget_versions(TENANT, std::slice::from_ref(id))
+                .await;
+            let (status, etag) = conditional(router, &uri(id), None).await;
+            assert_eq!(status, StatusCode::OK, "{act}, {which}");
+            assert!(!etag.is_empty(), "{act}, {which}");
+            let (status, _) = conditional(router, &uri(id), Some(&etag)).await;
+            assert_eq!(status, StatusCode::NOT_MODIFIED, "before {act}, {which}");
+            etags.push(etag);
+        }
+        match act {
+            "an erasure" => {
+                erase_at(&mut alice, &erased, body(Some(json!(["content"])), &at)).await;
+            }
+            "a part's hiding" => {
+                let hidden = alice
+                    .api_post(&format!(
+                        "action=revisiondelete&type=revision&ids={}&hide=content%7Ccomment\
+                         &reason=test&token={t}",
+                        revisions[1]
+                    ))
+                    .await;
+                ok(&hidden);
+            }
+            "an entity's" => {
+                let r = alice
+                    .rest(
+                        "PUT",
+                        &format!("/acl/entity/{id}"),
+                        Some(json!({"restrictions": {"read": {"group": "board"}}, "token": at})),
+                    )
+                    .await;
+                assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+            }
+            _ => {
+                let r = alice
+                    .rest(
+                        "PUT",
+                        "/acl/namespace/120",
+                        Some(json!({"restrictions": {"read": {"group": "board"}}, "token": at})),
+                    )
+                    .await;
+                assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+            }
+        }
+        for ((which, _, router), etag) in servers.iter().zip(&etags) {
+            let (status, now) = conditional(router, &uri(id), Some(etag)).await;
+            assert_eq!(
+                status,
+                StatusCode::OK,
+                "the `ETag` from before {act} still answers `304` in {which}"
+            );
+            assert_ne!(&now, etag);
+        }
+        still_held(read_at, act);
+    }
+}
+
 const SITE_NAME: &str = "Sitename9141";
 
 /// 0126 §3 (03 §9.11 step 4, what a process keeps in memory); 03 §12.2; 0126 A43: a
@@ -1782,9 +1992,10 @@ const SITE_NAME: &str = "Sitename9141";
 /// here is a setting's, the wiki's name, which the tenant wrote and may erase; a source's
 /// declaration is an act of the instance, whose content the route refuses (01 §5.1).
 ///
-/// The search of the stores finds the name left in one place, listed in [`KNOWN`] and
-/// [`OUTPUT_KNOWN`]: the `settings/change` event that the same save wrote to the `log`
-/// partition, which the public log serves (0126 Q9).
+/// The search of the stores finds the name nowhere: the `settings/change` event that the
+/// same save wrote to the `log` partition loses its content with the record, and the
+/// public log shows a change with no value (0126 A59; the events themselves are
+/// `an_erased_setting_is_in_no_event_of_the_log`'s).
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::too_many_lines)]
 async fn an_erased_setting_is_heard_by_a_listening_server() {
@@ -1891,17 +2102,14 @@ async fn an_erased_setting_is_heard_by_a_listening_server() {
         "the wiki's name is the one from before the erased record: {}",
         got.text
     );
-    // What is left (0126 Q9): the log's event of the change, which the public log serves.
+    // Nor does the public log's event of the change hold it (0126 A59).
     let events =
         "/w/api.php?action=query&list=logevents&letype=settings&leprop=type%7Cdetails&format=json";
     let got = marker::ask(&alice.router, None, "GET", events, None).await;
     assert_eq!(got.status, 200);
-    assert_eq!(
-        got.text.contains(&SITE_NAME.to_lowercase()),
-        OUTPUT_KNOWN
-            .iter()
-            .any(|(k, m, _)| *k == "list=logevents" && *m == SITE_NAME),
-        "the erased name in the log's events, against the list of known leaks: {}",
+    assert!(
+        !got.text.contains(&SITE_NAME.to_lowercase()) && got.text.contains("actionhidden"),
+        "the erased name in the log's events: {}",
         got.text
     );
 }
@@ -1925,8 +2133,8 @@ const NOT_SERVED: &[(&str, &str)] = &[
     ),
     (
         JOB_SUMMARY,
-        "a job's parameters go to the same readers, and the feed's row of a job's event \
-         holds its counts alone (0118 A5, A32)",
+        "a job's reason goes to the same readers, and the feed's row of a job's event holds \
+         its counts and no comment (0118 A5, A32, A35)",
     ),
 ];
 
@@ -2138,48 +2346,17 @@ const JOB: &[&str] = &[
     JOB_SUMMARY,
 ];
 
-/// What the erasure of the job's page and of its rejected lines is meant to leave, by the
-/// rules of 03 §9.10: the column, the marker and the rule. Checked both ways
-/// ([`gone_but`]), so the day one of them is taken this list has to lose it.
-const JOB_KEPT: &[(&str, &str, &str)] = &[
-    (
-        "log.record.body",
-        JOB_AUTHOR,
-        "the record of the surrogate an imported author is given (07 §1.4) holds the name, \
-         and the erase route refuses an actor's record: a name and a raw value leave by \
-         vanishing alone (03 §9.10; 0126 A29). How a surrogate's does is 0126 Q12; until \
-         then `list=users`, asked by the surrogate's key, serves it to anyone",
-    ),
-    (
-        "view.actor.raw",
-        JOB_AUTHOR,
-        "the row of the same surrogate (0126 Q12)",
-    ),
-    (
-        "log.record.body",
-        JOB_SUMMARY,
-        "the reason a job's submitter gave is a parameter of its start event, which stands: \
-         no job event but the rejected lines' loses more than its comment (03 §9.10; 0126 \
-         A29, A32). Whether the reason should be erasable is 0126 Q13",
-    ),
-    (
-        "view.job.params",
-        JOB_SUMMARY,
-        "the job's row, from the same event (0126 Q13)",
-    ),
-];
-
 /// 0126 §3; 03 §9.11 steps 1 to 4, a record planted through a job: an import that the
 /// runner carries (10 §6; 0104 §4) writes a page from a file whose title, text, summary
 /// and author are markers, rejects a page whose title is one, and holds its submitter's
 /// reason. While the job waits, the markers are in its row of the queue and nowhere else
 /// (0126 A37). Once it has run, the row is gone and the search of the stores sees each of
-/// them. The erasure of the page whole and of the content of the job's rejected lines
-/// leaves them in no column of any table, in no answer and under no tag the erasure did
-/// not queue, but for what the rules of 03 §9.10 keep, which is named: the imported
-/// author's name in its surrogate's record, which `list=users` still serves by the
-/// surrogate's key (0126 Q12), and the submitter's reason in the job's start, each held to
-/// that one record of the log.
+/// them. The erasure of the page whole, of the content of the job's rejected lines and of
+/// the comment of its start, which is the submitter's reason (0126 A60), leaves all but
+/// the imported author's name in no column of any table, in no answer and under no tag
+/// the erasure did not queue. The name is in its surrogate's record alone (07 §1.4), and
+/// the erasure of that record's content takes it (0126 A61): `list=users` gives the
+/// surrogate's key where it gave the name.
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::too_many_lines)]
 async fn a_record_a_job_wrote_is_erased_from_every_store() {
@@ -2301,6 +2478,14 @@ async fn a_record_a_job_wrote_is_erased_from_every_store() {
 
     let at = b.alice.csrf().await;
     erase_at(&mut b.alice, &format!("/page/{page}"), body(None, &at)).await;
+    // 0126 A56: no list L1 kept answers with the title, before L1's consumer has run.
+    let suggested = reader.rest("GET", &suggest, None).await;
+    assert_eq!(suggested.status, StatusCode::OK, "{}", suggested.body);
+    assert!(
+        !suggested.body.to_string().contains(JOB_TITLE),
+        "the erased page's title is suggested when the erasure answers: {}",
+        suggested.body
+    );
     let job_id = i64::try_from(job).unwrap();
     let lines = super::erasure::job_event(&db, job_id, "rejected-lines").await;
     erase_at(
@@ -2309,8 +2494,30 @@ async fn a_record_a_job_wrote_is_erased_from_every_store() {
         body(Some(json!(["content"])), &at),
     )
     .await;
-    // What stays, asked for and refused, so that the day either is taken the list of
-    // what is kept loses it here too: the surrogate's record, and the start's content.
+    // The start's content says what the job was, and is refused; the reason is the
+    // record's comment, and goes as any act's comment does.
+    let start = super::erasure::job_event(&db, job_id, "start").await;
+    let r = b
+        .alice
+        .rest(
+            "POST",
+            &format!("/record/{}/{}/erase", start.0, start.1),
+            Some(body(Some(json!(["content"])), &at)),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+    assert_eq!(r.body["code"], "ts-erase-act", "{}", r.body);
+    assert_eq!(records_holding(&db, JOB_SUMMARY).await, [start]);
+    erase_at(
+        &mut b.alice,
+        &format!("/record/{}/{}", start.0, start.1),
+        body(None, &at),
+    )
+    .await;
+    // The author's name is not the page's alone: it is in the surrogate's record, of the
+    // log's, and leaves with that, below.
+    let of_page: Vec<&'static str> = JOB.iter().copied().filter(|m| *m != JOB_AUTHOR).collect();
+    gone(&database, &of_page, "when the erasure answers").await;
     let surrogate = db
         .query_one(
             "SELECT p.partition, a.\"offset\", a.actor_key FROM view.actor a
@@ -2326,27 +2533,38 @@ async fn a_record_a_job_wrote_is_erased_from_every_store() {
         u64::from_ne_bytes(partition.to_ne_bytes()),
         u64::try_from(offset).unwrap(),
     );
-    let start = super::erasure::job_event(&db, job_id, "start").await;
-    for (record, code) in [(surrogate, "ts-erase-actor"), (start, "ts-erase-act")] {
-        let r = b
-            .alice
-            .rest(
-                "POST",
-                &format!("/record/{}/{}/erase", record.0, record.1),
-                Some(body(Some(json!(["content"])), &at)),
-            )
-            .await;
-        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
-        assert_eq!(r.body["code"], code, "{}", r.body);
-    }
-    gone_but(&database, JOB, JOB_KEPT, "when the erasure answers").await;
-    // The log is one column: of its records, the surrogate's alone holds the name, and
-    // the job's start alone the reason.
     assert_eq!(records_holding(&db, JOB_AUTHOR).await, [surrogate]);
-    assert_eq!(records_holding(&db, JOB_SUMMARY).await, [start]);
-    // And the name is served: `list=users`, asked by the surrogate's key with no
-    // credential, answers with the raw value (0126 Q12). A known leak, held both ways:
-    // the day the name leaves, this fails and the list of what is kept loses it.
+
+    let reached = outputs_gone(
+        &b,
+        &filled,
+        JOB,
+        &erased,
+        Act::Erase,
+        TenantTag::Queued,
+        InL1::Gone,
+    )
+    .await;
+    assert!(
+        reached.purged > 0,
+        "no answer with a text of the imported page carried a tag"
+    );
+    assert!(
+        reached.by_tenant.is_empty(),
+        "an imported page's text is no label: {:?}",
+        reached.by_tenant
+    );
+    let suggested = reader.rest("GET", &suggest, None).await;
+    assert_eq!(suggested.status, StatusCode::OK, "{}", suggested.body);
+    assert!(
+        !suggested.body.to_string().contains(JOB_TITLE),
+        "the erased page's title is suggested once the queues are consumed: {}",
+        suggested.body
+    );
+    gone(&database, &of_page, "after the worker ran").await;
+    assert_eq!(records_holding(&db, JOB_AUTHOR).await, [surrogate]);
+
+    // Erased last, so that the page's answers are held above without it.
     let mut anon = Client {
         router: b.alice.router.clone(),
         cookie: None,
@@ -2356,43 +2574,30 @@ async fn a_record_a_job_wrote_is_erased_from_every_store() {
     assert_eq!(
         u["query"]["users"][0]["name"],
         format!("imported>{JOB_AUTHOR}"),
-        "when the erasure answers: {u}"
+        "before the erasure: {u}"
     );
-
-    let reached = outputs_gone(&b, &filled, JOB, &erased, Act::Erase, InL1::Gone).await;
-    assert!(
-        reached.purged > 0,
-        "no answer with a text of the imported page carried a tag"
-    );
-    assert!(
-        reached.known.is_empty(),
-        "an imported page's text is no label: {:?}",
-        reached.known
-    );
-    assert!(reached.from_l1.is_empty(), "{:?}", reached.from_l1);
-    let suggested = reader.rest("GET", &suggest, None).await;
-    assert_eq!(suggested.status, StatusCode::OK, "{}", suggested.body);
-    assert!(
-        !suggested.body.to_string().contains(JOB_TITLE),
-        "the erased page's title is suggested once the queues are consumed: {}",
-        suggested.body
-    );
-    gone_but(&database, JOB, JOB_KEPT, "after the worker ran").await;
-    assert_eq!(records_holding(&db, JOB_AUTHOR).await, [surrogate]);
-    assert_eq!(records_holding(&db, JOB_SUMMARY).await, [start]);
-    let u = anon.api(&by_key).await;
-    assert_eq!(
-        u["query"]["users"][0]["name"],
-        format!("imported>{JOB_AUTHOR}"),
-        "after the worker ran: {u}"
-    );
-    // The job's page no longer quotes the line; its counts and its reason stand.
+    erase_at(
+        &mut b.alice,
+        &format!("/record/{}/{}", surrogate.0, surrogate.1),
+        body(Some(json!(["content"])), &at),
+    )
+    .await;
+    for when in [
+        "when the surrogate's erasure answers",
+        "after the worker ran",
+    ] {
+        gone(&database, JOB, when).await;
+        let u = anon.api(&by_key).await;
+        assert_eq!(u["query"]["users"][0]["name"], surrogate_key, "{when}: {u}");
+        drain(&database).await;
+    }
+    // The job's page quotes neither the line nor the reason; its counts stand.
     let own = b.alice.rest("GET", &format!("/jobs/{job}"), None).await;
     assert_eq!(own.status, StatusCode::OK, "{}", own.body);
     assert_eq!(own.body["counts"]["rejected"], 1, "{}", own.body);
     let own = own.body.to_string();
     assert!(
-        !own.contains(JOB_REJECTED) && own.contains(JOB_SUMMARY),
+        !own.contains(JOB_REJECTED) && !own.contains(JOB_SUMMARY),
         "{own}"
     );
 }
@@ -2545,17 +2750,25 @@ async fn an_erased_attestation_is_in_no_store() {
         );
     }
 
-    let reached = outputs_gone(&b, &filled, ATTEST_TAGS, &erased, Act::Erase, InL1::Gone).await;
+    let reached = outputs_gone(
+        &b,
+        &filled,
+        ATTEST_TAGS,
+        &erased,
+        Act::Erase,
+        TenantTag::Queued,
+        InL1::Gone,
+    )
+    .await;
     assert!(
         reached.purged > 0,
         "no answer with a change tag carried a tag"
     );
     assert!(
-        reached.known.is_empty(),
+        reached.by_tenant.is_empty(),
         "a change tag is no label: {:?}",
-        reached.known
+        reached.by_tenant
     );
-    assert!(reached.from_l1.is_empty(), "{:?}", reached.from_l1);
     gone(&database, ATTEST_TAGS, "after the worker ran").await;
 
     // What the three records said stays: the alias in the item's rows, the text in the

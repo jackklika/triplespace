@@ -266,7 +266,12 @@ fn contributor(
         return Contributor::Hidden;
     };
     match kind {
-        Some("anonymous") => Contributor::Ip(raw.or(name).unwrap_or(key).to_string()),
+        // An address that was erased is none: the actor is written by its key, as a user
+        // with no account (07 §1.4; 0126 A61).
+        Some("anonymous") => match raw.or(name) {
+            Some(address) => Contributor::Ip(address.to_string()),
+            None => Contributor::User(0, key.to_string()),
+        },
         Some("imported") => Contributor::User(0, raw.or(name).unwrap_or(key).to_string()),
         _ => {
             let id = subject

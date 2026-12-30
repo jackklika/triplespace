@@ -116,8 +116,11 @@ pub(crate) fn cache_scope() -> (String, triplespace_cache_control::Proxy) {
 }
 
 /// The address of the client this request came from, where the request's layer knows
-/// one: what [`crate::auth::Caller::resolve`] checks autoblocks against (09 §3.5).
-pub(crate) fn client_address() -> Option<IpAddr> {
+/// one: what [`crate::auth::Caller::resolve`] checks address blocks against (09 §3.5).
+/// `None` once the request's handler has returned, so a response that goes on after it keeps
+/// what this said ([`crate::auth::Caller::resolve_at`]).
+#[must_use]
+pub fn client_address() -> Option<IpAddr> {
     *Scope::current()?.client.lock().ok()?
 }
 
@@ -279,6 +282,10 @@ pub fn read_key(tenant: &str, caller: &Caller, client: Option<IpAddr>) -> Option
 
 /// The class of expansions a client asks for directly, and of purges (07 §6.2).
 pub const PARSE: &str = "parse";
+
+/// The class of making a link and of removing one, an account's public links among them
+/// (07 §6.2; 0126 A74).
+pub const LINK: &str = "link";
 
 /// The share of the `read` limit an authenticated caller's reads are counted in process
 /// before each is also counted in Valkey: a quarter (0024 A16; 0119 A3).

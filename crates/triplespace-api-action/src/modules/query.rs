@@ -29,9 +29,11 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
     let mut query = Map::new();
     let mut body = Map::new();
     let mut response = ApiResponse::default();
+    // Whether the answer holds the text of one of the wiki's Interface pages.
+    let mut overridden = false;
     for meta in ctx.params.list("meta") {
         match meta.as_str() {
-            "siteinfo" => siteinfo(ctx, &mut query).await?,
+            "siteinfo" => overridden |= siteinfo(ctx, &mut query).await?,
             "tokens" => tokens(ctx, &mut query, &mut response).await?,
             "userinfo" => {
                 userinfo(ctx, &mut query).await?;
@@ -44,7 +46,7 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
             "wikibase" => wikibase(ctx, &mut query),
             "authmanagerinfo" => super::account::authmanagerinfo(ctx, &mut query).await?,
             "notifications" => super::notifications::meta(ctx, &mut query).await?,
-            "allmessages" => allmessages(ctx, &mut query).await?,
+            "allmessages" => overridden |= allmessages(ctx, &mut query).await?,
             other => response.warn(
                 "query",
                 &format!("Unrecognized value for parameter \"meta\": {other}."),
@@ -53,7 +55,9 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
     }
     // `meta=siteinfo` alone changes only with configuration, which no purge touches, so
     // the web tier may keep it for a minute (0057 §5); so may it the message bundle,
-    // `meta=allmessages` alone, whose overrides `siteinfo` already carries (0095 §6).
+    // `meta=allmessages` alone (0095 §6). Not one that holds a page's text, an override of
+    // a message: hiding the text, or deleting or restricting the page, takes it back, and
+    // no purge reaches a client, so it is asked for again each time (0126 A68).
     // Not what a private tenant answers an outsider: the tenant's `read` ACL made that
     // answer and its lifting unmakes it, so it is asked for again each time (0057 A25).
     let metas = ctx.params.list("meta");
@@ -70,6 +74,7 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
     }
     if meta_alone
         && metas.iter().all(|m| m == "siteinfo" || m == "allmessages")
+        && !overridden
         && !crate::pages::private_to(ctx).await?
     {
         ctx.cache_class = crate::http_cache::Keep::Stable(crate::http_cache::TenantWide::Settings);
@@ -193,8 +198,18 @@ async fn run_props(
     props.sort_by_key(|p| p != "revisions");
     for p in props {
         match p.as_str() {
-            "revisions" => super::revisions::run(ctx, query, body, response).await?,
-            "deletedrevisions" => super::revisions::deleted(ctx, query, body, response).await?,
+            // An answer that tells its reader a hidden part is that reader's alone,
+            // whatever else the query asks (03 §10.1; 0126 A63).
+            "revisions" => {
+                if super::revisions::run(ctx, query, body, response).await? {
+                    ctx.cache_class = crate::http_cache::Keep::Private;
+                }
+            }
+            "deletedrevisions" => {
+                if super::revisions::deleted(ctx, query, body, response).await? {
+                    ctx.cache_class = crate::http_cache::Keep::Private;
+                }
+            }
             "info" => super::info::info(ctx, query).await?,
             "imageinfo" => super::imageinfo::run(ctx, query).await?,
             "templates" => super::info::templates(ctx, query).await?,
@@ -476,7 +491,9 @@ async fn userinfo(ctx: &Ctx, query: &mut Map<String, Value>) -> Result<(), ApiEr
 }
 
 /// `meta=allmessages` (0095 §8): the wiki's overrides over the messages the build ships.
-async fn allmessages(ctx: &mut Ctx, query: &mut Map<String, Value>) -> Result<(), ApiError> {
+///
+/// Answers whether an Interface page overrides any message, whose text the answer may hold.
+async fn allmessages(ctx: &mut Ctx, query: &mut Map<String, Value>) -> Result<bool, ApiError> {
     let p = &ctx.params;
     let list = |name: &str| p.list(name);
     let ask = crate::interface::AllMessages {
@@ -515,7 +532,7 @@ async fn allmessages(ctx: &mut Ctx, query: &mut Map<String, Value>) -> Result<()
             ctx.formatversion,
         )),
     );
-    Ok(())
+    Ok(!pages.is_empty())
 }
 
 /// The namespaces `meta=siteinfo` lists (0008 §2–3; 0041 §8): the `pages` and `virtual`
@@ -935,8 +952,11 @@ const STATISTICS_MAX_AGE: std::time::Duration = std::time::Duration::from_mins(5
 /// `meta=siteinfo`: `general`, `namespaces`, `namespacealiases`, `extensions`,
 /// `libraries`, `statistics`, `usergroups`, `providers`, `triplespace`; unknown `siprop`
 /// values warn.
+///
+/// Answers whether it reported the text of an Interface page (`siprop=triplespace`).
 #[allow(clippy::too_many_lines)]
-async fn siteinfo(ctx: &mut Ctx, query: &mut Map<String, Value>) -> Result<(), ApiError> {
+async fn siteinfo(ctx: &mut Ctx, query: &mut Map<String, Value>) -> Result<bool, ApiError> {
+    let mut overridden = false;
     let mut props = ctx.params.list("siprop");
     if props.is_empty() {
         props.push("general".into());
@@ -1308,6 +1328,7 @@ async fn siteinfo(ctx: &mut Ctx, query: &mut Map<String, Value>) -> Result<(), A
                 // The wiki's interface overrides and names (0095 §5): the instance's, from
                 // the primary tenant's Interface pages, under the tenant's own.
                 let pages = crate::interface::pages(ctx.db(), &ctx.tenant.slug).await?;
+                overridden = !pages.is_empty();
                 t["interface"] = crate::interface::Overrides::from_pages(&pages).report();
                 query.insert("triplespace".into(), t);
             }
@@ -1357,7 +1378,7 @@ async fn siteinfo(ctx: &mut Ctx, query: &mut Map<String, Value>) -> Result<(), A
             });
         }
     }
-    Ok(())
+    Ok(overridden)
 }
 
 /// Whether the tenant has a `read` restriction in force at all, whoever asks (09 §4.7).

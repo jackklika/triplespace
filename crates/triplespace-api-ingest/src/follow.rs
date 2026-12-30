@@ -72,6 +72,9 @@ pub struct Position {
     /// The follower's jobs: the day's open job (0092 A6), and a closed day's still
     /// compacting (A8).
     pub state: FollowState,
+    /// How many erasures have taken the jobs' rejects, as the jobs were read (03 §9.10):
+    /// what the follower's saver goes by ([`Saver::since`]).
+    pub rejects_taken: i64,
 }
 
 /// Reads a follower's position.
@@ -89,7 +92,7 @@ pub async fn position<C: GenericClient>(
         .query_opt(
             "SELECT EXTRACT(EPOCH FROM rc_time)::bigint, rc_continue, rc_seen,
                     EXTRACT(EPOCH FROM loaded_to)::bigint, handed_over, late, stale, rc_retry,
-                    job
+                    job, rejects_taken
              FROM ops.repo_cursor WHERE tenant = $1 AND kind = $2 AND name = $3",
             &[&tenant, &kind, &name],
         )
@@ -120,6 +123,7 @@ pub async fn position<C: GenericClient>(
         late: u64::try_from(late).unwrap_or(0),
         stale: u64::try_from(stale).unwrap_or(0),
         state: job.map(state_of).unwrap_or_default(),
+        rejects_taken: row.get(9),
     })
 }
 
@@ -260,6 +264,8 @@ pub struct ProviderFollower<'a> {
     stale: u64,
     /// The jobs, as the row held them when the follower started (0092 A6, A8).
     state: FollowState,
+    /// How many erasures had taken the jobs' rejects then.
+    rejects_taken: i64,
     /// IDs whose state lagged the row that named them, read again next time.
     retry: Vec<(EntityId, Option<u64>)>,
     /// Whether the last head request had no continuation.
@@ -439,6 +445,7 @@ impl<'a> ProviderFollower<'a> {
             stale: stored.stale,
             fail_on_hash_mismatch: false,
             state: stored.state.clone(),
+            rejects_taken: stored.rejects_taken,
             retry: stored
                 .rc_retry
                 .iter()
@@ -949,13 +956,9 @@ impl ChangeSource<PgIngest> for ProviderFollower<'_> {
     }
 
     fn saver(&self) -> Saver {
-        Saver {
-            tenant: self.tenant.clone(),
-            kind: self.kind,
-            name: self.provider.slug.clone(),
-            now: self.now,
-            wiki: Some(self.wiki.clone()),
-        }
+        Saver::new(&self.tenant, self.kind, &self.provider.slug, self.now)
+            .since(self.rejects_taken)
+            .watching(self.wiki)
     }
 }
 
@@ -969,6 +972,10 @@ pub struct Saver {
     now: fn() -> u64,
     /// The followed wiki's client, for what it was last told of the wiki's lag (0092 A17).
     wiki: Option<Wiki>,
+    /// How many erasures had taken the row's rejects when the follower last knew
+    /// (`ops.repo_cursor.rejects_taken`): any more, and what it holds in memory is older
+    /// than one of them.
+    rejects_taken: std::sync::Arc<std::sync::atomic::AtomicI64>,
 }
 
 impl Saver {
@@ -982,7 +989,16 @@ impl Saver {
             name: name.to_string(),
             now,
             wiki: None,
+            rejects_taken: std::sync::Arc::default(),
         }
+    }
+
+    /// The saver of a follower whose jobs were read when `rejects_taken` erasures had
+    /// taken their rejects ([`Position::rejects_taken`]).
+    #[must_use]
+    pub fn since(mut self, rejects_taken: i64) -> Self {
+        self.rejects_taken = std::sync::Arc::new(rejects_taken.into());
+        self
     }
 
     /// The saver, recording with each position what `wiki` was last told of its lag
@@ -1099,6 +1115,28 @@ impl SavePosition<PgIngest> for Saver {
             .await
             .map_err(store)?;
         Ok(())
+    }
+
+    // 0126 §2 (A58).
+    async fn rejects_taken(&self, cx: &mut PgCx) -> Result<bool, IngestError> {
+        let row = cx
+            .conn()
+            .query_opt(
+                "SELECT rejects_taken FROM ops.repo_cursor
+                 WHERE tenant = $1 AND kind = $2 AND name = $3 FOR UPDATE",
+                &[&self.tenant, &self.kind, &self.name],
+            )
+            .await
+            .map_err(|e| IngestError::Store(e.to_string()))?;
+        // A follower with no row has saved nothing an erasure could take.
+        let Some(row) = row else {
+            return Ok(false);
+        };
+        let taken: i64 = row.get(0);
+        let known = self
+            .rejects_taken
+            .swap(taken, std::sync::atomic::Ordering::SeqCst);
+        Ok(known != taken)
     }
 }
 

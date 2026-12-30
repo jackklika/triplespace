@@ -542,11 +542,35 @@ pub async fn handle(
     }
     // The descriptions `describe` asks for, from each entity's record, in the chain: what
     // a badge's tooltip shows (19 §1.6; 0114 A2). Only what anyone may read.
+    // A deleted entity is composed all the same, and is told from one that stands by its
+    // row alone (09 §6.2; 0126 A50).
     let mut descriptions = Map::new();
-    for given in &describe {
-        let Ok(id) = parse_id(given).map(|id| entity_json::canonical_in(id, registry)) else {
+    let described: Vec<(&String, _)> = describe
+        .iter()
+        .filter_map(|given| {
+            let id = parse_id(given).ok()?;
+            Some((given, entity_json::canonical_in(id, registry)))
+        })
+        .collect();
+    let ids: Vec<String> = described
+        .iter()
+        .map(|(_, id)| id.as_str().to_string())
+        .collect();
+    let readable = match triplespace_projections::queries::entities::readable_among(
+        client,
+        &tenant.slug,
+        &hidden,
+        &ids,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => return internal(&e),
+    };
+    for (given, id) in described {
+        if !readable.iter().any(|r| r == id.as_str()) {
             continue;
-        };
+        }
         // Through the entity's `e:` entry (03 §12.1).
         let composed = match triplespace_api_action::entity_cache::composed_in(
             &app,
@@ -561,9 +585,6 @@ pub async fn handle(
             Ok(None) => continue,
             Err(e) => return internal(&e),
         };
-        if hidden.every_entity() || hidden.entity(id.as_str(), &composed.held) {
-            continue;
-        }
         if let Some(l) = along(&composed.entity.descriptions, &chain, LabelOrigin::Stored) {
             descriptions.insert(given.clone(), l.json(&chain));
         }

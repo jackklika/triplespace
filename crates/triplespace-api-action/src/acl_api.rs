@@ -19,7 +19,9 @@
 //! permission, `group` and an optional `expiry` (`infinite` or a timestamp). A `read`
 //! restriction set here is confidential (09 §5.2); deletion and hiding are the moderation
 //! modules', and a deleted target's ACL is changed only by undeleting it (`ts-deleted`,
-//! 409). Fields that are not restrictions, such as a reservation, are kept.
+//! 409). Fields that are not restrictions, such as a reservation, are kept. An ACL written
+//! to the target between a write's reading it and its writing is `editconflict` (409), so
+//! that no write lifts a restriction it did not read (0126 A67).
 
 use std::collections::BTreeMap;
 
@@ -31,9 +33,10 @@ use serde_json::{Map, Value, json};
 
 use crate::api::Ctx;
 use crate::edit::now_micros;
-use crate::modules::moderation::{current, denied, expiry, groups, save};
+use crate::modules::moderation::{current, denied, expiry, groups, over, save};
 use crate::response::ApiError;
 use scatter_wikibase_ids::TriplespaceId as _;
+use triplespace_api_ingest::acl::Over;
 use triplespace_projections::queries;
 
 /// The refusal for a target that does not exist, or that the caller may not read.
@@ -295,6 +298,7 @@ pub async fn write(
             "The target is deleted; undelete it before changing its ACL.",
         ));
     }
+    let read = over(existing.as_ref());
     let mut acl = existing.unwrap_or_else(|| Acl::protect(target.clone(), &[], "", None));
     if let Some(name) = body.get("name").and_then(Value::as_str) {
         if !matches!(target, Target::Set(_)) {
@@ -328,6 +332,7 @@ pub async fn write(
         ctx,
         target.clone(),
         Some(acl.clone()),
+        read,
         reason,
         &suppress_group,
         None,
@@ -365,7 +370,17 @@ pub async fn retire(ctx: &Ctx, target: Target, reason: &str) -> Result<Value, Ap
         Some(_) => {}
     }
     let (_, suppress_group) = groups(ctx).await?;
-    let (logid, _) = save(ctx, target.clone(), None, reason, &suppress_group, None).await?;
+    let read = over(existing.as_ref());
+    let (logid, _) = save(
+        ctx,
+        target.clone(),
+        None,
+        read,
+        reason,
+        &suppress_group,
+        None,
+    )
+    .await?;
     let chain = chain_of(ctx, &target).await?.unwrap_or_default();
     let mut out = body_of_write(&target, None, &chain);
     out["logid"] = json!(logid);
@@ -505,6 +520,7 @@ pub async fn create_set(ctx: &Ctx, body: &Map<String, Value>) -> Result<Value, A
         ctx,
         Target::Set(0),
         Some(acl),
+        Over::Any,
         reason,
         &suppress_group,
         None,
@@ -537,6 +553,7 @@ async fn change_member(
     let mut acl = current(ctx, &target)
         .await?
         .ok_or_else(|| no_target(&target.key()))?;
+    let read = over(Some(&acl));
     let present = acl.members.contains(&member);
     match (add, present) {
         (true, true) => {
@@ -556,6 +573,7 @@ async fn change_member(
         ctx,
         target.clone(),
         Some(acl.clone()),
+        read,
         reason,
         &suppress_group,
         None,

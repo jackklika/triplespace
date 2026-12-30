@@ -47,7 +47,7 @@ use triplespace_api_action::modules::search::{self, EntityHit};
 use triplespace_api_action::pages::Site;
 use triplespace_api_action::response::ApiError;
 use triplespace_api_action::{App, entity_json, tenant};
-use triplespace_projections::acl_read::Hidden;
+use triplespace_projections::acl_read::{Hidden, Viewer};
 
 use crate::entity_route::{error, internal};
 use scatter_wikibase_ids::TriplespaceId as _;
@@ -193,12 +193,16 @@ const TTL: std::time::Duration = std::time::Duration::from_mins(1);
 /// `{vis}` the reader's index, since a list across many targets leaves out what the index
 /// hides and has no one visibility set ([`triplespace_api_action::l1_vis::of_index`];
 /// 0119 A9).
-#[allow(clippy::too_many_arguments)]
+///
+/// `{vis}` takes the tenant's L0 epoch, which the viewer's index was read under, before the
+/// list is computed: a list holds the labels, aliases and titles of targets its key does
+/// not name. The deletion of one page or entity is in no index (it is the row's own flag),
+/// and an erasure moves neither the index nor the visibility epoch; both move the L0 epoch,
+/// in the unit of work that hides or takes, so a list kept before either is asked for no
+/// longer (03 §9.4, §12.2; 0119 A16, A17; 0126 A52, A56).
 async fn kept_suggestions<F, Fut>(
     app: &App,
-    client: &tokio_postgres::Client,
-    tenant: &str,
-    hidden: &Hidden,
+    viewer: &Viewer,
     q: &str,
     chain: &[String],
     limit: u32,
@@ -212,15 +216,12 @@ where
     if !l1.configured() {
         return compute().await;
     }
-    let vis = triplespace_api_action::entity_cache::visibility_epoch(client, tenant)
-        .await
-        .map_err(|e| internal(&e))?;
     let key = Key::suggestions(
         l1.epoch(),
-        tenant,
+        &viewer.tenant,
         &Segment::new(&chain.join("|")),
         &Segment::new(&format!("all.{limit}")),
-        &triplespace_api_action::l1_vis::of_index(hidden, vis),
+        &triplespace_api_action::l1_vis::of_index(&viewer.hidden, viewer.epoch),
         &Segment::new(q),
     );
     triplespace_api_action::l1_entry::through(l1, app.json_flights(), &key, TTL, compute).await
@@ -407,7 +408,7 @@ pub async fn handle(
     if chain.is_empty() {
         chain = search::language_chain(&site.lang, false);
     }
-    let hidden = match triplespace_api_action::pages::viewer_of(
+    let viewer = match triplespace_api_action::pages::viewer_of(
         &app,
         client,
         &tenant.slug,
@@ -415,7 +416,7 @@ pub async fn handle(
     )
     .await
     {
-        Ok(v) => v.hidden,
+        Ok(v) => v,
         Err(e) => return internal(&e),
     };
 
@@ -426,7 +427,7 @@ pub async fn handle(
             &tenant.slug,
             registry,
             &site,
-            &hidden,
+            &viewer.hidden,
             &q,
             &chain,
             limit,
@@ -439,18 +440,7 @@ pub async fn handle(
             .collect();
         Ok::<_, Response>(Some(json!({"body": body, "tags": tags})))
     };
-    let kept = match kept_suggestions(
-        &app,
-        client,
-        &tenant.slug,
-        &hidden,
-        &q,
-        &chain,
-        limit,
-        compute,
-    )
-    .await
-    {
+    let kept = match kept_suggestions(&app, &viewer, &q, &chain, limit, compute).await {
         Ok(Some(k)) => k,
         Ok(None) => return internal(&"a suggestion list was not computed"),
         Err(r) => return r,

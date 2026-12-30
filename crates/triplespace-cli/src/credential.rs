@@ -174,7 +174,23 @@ async fn run_issue(args: Issue) -> Result<()> {
         base,
     });
     let mut issuer = Issuer::new(Session::new(client, None, &origin, None), &seed);
-    issuer.session.login(&args.username, &password).await?;
+    let mut waiting = false;
+    while let Err(e) = issuer.session.login(&args.username, &password).await {
+        // The registry is away, or is being rebuilt (0013 A134): asked again as after a pass
+        // that failed. What it refuses, it refuses again.
+        let away = matches!(
+            e.downcast_ref::<ClientError>(),
+            Some(ClientError::Unreachable(_))
+        );
+        if args.once || !away {
+            return Err(e);
+        }
+        if !waiting {
+            eprintln!("credential issue: waits: {e:#}");
+        }
+        waiting = true;
+        tokio::time::sleep(Duration::from_secs(args.interval.max(1))).await;
+    }
     // The account's name stays out of the output: it is half of what signs in.
     eprintln!(
         "credential issue: signed in, key {}",

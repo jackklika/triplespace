@@ -238,7 +238,7 @@ pub async fn patch(
     }
     // One transaction on the request's connection ([`triplespace_api_action::lease`]).
     let result: Result<(), triplespace_accounts::AccountsError> = async {
-        if !client.begin().await? {
+        if !client.begin_beside().await? {
             return Err(triplespace_accounts::AccountsError::Invalid(
                 "a unit of work is already open on the connection".into(),
             ));

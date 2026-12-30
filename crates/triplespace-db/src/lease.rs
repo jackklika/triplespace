@@ -20,6 +20,10 @@
 //! every unit of work did before. A lease left inside a transaction, because a unit of
 //! work on it ended without `COMMIT` or `ROLLBACK`, is discarded when the request lets go
 //! of it rather than given back to the pool.
+//!
+//! The scope also keeps what became of the request's units of work where a rebuild stands in
+//! their way ([`refused`]), so that a request that could do nothing for it is answered as one
+//! under the mark is, whatever its handler made of the error (03 §6.1; 0013 A134).
 
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -99,14 +103,39 @@ impl Conn {
     /// opening none, when a unit of work is open on it already. End it with
     /// [`Self::finish`].
     ///
+    /// It shares the lock every unit of work shares ([`crate::rebuild::LOCK`]), and is
+    /// refused where a rebuild has the views, or waits for them.
+    ///
+    /// # Errors
+    ///
+    /// The database's, the refusal among them ([`crate::rebuild::refused`]); no unit of work
+    /// is then open.
+    pub async fn begin(&self) -> Result<bool, tokio_postgres::Error> {
+        self.open(&crate::rebuild::begin_or_raise()).await
+    }
+
+    /// [`Self::begin`] whatever state the views are in, for a transaction that neither
+    /// writes the log nor reads or writes a view: an account's preferences.
+    ///
     /// # Errors
     ///
     /// The database's; no unit of work is then open.
-    pub async fn begin(&self) -> Result<bool, tokio_postgres::Error> {
+    pub async fn begin_beside(&self) -> Result<bool, tokio_postgres::Error> {
+        self.open("BEGIN").await
+    }
+
+    async fn open(&self, begin: &str) -> Result<bool, tokio_postgres::Error> {
         if !self.begin_unit() {
             return Ok(false);
         }
-        if let Err(e) = self.batch_execute("BEGIN").await {
+        if let Err(e) = self.batch_execute(begin).await {
+            if e.as_db_error()
+                .is_some_and(|e| crate::rebuild::refused(e.message()))
+            {
+                note_refused();
+            }
+            // Refused inside the transaction it had opened.
+            let _ = self.batch_execute("ROLLBACK").await;
             self.end_unit();
             return Err(e);
         }
@@ -121,7 +150,11 @@ impl Conn {
     /// ([`scatter_log_postgres::client::commit`]). The unit of work is over either way.
     pub async fn finish(&self, commit: bool) -> Result<(), tokio_postgres::Error> {
         let ended = if commit {
-            scatter_log_postgres::client::commit(self).await
+            let ended = scatter_log_postgres::client::commit(self).await;
+            if ended.is_ok() {
+                note_committed();
+            }
+            ended
         } else {
             self.batch_execute("ROLLBACK").await
         };
@@ -160,6 +193,10 @@ struct Scope {
     /// Held while a connection is taken for a lease, so that two of the request's
     /// futures asking at once share one connection rather than each waiting for one.
     taking: tokio::sync::Mutex<()>,
+    /// A unit of work was refused because of a rebuild.
+    refused: AtomicBool,
+    /// A unit of work committed.
+    committed: AtomicBool,
 }
 
 impl Scope {
@@ -181,6 +218,36 @@ tokio::task_local! {
 /// connection per pool.
 pub async fn scoped<F: Future>(work: F) -> F::Output {
     SCOPE.scope(Arc::default(), work).await
+}
+
+/// Notes that a unit of work was refused because of a rebuild; nothing outside [`scoped`].
+pub fn note_refused() {
+    let _ = SCOPE.try_with(|scope| scope.refused.store(true, Ordering::Relaxed));
+}
+
+/// Notes that a unit of work committed; nothing outside [`scoped`].
+pub fn note_committed() {
+    let _ = SCOPE.try_with(|scope| scope.committed.store(true, Ordering::Relaxed));
+}
+
+/// Whether this request was refused a unit of work because of a rebuild and has committed
+/// none: it did nothing, and may be sent again once the rebuild has ended.
+#[must_use]
+pub fn refused() -> bool {
+    SCOPE
+        .try_with(|scope| {
+            scope.refused.load(Ordering::Relaxed) && !scope.committed.load(Ordering::Relaxed)
+        })
+        .unwrap_or(false)
+}
+
+/// Whether this request was refused a unit of work because of a rebuild, whatever it had
+/// committed before: from then on the views do not show what it wrote.
+#[must_use]
+pub fn cut_off() -> bool {
+    SCOPE
+        .try_with(|scope| scope.refused.load(Ordering::Relaxed))
+        .unwrap_or(false)
 }
 
 /// The pools' identity: the manager inside the pool, which every clone of it shares.

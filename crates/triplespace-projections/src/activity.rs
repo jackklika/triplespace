@@ -42,7 +42,6 @@ use scatter_log::header::{CONFIG_PARTITION, Header};
 use scatter_log::record::Record;
 use scatter_projection::{Applied, Backend, BoxFuture, Projection, Step};
 use scatter_wikibase_changeset::Operation;
-use scatter_wikibase_ids::{IdForm, TriplespaceId};
 use scatter_wikibase_model::id::{EntityId, Subject};
 
 use crate::backend::PgCx;
@@ -66,6 +65,17 @@ struct Target {
     kind: Option<i16>,
     id: Option<String>,
     member: Option<String>,
+}
+
+impl Target {
+    /// An entity as a row's target.
+    fn entity(id: &EntityId) -> Self {
+        Self {
+            kind: Some(target_kind::ENTITY),
+            id: Some(id.as_str().to_string()),
+            member: None,
+        }
+    }
 }
 
 /// A row's content-derived columns.
@@ -93,7 +103,7 @@ struct Columns {
 }
 
 /// The visibility bits of 0023 §5, as the Action API reads them.
-mod visibility {
+pub(crate) mod visibility {
     pub const CONTENT: i16 = 1;
     pub const COMMENT: i16 = 2;
     pub const USER: i16 = 4;
@@ -112,6 +122,20 @@ pub mod erased {
     pub const USER: i16 = 64;
     /// Any part is erased.
     pub const ANY: i16 = CONTENT | COMMENT | USER;
+}
+
+/// The MediaWiki bits of the parts that these visibility bits say are hidden and still in
+/// the log: those whose [`erased`] bit is not beside them.
+#[must_use]
+pub(crate) fn hidden_parts(visibility: i16) -> i16 {
+    [
+        (visibility::CONTENT, erased::CONTENT),
+        (visibility::COMMENT, erased::COMMENT),
+        (visibility::USER, erased::USER),
+    ]
+    .into_iter()
+    .filter(|(part, gone)| visibility & part != 0 && visibility & gone == 0)
+    .fold(0, |bits, (part, _)| bits | part)
 }
 
 /// The visibility bits of a record's erased parts: for its text (the content part, or a
@@ -286,29 +310,20 @@ fn changeset_columns(record: &Record, mirror: bool) -> Result<Columns, String> {
     let Some(op) = operation(record)? else {
         // The header outlives the content (01 §5.3): an entity's key is its ID, so its
         // history keeps the gap row (09 §6.6). A keyed entity's key is a surrogate, which
-        // names no entity without a lookup, and its row has no target.
+        // names no entity without a lookup ([`apply_record`] makes it).
         let id = record
             .header()
             .key
             .as_deref()
-            .and_then(|k| EntityId::parse(k).ok())
-            .filter(|id| id.form() != IdForm::Keyed);
+            .and_then(crate::common::entity_of_key);
         return Ok(Columns {
             kind: "erased",
-            target: Target {
-                kind: id.as_ref().map(|_| target_kind::ENTITY),
-                id: id.map(|id| id.as_str().to_string()),
-                member: None,
-            },
+            target: id.map_or_else(Target::default, |id| Target::entity(&id)),
             ..Columns::default()
         });
     };
     let target = match op.subject() {
-        Some(Subject::Entity(id)) => Target {
-            kind: Some(target_kind::ENTITY),
-            id: Some(id.to_string()),
-            member: None,
-        },
+        Some(Subject::Entity(id)) => Target::entity(&id),
         Some(Subject::Page(p)) => Target {
             kind: Some(target_kind::PAGE),
             id: Some(p.to_string()),
@@ -316,11 +331,7 @@ fn changeset_columns(record: &Record, mirror: bool) -> Result<Columns, String> {
         },
         // A hold carries no key, and is about its entity all the same (01 §5.4).
         None => match &*op {
-            Operation::Hold { id, .. } => Target {
-                kind: Some(target_kind::ENTITY),
-                id: Some(id.to_string()),
-                member: None,
-            },
+            Operation::Hold { id, .. } => Target::entity(id),
             _ => Target::default(),
         },
     };
@@ -757,8 +768,24 @@ async fn erase_columns(cx: &PgCx, record: &Record) -> Result<Option<Columns>, St
     }))
 }
 
+/// The header key of the event a save of the settings writes (16 §2.3).
+pub const SETTINGS_EVENT: &str = "settings";
+
+/// A log event's row. One that lost its content is `erased`, but for a change of the
+/// settings, which its key still names: it keeps its place in the log as a change with no
+/// setting named and no value (01 §5.1).
+///
+/// 0126 §2 (A59).
 fn logevent_columns(record: &Record) -> Result<Columns, String> {
     let Some(event) = content(record)? else {
+        if record.header().key.as_deref() == Some(SETTINGS_EVENT) {
+            return Ok(Columns {
+                kind: "log",
+                log_type: Some("settings".into()),
+                log_action: Some("change".into()),
+                ..Columns::default()
+            });
+        }
         return Ok(Columns {
             kind: "erased",
             ..Columns::default()
@@ -961,8 +988,9 @@ fn acl_params(
 /// is new, or it newly takes the talk page, or a set under one gained a member. A
 /// restriction that had lapsed by `at` was hiding nothing, so one written over it is new.
 /// A deleted confidential target keeps its restriction (`confidential`), so deleting and
-/// restoring it is neither.
-fn newly_confidential(
+/// restoring it is neither. The purge of a hiding asks it too: what it answers yes to is
+/// what a tenant's kept public answers are dropped for ([`crate::moderation`]; 0126 A53).
+pub(crate) fn newly_confidential(
     acl: Option<&scatter_actors::acl::Acl>,
     previous: Option<&scatter_actors::acl::Acl>,
     at: scatter_actors::Timestamp,
@@ -1110,13 +1138,15 @@ async fn is_event(cx: &PgCx, partition: u64, offset: u64) -> Result<bool, String
     }
 }
 
-/// The revisions of a page whose rows carry hidden parts: what a restore leaves under
-/// `record` ACLs.
+/// The revisions of a page that stay hidden under `record` ACLs of their own: what a
+/// restore leaves so. One that is erased and has no ACL is not the restore's to leave, and
+/// a rebuild, which reads each record as erased from the start, could not tell whether the
+/// erasure was before it (01 §5.3).
 async fn kept_hidden(cx: &PgCx, partition: u64, page: u64) -> Result<Vec<i64>, String> {
     let info = partition_info(cx, partition).await?;
-    Ok(cx
+    let rows: Vec<(i64, String)> = cx
         .query(
-            "SELECT revid FROM view.activity
+            "SELECT revid, partition, \"offset\" FROM view.activity
              WHERE tenant = $1 AND target_kind = $2 AND target_id = $3
                AND revid IS NOT NULL AND visibility & 7 <> 0
              ORDER BY revid",
@@ -1125,7 +1155,20 @@ async fn kept_hidden(cx: &PgCx, partition: u64, page: u64) -> Result<Vec<i64>, S
         .await
         .map_err(|e| sql(&e))?
         .iter()
-        .map(|r| r.get::<_, i64>(0))
+        .map(|r| {
+            let record = scatter_actors::acl::Target::Record {
+                partition: scatter_log_postgres::ids::partition_from_db(r.get(1)),
+                offset: u64::try_from(r.get::<_, i64>(2)).unwrap_or_default(),
+            };
+            (r.get(0), record.key())
+        })
+        .collect();
+    let keys: Vec<String> = rows.iter().map(|(_, key)| key.clone()).collect();
+    let acls = crate::acl_read::acls_by_key(cx.conn(), &info.tenant, &keys).await?;
+    Ok(rows
+        .into_iter()
+        .filter(|(_, key)| acls.contains_key(key))
+        .map(|(revid, _)| revid)
         .collect())
 }
 
@@ -1357,8 +1400,8 @@ async fn actor_columns(cx: &PgCx, record: &Record) -> Result<Option<Columns>, St
 /// never a row per entity (03 §4.6; 0013 §5.5, A61). The follower marks its jobs `follow` (0092 §5); a
 /// record with no job, or whose job is not projected, keeps its row. On a rebuild the job
 /// is projected before its records, as it was when they were written: a rebuild replays
-/// the log in append order, the instance `log` before the mirrors among records appended
-/// together (03 §6.1; 0013 A116).
+/// the log in append order, the instance `log` before the mirrors, and a tenant's before
+/// its entity sources, among records appended together (03 §6.1; 0013 A116; 0126 A64).
 async fn is_load(cx: &PgCx, tenant: &str, job: Option<u64>) -> Result<bool, String> {
     let Some(job) = job.and_then(|j| i64::try_from(j).ok()) else {
         return Ok(false);
@@ -1398,6 +1441,38 @@ async fn previous_size(
     Ok(row.and_then(|r| r.get::<_, Option<i32>>(0)).unwrap_or(0))
 }
 
+/// A record's comment as the feed holds it. A job's event has none here: the comment of a
+/// job's start says why the job is run, which goes to the job's own actor and to holders
+/// of `ts-viewrejects`, from the job itself (0118 §6; 09 §9.5), and everything that shows
+/// this row shows its comment to everyone.
+///
+/// 0126 §2 (A60).
+fn shown_comment(record: &Record, columns: &Columns) -> Option<String> {
+    match columns.kind {
+        "job" => None,
+        // A log event whose content is erased no longer says whether it was a job's.
+        "erased" if record.header().payload_type == PAYLOAD_LOGEVENT => None,
+        _ => comment(record),
+    }
+}
+
+/// Whether a record of this payload type is an act the table lists. A setting's record, a
+/// link's, a binding's, a login's and an uploaded version's are not (0126 A66).
+pub(crate) fn has_row(header: &Header) -> bool {
+    header.partition != CONFIG_PARTITION
+        && (header.payload_type == PAYLOAD_CHANGESET
+            || header.payload_type == PAYLOAD_LOGEVENT
+            || header.payload_type == PAYLOAD_RECLAIM
+            || header.payload_type == scatter_pages::PAYLOAD_PAGE
+            || header.payload_type == scatter_threads::PAYLOAD_THREAD
+            || header.payload_type == crate::actors::payload::ACL
+            || header.payload_type == crate::actors::payload::MEMBERSHIP
+            || header.payload_type == crate::actors::payload::BLOCK
+            || header.payload_type == crate::actors::payload::ACTOR
+            || header.payload_type == crate::actors::payload::KEY
+            || header.payload_type == crate::erasure::PAYLOAD)
+}
+
 /// Applies one record: its row in `view.activity`.
 #[allow(clippy::too_many_lines)]
 pub(crate) async fn apply_record(cx: &PgCx, record: &Record) -> Result<Applied, String> {
@@ -1410,7 +1485,16 @@ pub(crate) async fn apply_record(cx: &PgCx, record: &Record) -> Result<Applied, 
         return Ok(Applied::rows(0));
     }
     let mut columns = if h.payload_type == PAYLOAD_CHANGESET {
-        changeset_columns(record, info.is_mirror())?
+        let mut c = changeset_columns(record, info.is_mirror())?;
+        if c.target.kind.is_none()
+            && record.body().content().is_erased()
+            && let Some(key) = h.key.as_deref()
+            && let Some(id) = crate::common::entity_named(cx, key).await?
+        {
+            // A keyed entity's erased change set: its history keeps the gap row too.
+            c.target = Target::entity(&id);
+        }
+        c
     } else if h.payload_type == scatter_pages::PAYLOAD_PAGE {
         page_columns(cx, record).await?
     } else if h.payload_type == PAYLOAD_RECLAIM {
@@ -1464,7 +1548,7 @@ pub(crate) async fn apply_record(cx: &PgCx, record: &Record) -> Result<Applied, 
                 log_type, log_action, params, changes, minor, bot, visibility)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)
              ON CONFLICT (tenant, partition, \"offset\") DO UPDATE SET
-               kind = EXCLUDED.kind, target_kind = EXCLUDED.target_kind, target_id = EXCLUDED.target_id,
+               time = EXCLUDED.time, kind = EXCLUDED.kind, target_kind = EXCLUDED.target_kind, target_id = EXCLUDED.target_id,
                target_member = EXCLUDED.target_member, actor_key = EXCLUDED.actor_key, job_id = EXCLUDED.job_id,
                summary_op = EXCLUDED.summary_op, summary_args = EXCLUDED.summary_args, comment = EXCLUDED.comment,
                tags = EXCLUDED.tags, new = EXCLUDED.new, size = EXCLUDED.size, delta = EXCLUDED.delta,
@@ -1487,7 +1571,7 @@ pub(crate) async fn apply_record(cx: &PgCx, record: &Record) -> Result<Applied, 
                 &as_i64(attested.job)?,
                 &columns.summary_op,
                 &columns.summary_args,
-                &comment(record),
+                &shown_comment(record, &columns),
                 &attested.tags,
                 &columns.new,
                 &columns.size,
@@ -1507,6 +1591,107 @@ pub(crate) async fn apply_record(cx: &PgCx, record: &Record) -> Result<Applied, 
     Ok(Applied::rows(usize::try_from(n).unwrap_or(0)))
 }
 
+/// An erasure's targets as their rows stand after it, which is as a rebuild derives them
+/// (01 §5.3; 0126 §2, A70, A77). A target's row is made again from the erased record, which
+/// says nothing of what other records say of the row or of what the row says to others:
+///
+/// - the mark of a record that took it back ([`mark_reverted`]), which is set again by
+///   every record under the key that still says what it took back. One whose attestation
+///   is erased says it no more, and what it marked is unmarked;
+/// - the difference in size of the page's next revision, which was counted from the text
+///   that is gone, and told its length.
+pub(crate) async fn erased(cx: &PgCx, targets: &[Record]) -> Result<(), String> {
+    let targets: Vec<&Record> = targets.iter().filter(|r| has_row(r.header())).collect();
+    let mut marked: std::collections::BTreeMap<(u64, &str), std::collections::BTreeSet<u64>> =
+        std::collections::BTreeMap::new();
+    for record in &targets {
+        let h = record.header();
+        if let Some(key) = h.key.as_deref() {
+            let rows = marked_beside(cx, h).await?;
+            if !rows.is_empty() {
+                marked.entry((h.partition, key)).or_default().extend(rows);
+            }
+        }
+    }
+    for record in &targets {
+        apply_record(cx, record).await?;
+    }
+    for ((partition, key), rows) in marked {
+        let records = scatter_log_postgres::log::read_by_key(cx, partition, key)
+            .await
+            .map_err(|e| e.to_string())?;
+        // Unmarked first, and then marked by each in the order they were written.
+        for (offset, record) in &records {
+            if rows.contains(offset) {
+                apply_record(cx, record).await?;
+            }
+        }
+        for (_, record) in &records {
+            if reverts(record).is_some() {
+                apply_record(cx, record).await?;
+            }
+        }
+    }
+    for record in &targets {
+        let h = record.header();
+        if h.payload_type == scatter_pages::PAYLOAD_PAGE
+            && let (Some(page), Some(revid)) = (h.page_id, h.revid)
+        {
+            let tenant = partition_info(cx, h.partition).await?.tenant;
+            next_delta(cx, &tenant, &page.to_string(), revid).await?;
+        }
+    }
+    Ok(())
+}
+
+/// The rows marked [`REVERTED`] among those of the target a record's row has, that row
+/// with them: their offsets in the record's partition.
+async fn marked_beside(cx: &PgCx, h: &Header) -> Result<Vec<u64>, String> {
+    Ok(cx
+        .query(
+            "SELECT b.\"offset\" FROM view.activity a JOIN view.activity b
+                 ON b.tenant = a.tenant AND b.partition = a.partition
+                AND b.target_kind = a.target_kind AND b.target_id = a.target_id
+              WHERE a.partition = $1 AND a.\"offset\" = $2 AND $3 = ANY(b.tags)",
+            &[
+                &scatter_log_postgres::ids::partition_to_db(h.partition),
+                &i64::try_from(h.offset).map_err(|e| e.to_string())?,
+                &REVERTED,
+            ],
+        )
+        .await
+        .map_err(|e| sql(&e))?
+        .iter()
+        .filter_map(|r| u64::try_from(r.get::<_, i64>(0)).ok())
+        .collect())
+}
+
+/// Counts the difference in size of a page's next revision with a text after `revid` again,
+/// from the rows as they stand ([`previous_size`]).
+async fn next_delta(cx: &PgCx, tenant: &str, page: &str, revid: u64) -> Result<(), String> {
+    cx.execute(
+        "UPDATE view.activity n
+            SET delta = n.size - coalesce(
+                  (SELECT p.size FROM view.activity p
+                    WHERE p.tenant = n.tenant AND p.target_kind = n.target_kind
+                      AND p.target_id = n.target_id AND p.revid < n.revid AND p.size IS NOT NULL
+                    ORDER BY p.revid DESC LIMIT 1), 0)
+          WHERE n.tenant = $1 AND n.target_kind = $2 AND n.target_id = $3 AND n.revid =
+                  (SELECT min(m.revid) FROM view.activity m
+                    WHERE m.tenant = $1 AND m.target_kind = $2 AND m.target_id = $3
+                      AND m.revid > $4 AND m.size IS NOT NULL)",
+        &[
+            &tenant,
+            &target_kind::PAGE,
+            &page,
+            &i64::try_from(revid).unwrap_or(i64::MAX),
+        ],
+    )
+    .await
+    .map_err(|e| sql(&e))?;
+    Ok(())
+}
+
 /// The change tag the view gives a row a rollback undid: MediaWiki's own (0117 §1).
 pub const REVERTED: &str = "mw-reverted";
 
@@ -1515,8 +1700,8 @@ pub const REVERTED: &str = "mw-reverted";
 /// its key by its first and last offsets (`reverts` in the attestation); each edit row
 /// of that run under the same target gains the tag [`REVERTED`], and where the record
 /// is a bot edit (a rollback with `markbot`) becomes one too. The mark is this
-/// view's: the records are not rewritten, and a rebuild puts it back when it reaches
-/// the rollback.
+/// view's: the records are not rewritten, a rebuild puts it back when it reaches the
+/// rollback, and an erasure of what is marked leaves it ([`erased`]).
 async fn mark_reverted(
     cx: &PgCx,
     record: &Record,
@@ -1524,15 +1709,7 @@ async fn mark_reverted(
     target: &Target,
     tags: &[String],
 ) -> Result<(), String> {
-    let Some(Value::Array(range)) =
-        crate::common::attestation(record).and_then(|a| a.get("reverts").cloned())
-    else {
-        return Ok(());
-    };
-    let (Some(first), Some(last)) = (
-        range.first().and_then(Value::as_u64),
-        range.get(1).and_then(Value::as_u64),
-    ) else {
+    let Some((first, last)) = reverts(record) else {
         return Ok(());
     };
     let h = record.header();
@@ -1558,6 +1735,17 @@ async fn mark_reverted(
     .await
     .map_err(|e| sql(&e))?;
     Ok(())
+}
+
+/// The run of offsets under its key that a record says it takes back.
+fn reverts(record: &Record) -> Option<(u64, u64)> {
+    let Value::Array(range) = crate::common::attestation(record)?.get("reverts")?.clone() else {
+        return None;
+    };
+    Some((
+        range.first().and_then(Value::as_u64)?,
+        range.get(1).and_then(Value::as_u64)?,
+    ))
 }
 
 impl<B: Backend<Cx = PgCx>> Projection<B> for ActivityProjection {
@@ -1626,18 +1814,7 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for ActivityProjection {
     }
 
     fn accepts(&self, header: &Header) -> bool {
-        header.partition != CONFIG_PARTITION
-            && (header.payload_type == PAYLOAD_CHANGESET
-                || header.payload_type == PAYLOAD_LOGEVENT
-                || header.payload_type == PAYLOAD_RECLAIM
-                || header.payload_type == scatter_pages::PAYLOAD_PAGE
-                || header.payload_type == scatter_threads::PAYLOAD_THREAD
-                || header.payload_type == crate::actors::payload::ACL
-                || header.payload_type == crate::actors::payload::MEMBERSHIP
-                || header.payload_type == crate::actors::payload::BLOCK
-                || header.payload_type == crate::actors::payload::ACTOR
-                || header.payload_type == crate::actors::payload::KEY
-                || header.payload_type == crate::erasure::PAYLOAD)
+        has_row(header)
     }
 
     /// A change-set's row is made from the record alone, and a page revision's from the

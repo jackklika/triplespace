@@ -35,7 +35,7 @@ use scatter_wikibase_model::hash::{HashMismatches, Hasher};
 use scatter_wikibase_model::id::EntityId;
 
 use crate::IngestError;
-use crate::job::{Counts, Job, Reject};
+use crate::job::{Counts, Job};
 use crate::store::IngestStore;
 use crate::write::{Attestation, Request, write_to};
 use scatter_wikibase_ids::TriplespaceId as _;
@@ -691,11 +691,12 @@ pub async fn run_sync_in<S: IngestStore>(
 /// records they describe (0092 A10).
 pub trait BeforeCommit<S: IngestStore> {
     /// Called in `cx` before it commits, with the job, the counts so far, and whether
-    /// this is the sync's last unit of work.
+    /// this is the sync's last unit of work. The job loses the rejects an erasure took
+    /// (0126 §2).
     fn before_commit(
         &mut self,
         cx: &mut S::Cx,
-        job: &Job,
+        job: &mut Job,
         counts: &Counts,
         last: bool,
     ) -> impl Future<Output = Result<(), IngestError>> + Send;
@@ -706,7 +707,7 @@ impl<S: IngestStore> BeforeCommit<S> for () {
     async fn before_commit(
         &mut self,
         _: &mut S::Cx,
-        _: &Job,
+        _: &mut Job,
         _: &Counts,
         _: bool,
     ) -> Result<(), IngestError> {
@@ -882,7 +883,8 @@ async fn sync_job<S: IngestStore, H: BeforeCommit<S> + Send>(
             break;
         }
         if !first_unit {
-            hook.before_commit(&mut cx, &job, &counts, false).await?;
+            hook.before_commit(&mut cx, &mut job, &counts, false)
+                .await?;
             store.commit(cx).await?;
             cx = store.begin().await?;
         }
@@ -891,11 +893,19 @@ async fn sync_job<S: IngestStore, H: BeforeCommit<S> + Send>(
         // operator's takedown erased it here, and it is written again once released. The
         // partition is locked first, as the unit's first append would lock it, so that a
         // takedown is either seen here or waits for the unit and erases what it wrote.
-        let unit = if matches!(graph, Graph::Mirror(_)) {
+        // A source's partition holds its tenant's holds as a mirror's does the instance's
+        // (0126 A64).
+        let unit = if graph.is_mirror() {
             store.lock_partition(&mut cx, partition).await?;
+            // An item the adapter refused is about a key as well: why it was refused can
+            // quote what upstream says of it (0126 §2).
+            let about = |item: &SyncItem| match item {
+                SyncItem::Rejected { upstream_id, .. } => foreign_of(upstream_id),
+                item => subject_of(item).cloned(),
+            };
             let subjects: Vec<String> = unit
                 .iter()
-                .filter_map(subject_of)
+                .filter_map(about)
                 .map(|id| id.as_str().to_string())
                 .collect();
             let held = store.held(&mut cx, partition, &subjects).await?;
@@ -905,7 +915,7 @@ async fn sync_job<S: IngestStore, H: BeforeCommit<S> + Send>(
                 let before = unit.len();
                 let kept: Vec<SyncItem> = unit
                     .into_iter()
-                    .filter(|item| !subject_of(item).is_some_and(|id| held.contains(id.as_str())))
+                    .filter(|item| !about(item).is_some_and(|id| held.contains(id.as_str())))
                     .collect();
                 counts.unchanged += (before - kept.len()) as u64;
                 kept
@@ -954,11 +964,7 @@ async fn sync_job<S: IngestStore, H: BeforeCommit<S> + Send>(
                                 reason,
                             } => {
                                 counts.rejected += 1;
-                                job.reject(Reject {
-                                    line: rejected_line,
-                                    match_key: None,
-                                    reason: format!("{upstream_id}: {reason}"),
-                                });
+                                job.refuse(rejected_line, &upstream_id, &reason);
                                 rejected_line += 1;
                             }
                         }
@@ -1180,11 +1186,7 @@ async fn sync_job<S: IngestStore, H: BeforeCommit<S> + Send>(
                     reason,
                 } => {
                     counts.rejected += 1;
-                    job.reject(Reject {
-                        line: rejected_line,
-                        match_key: None,
-                        reason: format!("{upstream_id}: {reason}"),
-                    });
+                    job.refuse(rejected_line, &upstream_id, &reason);
                     rejected_line += 1;
                 }
             }
@@ -1304,10 +1306,17 @@ async fn sync_job<S: IngestStore, H: BeforeCommit<S> + Send>(
         );
     }
     if finish {
+        // A key can have been taken down since the unit that met its refusal: this one
+        // holds the partition, so a takedown is either seen here or comes after the job.
+        // A follower's lines are taken from its row, as it saves (0126 A58).
+        if graph.is_mirror() {
+            job.forget_held(store, &mut cx, partition, foreign_of, &mut counts)
+                .await?;
+        }
         job.finish(store, pipeline, &mut cx, &counts, extra, now)
             .await?;
     }
-    hook.before_commit(&mut cx, &job, &counts, true).await?;
+    hook.before_commit(&mut cx, &mut job, &counts, true).await?;
     store.commit(cx).await?;
     Ok((
         SyncOutcome {

@@ -547,13 +547,21 @@ pub async fn create(
 }
 
 /// Runs `work` inside `BEGIN … COMMIT` on `client`, rolling back if it fails. The log's
-/// appends must run inside a transaction (`scatter_log_postgres::log::append`).
+/// appends must run inside a transaction (`scatter_log_postgres::log::append`), and this one
+/// is a unit of work like any other: refused while a rebuild has the views or waits for
+/// them ([`crate::common::hold_views`]).
 pub async fn transaction<T>(
     client: &Client,
     work: impl std::future::Future<Output = Result<T>>,
 ) -> Result<T> {
+    // On the heap: held across what comes before it, it would be in this future twice.
+    let work = Box::pin(work);
     client.batch_execute("BEGIN").await?;
-    match work.await {
+    let done = match crate::common::hold_views(client).await {
+        Ok(()) => work.await,
+        Err(e) => Err(e),
+    };
+    match done {
         Ok(v) => {
             scatter_log_postgres::client::commit(client).await?;
             Ok(v)
@@ -566,6 +574,13 @@ pub async fn transaction<T>(
 }
 
 /// Projects a new tenant's partitions, and the instance `config`, in dependency order.
+///
+/// What the caller wrote is in the log by now. Where a rebuild has begun since, the views it
+/// makes hold it, so what is left to do is said, and is no error (0013 A134).
+///
+/// # Errors
+///
+/// The store's or a projection's.
 pub async fn project(database: &str, farm: &Farm, client: Client, first: &[u64]) -> Result<()> {
     let (store, pipeline) = store(database, farm)?;
     let log_store = scatter_log_postgres::PgLog::new(client);
@@ -577,10 +592,15 @@ pub async fn project(database: &str, farm: &Farm, client: Client, first: &[u64])
             .filter(|p| !first.contains(p)),
     );
     for p in &order {
-        pipeline
-            .catch_up(&store, &log_store, *p, 100)
-            .await
-            .with_context(|| format!("project partition {p:#x}"))?;
+        match pipeline.catch_up(&store, &log_store, *p, 100).await {
+            Err(e) if triplespace_db::rebuild::refused(&e.to_string()) => {
+                eprintln!(
+                    "note: it is written to the log, and is seen once the views are whole again: {e}"
+                );
+                return Ok(());
+            }
+            done => done.with_context(|| format!("project partition {p:#x}"))?,
+        };
     }
     drop(store);
     Ok(())

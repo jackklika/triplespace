@@ -111,20 +111,41 @@ pub trait SavePosition<S: IngestStore> {
         at: Option<&Self::Position>,
         state: &FollowState,
     ) -> impl Future<Output = Result<(), IngestError>> + Send;
+
+    /// Whether an erasure took the rejects saved for this follower since the jobs were
+    /// read, or since this last answered: what the follower holds in memory is then older
+    /// than the erasure and may quote what it took, and the follower drops it before it
+    /// saves its jobs or writes a day's rejects to the log. The saved jobs stay locked
+    /// until `cx` ends, so that an erasure made meanwhile waits for it, and takes what it
+    /// saved. A store that nothing is erased from says no.
+    ///
+    /// 0126 §2 (A58).
+    fn rejects_taken(
+        &self,
+        cx: &mut S::Cx,
+    ) -> impl Future<Output = Result<bool, IngestError>> + Send {
+        let _ = cx;
+        std::future::ready(Ok(false))
+    }
 }
 
 /// Saves in a unit of work of its own: a batch with nothing to write, or a compaction's
-/// progress.
+/// progress. Returns whether an erasure had taken the rejects, which are then saved
+/// without them ([`SavePosition::rejects_taken`]).
 async fn save_alone<S: IngestStore, V: SavePosition<S>>(
     store: &S,
     saver: &V,
     at: Option<&V::Position>,
-    state: &FollowState,
-) -> Result<(), IngestError> {
+    mut state: FollowState,
+) -> Result<bool, IngestError> {
     let mut cx = store.begin().await?;
-    saver.save(&mut cx, at, state).await?;
+    let taken = saver.rejects_taken(&mut cx).await?;
+    if taken {
+        state.drop_rejects();
+    }
+    saver.save(&mut cx, at, &state).await?;
     store.commit(cx).await?;
-    Ok(())
+    Ok(taken)
 }
 
 /// A batch's [`BeforeCommit`] (0092 A10): the jobs in each of its units of work, with the
@@ -145,6 +166,8 @@ struct BatchSave<'a, V: SavePosition<S>, S: IngestStore> {
     stale: u64,
     /// The day's job as the last unit of work saved it.
     saved: Option<FollowJob>,
+    /// Whether an erasure had taken the rejects before one of the units of work.
+    taken: bool,
     store: std::marker::PhantomData<fn(&S)>,
 }
 
@@ -157,10 +180,15 @@ where
     async fn before_commit(
         &mut self,
         cx: &mut S::Cx,
-        job: &Job,
+        job: &mut Job,
         counts: &Counts,
         last: bool,
     ) -> Result<(), IngestError> {
+        if self.saver.rejects_taken(cx).await? {
+            self.taken = true;
+            job.rejects.clear();
+            drop_rejects(self.open.as_mut(), self.closing.as_mut());
+        }
         let mut f = self.open.clone().unwrap_or_else(|| FollowJob {
             id: job.id,
             day: self.day,
@@ -205,6 +233,22 @@ impl FollowState {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.open.is_none() && self.closing.is_none()
+    }
+
+    /// The jobs without their rejects.
+    fn drop_rejects(&mut self) {
+        drop_rejects(self.open.as_mut(), self.closing.as_mut());
+    }
+}
+
+/// Drops the rejects a follower holds of its open day and of the one still compacting,
+/// for an erasure that took the saved ones. How many were rejected stands.
+fn drop_rejects(open: Option<&mut FollowJob>, closing: Option<&mut Closing>) {
+    if let Some(open) = open {
+        open.rejects.clear();
+    }
+    if let Some(closing) = closing {
+        closing.job.rejects.clear();
     }
 }
 
@@ -288,6 +332,7 @@ fn date_of(day: u64) -> String {
 }
 
 /// The handle to write under or finish `open`, reopened when this process did not start it.
+/// Its rejects are those `open` holds, which an erasure may have taken since.
 async fn handle_of<S: IngestStore>(
     store: &S,
     tenant: &str,
@@ -296,7 +341,8 @@ async fn handle_of<S: IngestStore>(
     open: &FollowJob,
     job: Option<Job>,
 ) -> Result<Job, IngestError> {
-    if let Some(job) = job.filter(|j| j.id == open.id) {
+    if let Some(mut job) = job.filter(|j| j.id == open.id) {
+        job.rejects.clone_from(&open.rejects);
         return Ok(job);
     }
     let mut cx = store.begin().await?;
@@ -319,18 +365,21 @@ async fn handle_of<S: IngestStore>(
 }
 
 /// Finishes a day's job with its counts, and what the poll read, as its finish record,
-/// and saves the jobs as `after` has them in the same unit of work (0092 A10).
+/// and saves the jobs as `after` has them in the same unit of work (0092 A10). The day's
+/// rejects go into the log here, so whether an erasure took them is asked first, and the
+/// log is locked before that: an erasure in the log holds it when it comes to the
+/// follower's row. Returns whether one had, and the finish then has none.
 #[allow(clippy::too_many_arguments)]
 async fn finish_day<S: IngestStore, V: SavePosition<S>>(
     store: &S,
     pipeline: &Pipeline<S>,
-    job: &Job,
+    mut job: Job,
     open: &FollowJob,
     compacted: Option<u64>,
     now: u64,
     saver: &V,
-    after: &FollowState,
-) -> Result<(), IngestError> {
+    mut after: FollowState,
+) -> Result<bool, IngestError> {
     let mut extra = serde_json::Map::new();
     for (k, v) in [
         ("batches", Some(open.batches)),
@@ -344,11 +393,17 @@ async fn finish_day<S: IngestStore, V: SavePosition<S>>(
         }
     }
     let mut cx = store.begin().await?;
+    store.lock_partition(&mut cx, job.log_partition).await?;
+    let taken = saver.rejects_taken(&mut cx).await?;
+    if taken {
+        job.rejects.clear();
+        after.drop_rejects();
+    }
     job.finish(store, pipeline, &mut cx, &open.counts, extra, now)
         .await?;
-    saver.save(&mut cx, None, after).await?;
+    saver.save(&mut cx, None, &after).await?;
     store.commit(cx).await?;
-    Ok(())
+    Ok(taken)
 }
 
 /// Closes a day's job (0092 A7, A8): the compaction of the mirror by the keys written since
@@ -407,7 +462,7 @@ async fn counted<F: Future>(f: F, busy: &Cell<u8>) -> F::Output {
 
 /// Finishes a closing day's job if its compaction is done, taking it out of `closing`,
 /// and saves the jobs, `open` and no closing day, with the finish record. Returns whether
-/// it finished it.
+/// it finished it; where an erasure had taken the rejects, `open` loses its own.
 #[allow(clippy::too_many_arguments)]
 async fn finish_closed<S: IngestStore, V: SavePosition<S>>(
     store: &S,
@@ -419,27 +474,30 @@ async fn finish_closed<S: IngestStore, V: SavePosition<S>>(
     handle: &mut Option<Job>,
     now: u64,
     saver: &V,
-    open: Option<&FollowJob>,
+    open: Option<&mut FollowJob>,
 ) -> Result<bool, IngestError> {
     let Some(c) = closing.as_ref().filter(|c| c.at >= c.to) else {
         return Ok(false);
     };
     let job = handle_of(store, tenant, slug, attestation, &c.job, handle.take()).await?;
     let after = FollowState {
-        open: open.cloned(),
+        open: open.as_deref().cloned(),
         closing: None,
     };
-    finish_day(
+    let taken = finish_day(
         store,
         pipeline,
-        &job,
+        job,
         &c.job,
         Some(c.removed),
         now,
         saver,
-        &after,
+        after,
     )
     .await?;
+    if taken {
+        drop_rejects(open, None);
+    }
     *closing = None;
     Ok(true)
 }
@@ -517,7 +575,7 @@ pub async fn run_follow<S: IngestStore, C: ChangeSource<S>>(
         // A day's job ends with the day, whether or not the new day has changes yet; its
         // compaction runs beside what follows, and a day before it still compacting is
         // finished first.
-        if let Some(f) = open.take_if(|f| f.day != today) {
+        if let Some(mut f) = open.take_if(|f| f.day != today) {
             if let Some(c) = closing.as_mut() {
                 c.removed +=
                     Box::pin(compact(store, c.partition, c.at, c.to, WINDOW, |_, _| {})).await?;
@@ -532,7 +590,7 @@ pub async fn run_follow<S: IngestStore, C: ChangeSource<S>>(
                     &mut closing_job,
                     now(),
                     &saver,
-                    Some(&f),
+                    Some(&mut f),
                 ))
                 .await?;
             }
@@ -548,17 +606,20 @@ pub async fn run_follow<S: IngestStore, C: ChangeSource<S>>(
                         open: None,
                         closing: closing.clone(),
                     };
-                    Box::pin(finish_day(
+                    let taken = Box::pin(finish_day(
                         store,
                         pipeline,
-                        &handle,
+                        handle,
                         &f,
                         None,
                         now(),
                         &saver,
-                        &after,
+                        after,
                     ))
                     .await?;
+                    if taken {
+                        drop_rejects(None, closing.as_mut());
+                    }
                 }
             }
         }
@@ -594,6 +655,7 @@ pub async fn run_follow<S: IngestStore, C: ChangeSource<S>>(
                 late,
                 stale,
                 saved: None,
+                taken: false,
                 store: std::marker::PhantomData,
             };
             let mut header = day_header(tenant, slug, today);
@@ -616,7 +678,7 @@ pub async fn run_follow<S: IngestStore, C: ChangeSource<S>>(
             let f = save.saved.ok_or_else(|| {
                 IngestError::Store("a follower's batch committed without saving".into())
             })?;
-            Ok(Some((o, f)))
+            Ok(Some((o, f, save.taken)))
         });
         let busy = Cell::new(if last { 1 } else { 2 });
         let beside = Box::pin(compact_beside(store, closing.as_mut(), &busy));
@@ -631,9 +693,12 @@ pub async fn run_follow<S: IngestStore, C: ChangeSource<S>>(
             .await;
             (written, Some(next), compacted)
         };
-        if let Some((o, f)) = written? {
+        if let Some((o, f, taken)) = written? {
             out.counts.add(&o.counts);
             open = Some(f);
+            if taken {
+                drop_rejects(None, closing.as_mut());
+            }
         }
         compacted?;
         let finished = Box::pin(finish_closed(
@@ -646,7 +711,7 @@ pub async fn run_follow<S: IngestStore, C: ChangeSource<S>>(
             &mut closing_job,
             now(),
             &saver,
-            open.as_ref(),
+            open.as_mut(),
         ))
         .await?;
         if !writes && let Some(f) = open.as_mut() {
@@ -657,16 +722,17 @@ pub async fn run_follow<S: IngestStore, C: ChangeSource<S>>(
         if let Some(f) = open.as_ref() {
             out.job_id = f.id;
         }
-        let state = FollowState {
-            open: open.clone(),
-            closing: closing.clone(),
-        };
         // A batch that wrote saved its position with its records; one that did not saves
         // it now, and a compaction that moved on without finishing saves how far it got.
-        if !writes {
-            save_alone(store, &saver, Some(&at), &state).await?;
-        } else if !finished && closing != closing_then {
-            save_alone(store, &saver, None, &state).await?;
+        if !writes || (!finished && closing != closing_then) {
+            let state = FollowState {
+                open: open.clone(),
+                closing: closing.clone(),
+            };
+            let at = (!writes).then_some(&at);
+            if save_alone(store, &saver, at, state).await? {
+                drop_rejects(open.as_mut(), closing.as_mut());
+            }
         }
         match next {
             None => return Ok(out),

@@ -3,7 +3,7 @@
 //! the cookie attributes a session is sent with.
 
 use axum::http::HeaderMap;
-use scatter_actors::evaluate::Effective;
+use scatter_actors::evaluate::{Effective, Narrowing, Taken};
 use tokio_postgres::GenericClient;
 use triplespace_accounts::identity::{Auth, Identity, resolve};
 use triplespace_accounts::session::COOKIE;
@@ -47,6 +47,9 @@ pub struct Caller {
     pub effective: Effective,
     /// The block the request's address is under (09 §3.5).
     pub address_block: Option<AddressBlocked>,
+    /// What the credential and the blocks on the address leave out of the account's rights,
+    /// for a job the request queues (09 §9.5).
+    pub narrowing: Narrowing,
 }
 
 /// A block on the request's address: one set by hand, or an autoblock.
@@ -83,6 +86,28 @@ impl Caller {
         if let Some(held) = crate::rate::held_caller(tenant, cookie.as_deref(), bearer.as_deref()) {
             return Ok(held);
         }
+        let caller =
+            Self::resolve_at(client, tenant, headers, crate::rate::client_address()).await?;
+        crate::rate::hold_caller(tenant, cookie.as_deref(), bearer.as_deref(), &caller);
+        Ok(caller)
+    }
+
+    /// [`Self::resolve`] for a request from `address`, as things are now: for a response that
+    /// goes on after its request was handled, as a stream does. What the request's own
+    /// handling knows of itself, its address among it, is gone by then, so the response keeps
+    /// the address ([`crate::rate::client_address`]) and asks with it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::resolve`].
+    pub async fn resolve_at<C: GenericClient>(
+        client: &C,
+        tenant: &str,
+        headers: &HeaderMap,
+        address: Option<std::net::IpAddr>,
+    ) -> Result<Self, ApiError> {
+        let cookie = session_cookie(headers);
+        let bearer = bearer(headers);
         let auth = match (&bearer, &cookie) {
             (Some(b), _) => Auth::Bearer(b),
             (None, Some(c)) => Auth::Cookie(c),
@@ -90,14 +115,17 @@ impl Caller {
         };
         let r = resolve(client, tenant, auth).await?;
         let mut caller = Self {
+            narrowing: Narrowing {
+                grants: r.identity.credential.as_ref().map(|c| c.grants.clone()),
+                blocks: Vec::new(),
+            },
             identity: r.identity,
             effective: r.effective,
             address_block: None,
         };
-        if let Some(address) = crate::rate::client_address() {
+        if let Some(address) = address {
             caller.apply_address_blocks(client, tenant, address).await?;
         }
-        crate::rate::hold_caller(tenant, cookie.as_deref(), bearer.as_deref(), &caller);
         Ok(caller)
     }
 
@@ -147,16 +175,14 @@ impl Caller {
                 farm: false,
             }));
         }
+        if blocks.is_empty() {
+            return Ok(());
+        }
+        let suppression = triplespace_accounts::groups::suppress_group(client, tenant).await?;
         for block in blocks {
-            if let Some(list) = &block.removes {
-                for p in list {
-                    self.effective.permissions.remove(p);
-                    self.effective.scoped.remove(p);
-                }
-            } else {
-                self.effective.permissions.retain(|p| p == "read");
-                self.effective.scoped.retain(|p, _| p == "read");
-            }
+            let taken = Taken(block.removes.clone());
+            self.effective.take(|p| taken.takes(p), &suppression);
+            self.narrowing.blocks.push(taken);
             // A refusal names one: a block set by hand before an autoblock, and among
             // each kind the first found (the tenant's before the farm's and the
             // narrowest range of each; the newest autoblock).

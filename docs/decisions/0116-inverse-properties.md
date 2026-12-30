@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-02
-- **Updated:** 2026-12-09 (A7)
+- **Updated:** 2026-12-29 (A8)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0003](0003-statement-ui.md), [0004](0004-identity-clusters-and-equivalence.md), [0031](0031-property-constraints.md), [0070](0070-shallow-entity-mirroring.md), [0071](0071-derived-statements-from-mirrored-pages.md), [0082](0082-source-form-and-the-shared-view.md), [0114](0114-badges.md), [Wikibase data model and ontology contract](../api/wikibase-compat.md)
 
@@ -171,5 +171,14 @@ Replaced text: in 06 §7.2, nothing removed; the rule gains the sentence on with
 - **Source:** Direct: James, design discussion of 2026-12-09
 - **Change:** amends §2
 - **Summary:** A `read` restriction that lapses by its expiry queues the composition of what it encloses through the sweep of 0118 A14, as a record that retired it would have. A4 left this to the next composition of the entity, since an expiry has no record to queue from. A restriction on one statement or on a property stays untested when projecting, as A4 has it. Not built. Chapter text: 06 §7.2.
+
+Replaced text: 06 §7.2.
+
+### A8. No cache answers for a target after its source is restricted
+
+- **Date:** 2026-12-29
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-29; unconfirmed
+- **Change:** extends §2
+- **Summary:** An entity from which a `read` restriction withdraws a projected statement has its answers made stale in the same transaction: it is bumped and tagged as the source is, with the other members of its cluster, and it leaves the update stream with the source. A6 deleted the rows of `view.projected_statement` at once so that no read of a target would fall between the restriction and the composition, and that held only where the target was read from the tables. With L1 on, the target's entry was kept under a generation nothing had moved, and named the restricted entity until the worker composed the target; a proxy's copy was never purged. A namespace's or a graph's restriction, which withdraws every row of the tenant, moves the tenant's visibility epoch and queues the tenant's tag, and reports no target. Found by the review of 2026-12-29 and decided in 0126 A49; the test of A6's rule runs with L1 on as well. What still follows by the queue's lag is the target's derived rows in search and in the reports. Chapter text: 06 §7.2.
 
 Replaced text: 06 §7.2.

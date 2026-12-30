@@ -590,6 +590,37 @@ async fn a_dump_with_the_stream_applied_is_the_later_dump() {
     );
     drop(body);
 
+    // One that is open when a rebuild empties the views ends, and sends nothing of what the
+    // views hold then (0013 A133).
+    let last = events.last().unwrap().seq;
+    let r = fetch(
+        format!("{REST}/updates/stream?graphs=resolved,local"),
+        Some(&format!("1:{last}")),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    client
+        .batch_execute(&format!(
+            "BEGIN; INSERT INTO ops.rebuild DEFAULT VALUES;
+             INSERT INTO view.rdf_delta
+             SELECT (jsonb_populate_record(d, jsonb_build_object('seq', d.seq + 1))).*
+               FROM view.rdf_delta d WHERE d.seq = {last};
+             COMMIT"
+        ))
+        .await
+        .unwrap();
+    let sent = tokio::time::timeout(std::time::Duration::from_secs(20), text(r))
+        .await
+        .expect("the stream ends");
+    assert!(!sent.contains("event: update"), "{sent}");
+    client
+        .batch_execute(&format!(
+            "DELETE FROM ops.rebuild; DELETE FROM view.rdf_delta WHERE seq = {}",
+            last + 1
+        ))
+        .await
+        .unwrap();
+
     // `triplespace sparql-sync` (02 §6.4): from the first dump's cursor it posts the
     // stream to a store's update endpoint with the store's token, the marker triple with
     // it, and commits the cursor to its state file once the store has answered.

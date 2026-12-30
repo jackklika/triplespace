@@ -4,8 +4,10 @@
 //! registries name for an erasure ([`triplespace_projections::erasure::dispatch`];
 //! 03 §9.10). Every entry point here goes through `apply` once it has appended.
 //!
-//! [`erase`] is the erase route's: the revisions of a tenant's `local` and `pages`
-//! partitions, by offset, checked first ([`check`]). A change set loses any of its three
+//! [`erase`] is the erase route's, by offset, checked first ([`check`]): the revisions of
+//! a tenant's `local` and `pages` partitions, and the parts that the records of its
+//! `actors`, `log` and `config` partitions may lose (03 §9.10; 0126 A29).
+//! A change set loses any of its three
 //! parts, all of them where none are named. A page record loses its `text`, `comment` or
 //! `attestation`, those three where none are named, but not its `content`, the operation
 //! that sets its title and model ([`triplespace_projections::erasure`]). A thread record,
@@ -17,13 +19,15 @@
 //! bytes out of the views (12 §5.2; 0039 A23). [`erase_subject`] takes every revision of
 //! an entity or a page, a file page's versions with it, or every record of a thread,
 //! whose shell stays unless `content` is named
-//! with the rest, which takes the thread whole (0006 A64). `append_erase` is the mechanism
-//! alone, for a caller that erases its own kind of record and keeps its own views, as
-//! unlinking an account does with its binding (`crate::accounts`).
+//! with the rest, which takes the thread whole (0006 A64). [`erase_own_record`] takes one
+//! record whole for the service that wrote it: an account's binding, a link or a login's
+//! record, which their holder removes. `append_erase` is what each of these does first,
+//! and nothing outside this module appends an `erase` record.
 //!
-//! [`erase_mirror`] is an operator's takedown of a mirrored entity (01 §5.4; 0006 A66):
-//! every record under its key in the provider's mirror partition, whole, and a `hold` on
-//! the key, so that no sync writes it again until [`release_mirror`] lifts the hold.
+//! [`erase_mirror`] is a takedown of a mirrored entity (01 §5.4; 0006 A66; 0126 A64):
+//! every record under its key in the provider's mirror partition, or in the partition of
+//! one of the tenant's own entity sources, whole, and a `hold` on the key, so that
+//! nothing writes it again until [`release_mirror`] lifts the hold.
 
 use scatter_ingest::write::append_projected;
 use scatter_log::body::{ATTESTATION, Body, COMMENT, CONTENT};
@@ -37,7 +41,7 @@ use triplespace_accounts::logins::PAYLOAD_LOGIN;
 use triplespace_accounts::password::PAYLOAD_BINDING;
 use triplespace_projections::PgCx;
 use triplespace_projections::common::{
-    PAYLOAD_CHANGESET, header_key_for, partition_info, partition_of,
+    PAYLOAD_CHANGESET, header_key_for, is_keyed, partition_info, partition_of,
 };
 use triplespace_projections::erasure::{
     Above, Erase, Gone, PAYLOAD, REASONS, Rederived, Targets, current_page_revision, dispatch,
@@ -101,7 +105,9 @@ const UPLOAD: &str = triplespace_projections::files::PAYLOAD;
 #[derive(Debug, thiserror::Error)]
 pub enum EraseError {
     /// The partition is not one of the tenant's that the route reaches.
-    #[error("the erase route reaches the revisions of the tenant's local and pages partitions")]
+    #[error(
+        "the erase route reaches the records of this wiki's local, pages, actors, log and config partitions; a mirrored entity is taken down by its ID"
+    )]
     Partition,
     /// No record is at the offset, or it was compacted away.
     #[error("no record is at offset {0}")]
@@ -129,11 +135,16 @@ pub enum EraseError {
         "a thread's content goes only with its text, comment and attestation, so that the thread is gone; name all four, or name no parts and its shell stays"
     )]
     ThreadContent,
-    /// An actor record, whose name and raw value leave by vanishing alone (0010 A6).
+    /// An account's actor record, whose name leaves by vanishing alone (0010 A6).
     #[error(
         "the record at offset {0} is an account's; an account's name leaves by vanishing, not by erasure"
     )]
     Actor(u64),
+    /// The attestation of a surrogate's actor record, which says which import minted it.
+    #[error(
+        "the attestation of the actor record at offset {0} says which import made the actor, and stands; erase its content, which holds the name or address"
+    )]
+    Surrogate(u64),
     /// More than the comment of a record that stands whole: a block, a membership, an ACL,
     /// a group, a signing key or another act, which a rebuild must still read.
     #[error(
@@ -170,8 +181,11 @@ pub enum EraseError {
     /// A keyed entity, whose records are filed under its surrogate.
     #[error("erasing a keyed entity by subject is not supported yet")]
     Keyed,
-    /// Not an entity of a provider this instance mirrors.
-    #[error("`{0}` is not an entity of a provider this instance mirrors")]
+    /// Not an entity of a provider this instance mirrors, nor of an entity source of the
+    /// tenant's.
+    #[error(
+        "`{0}` is not an entity of a provider this instance mirrors, or of an entity source of this wiki"
+    )]
     NotMirrored(String),
     /// A release of a key that is not held.
     #[error("`{0}` is not held")]
@@ -201,8 +215,10 @@ pub struct Erased {
     pub parts: Vec<String>,
     /// What the views were brought to.
     pub rederived: Rederived,
-    /// The records that lost parts with a target, in the same partition: the creation
-    /// of a description page whose first upload was erased (0126 A29).
+    /// The records that lost parts with a target, or parts of a target that none named:
+    /// the creation of a description page whose first upload was erased (0126 A29), the
+    /// events of the log that quote an erased setting (0126 A59), and the content of a
+    /// job's start that holds the reason its comment holds today (0126 A60).
     pub also: Vec<Also>,
 }
 
@@ -251,11 +267,13 @@ fn known_reasons(added: Option<&serde_json::Value>) -> Vec<String> {
 const PAGE_PARTS: [&str; 3] = ["text", "comment", "attestation"];
 
 /// Checks an erasure the route asks for (0006 A38), and returns the one to write: the
-/// partition is the tenant's `local` or `pages`, the reason class is a known one, every
-/// offset holds a revision there with the parts named (a file version's upload record
-/// is one), a page record's content is not among them, and a page's latest revision
-/// keeps its text. A page record's parts are written out where none were named, since an
-/// `erase` that names none erases all; an erasure of upload records alone names none.
+/// partition is one of the tenant's that the route reaches and the reason class is a
+/// known one. In `local` and `pages` every offset holds a revision with the parts named (a
+/// file version's upload record is one), a page record's content is not among them, and a
+/// page's latest revision keeps its text. A page record's parts are written out where
+/// none were named, since an `erase` that names none erases all; an erasure of upload
+/// records alone names none. In `actors`, `log` and `config` each record may lose the
+/// parts 03 §9.10 says its kind may (0126 A29, A32).
 ///
 /// # Errors
 ///
@@ -359,17 +377,22 @@ fn setting(record: &Record) -> bool {
         && !h.key.as_deref().is_some_and(|k| k.starts_with("group:"))
 }
 
-/// [`check`] for the tenant's `actors`, `log` and `config` partitions, whose records are
-/// accounts, acts and settings (03 §9.10; 0126 A29). An actor record is refused: an account's name leaves by
-/// vanishing. A config record other than a group's may lose its content, and its entry
-/// then falls back to the newest record that survives; one the instance set on the tenant
-/// keeps its content, and its attestation goes only with its content. Every other record
-/// stands whole, a block, a membership, an ACL, a group, a signing key, a job's event,
-/// and may lose its comment alone; where no part is named and a target is such a record,
-/// the comment is what goes. A job's event that carries rejected lines may lose its content
-/// as well (0126 A32): the event of the lines alone, or an older finish that held them,
-/// whose job then stays closed with no counts.
+/// [`check`] for the tenant's `actors`, `log` and `config` partitions, whose records
+/// are accounts, acts and settings (03 §9.10; 0126 A29). An account's actor record is
+/// refused: its name leaves by vanishing. A surrogate's, whose raw value no account
+/// could ask to vanish, may lose its content and its comment, both where no part is
+/// named, and keeps its attestation (0126 A61); the two are told apart from the record
+/// ([`triplespace_projections::actors::is_surrogate`]). A config record other than a
+/// group's may lose its content, and its entry then falls back to the newest record
+/// that survives; one the instance set on the tenant keeps its content, and its
+/// attestation goes only with its content. Every other record stands whole, a block, a
+/// membership, an ACL, a group, a signing key, a job's event, and may lose its comment
+/// alone; where no part is named and a target is such a record, the comment is what
+/// goes. A job's event that carries rejected lines may lose its content as well (0126
+/// A32): the event of the lines alone, or an older finish that held them, whose job
+/// then stays closed with no counts.
 async fn check_acts(cx: &PgCx, partition: u64, erase: &Erase) -> Result<Erase, EraseError> {
+    use triplespace_projections::actors::is_surrogate;
     let offsets = erase.offsets();
     if offsets.is_empty() {
         return Err(EraseError::Empty);
@@ -386,14 +409,20 @@ async fn check_acts(cx: &PgCx, partition: u64, erase: &Erase) -> Result<Erase, E
         let Some(record) = slot.record() else {
             return Err(EraseError::NoRecord(offset));
         };
-        if record.header().payload_type == triplespace_projections::actors::payload::ACTOR {
+        if record.header().payload_type == triplespace_projections::actors::payload::ACTOR
+            && !is_surrogate(record)
+        {
             return Err(EraseError::Actor(offset));
         }
         records.push((offset, record.clone()));
     }
     let mut erase = erase.clone();
-    if erase.parts.is_none() && !records.iter().all(|(_, r)| setting(r)) {
-        erase.parts = Some(vec!["comment".to_string()]);
+    if erase.parts.is_none() {
+        if records.iter().all(|(_, r)| is_surrogate(r)) {
+            erase.parts = Some(vec!["content".to_string(), "comment".to_string()]);
+        } else if !records.iter().all(|(_, r)| setting(r)) {
+            erase.parts = Some(vec!["comment".to_string()]);
+        }
     }
     let parts = indices(&erase)?;
     if parts.is_empty() {
@@ -409,6 +438,12 @@ async fn check_acts(cx: &PgCx, partition: u64, erase: &Erase) -> Result<Erase, E
                 .find(|n| part_index(n) == Some(p))
                 .unwrap_or_default();
             return Err(EraseError::Part(name));
+        }
+        if is_surrogate(record) {
+            if parts.contains(&ATTESTATION) {
+                return Err(EraseError::Surrogate(offset));
+            }
+            continue;
         }
         if !setting(record) {
             // A job's event that carries rejected lines may lose its content too, and
@@ -438,7 +473,7 @@ async fn check_acts(cx: &PgCx, partition: u64, erase: &Erase) -> Result<Erase, E
 fn mints(record: &Record) -> bool {
     match threads::read_record(record) {
         Ok(Some(r)) => !matches!(r.op, ThreadOp::Post { .. } | ThreadOp::Edit { .. }),
-        _ => threads::minted(record) != scatter_threads::Minted::default(),
+        Ok(None) | Err(_) => threads::minted(record) != scatter_threads::Minted::default(),
     }
 }
 
@@ -503,43 +538,75 @@ async fn append_erase(
     Ok(at)
 }
 
+/// What an erasure took, which decides what its views are brought to ([`apply`]).
+#[derive(Debug, Clone, Copy)]
+enum Took<'a> {
+    /// Records of a partition of the tenant's, an entity source's among them; and where
+    /// they were every record of a page or a thread, that one, which is gone with them.
+    Records(Option<Gone>),
+    /// Every record of this entity in a provider's mirror, which every tenant reads.
+    Mirrored(&'a EntityId),
+}
+
 /// Applies the erasure that the `erase` record at `at` of `partition` has just made of
 /// the targets at `offsets`: the one path every entry point of this module takes after
-/// `append_erase` (03 §9.10; 0126 §2). The dispatch of `triplespace-projections` calls
-/// the handlers the registries name for an erasure and brings the views to what a rebuild
-/// would derive, with the bumps, the purges and the VACUUM that follow from what they
-/// changed ([`dispatch`]). The handlers of the crates above it, which it names as due,
-/// are called here, in the same unit of work; the match has no catch-all arm, so a
-/// handler added to the list does not compile until this calls it:
+/// `append_erase`, a takedown's included (03 §9.10; 0126 §2, A65). The dispatch of
+/// `triplespace-projections` calls the handlers the registries name for an erasure and
+/// brings the views to what a rebuild would derive, with the bumps, the purges and the
+/// VACUUM that follow from what they changed ([`dispatch`]), for a takedown in a mirror
+/// on every tenant that reads it ([`rederive_mirror`]). The handlers of the crates above
+/// it, which it names as due, are called here, in the same unit of work; the match has no
+/// catch-all arm, so a handler added to the list does not compile until this calls it:
 ///
 /// - the update stream's ([`triplespace_rdf::updates::erased`]; 02 §6.3) takes the
-///   entities composed again out of the tenant's stream, which stored what was erased;
+///   entities composed again out of the tenant's stream, which stored what was erased; a
+///   mirror's are taken out of the shared stream and of each tenant's that showed them
+///   ([`triplespace_rdf::updates::erased_shared`]), and with them the entities of a
+///   tenant's own that were in a cluster with one (0126 A22);
 /// - the accounts service's ([`triplespace_accounts::bindings::erased`],
 ///   [`triplespace_accounts::logins::erased`]) delete the row of `private.binding` or of
 ///   `private.login` that pointed at an erased record. Each is called for a record of its
 ///   table's kind alone, which is why a binding or a login is erased on a connection
 ///   that may write `private`, and anything else on one that may not.
 ///
-/// `gone` is the page or the thread whose every record the erasure took the content of.
+/// `tenant` is the one whose partition it is, `""` for a mirror's.
 async fn apply(
     cx: &mut PgCx,
     tenant: &str,
     partition: u64,
     offsets: &[u64],
     at: u64,
-    gone: Option<Gone>,
+    took: Took<'_>,
 ) -> Result<Rederived, EraseError> {
     // Boxed: the dispatch's future is large, and this one is held by every future that
     // can remove a link or a binding, which is most of the write path's.
-    let rederived = Box::pin(dispatch(cx, tenant, partition, offsets, at, gone))
-        .await
-        .map_err(EraseError::Store)?;
+    let rederived = match took {
+        Took::Records(gone) => Box::pin(dispatch(cx, tenant, partition, offsets, at, gone)).await,
+        Took::Mirrored(id) => Box::pin(rederive_mirror(cx, partition, id, offsets, at)).await,
+    }
+    .map_err(EraseError::Store)?;
     for handler in &rederived.above {
         match handler {
             Above::Updates => {
-                triplespace_rdf::updates::erased(cx, tenant, &rederived.recomposed)
-                    .await
-                    .map_err(EraseError::Store)?;
+                match took {
+                    Took::Records(_) => {
+                        triplespace_rdf::updates::erased(cx, tenant, &rederived.recomposed)
+                            .await
+                            .map_err(EraseError::Store)?;
+                    }
+                    Took::Mirrored(_) => {
+                        for id in &rederived.recomposed {
+                            triplespace_rdf::updates::erased_shared(cx, id)
+                                .await
+                                .map_err(EraseError::Store)?;
+                        }
+                    }
+                }
+                for (tenant, ids) in &rederived.partners {
+                    triplespace_rdf::updates::erased(cx, tenant, ids)
+                        .await
+                        .map_err(EraseError::Store)?;
+                }
             }
             Above::Bindings => {
                 for (offset, kind) in &rederived.targets {
@@ -617,7 +684,8 @@ pub async fn erase_own_record(
         .await
         .map_err(EraseError::Store)?
         .tenant;
-    let rederived = apply(cx, &tenant, partition, &[target], offset, None).await?;
+    let took = Took::Records(None);
+    let rederived = apply(cx, &tenant, partition, &[target], offset, took).await?;
     Ok(Erased {
         offset,
         parts: erase.part_names(),
@@ -630,10 +698,17 @@ pub async fn erase_own_record(
 /// ([`check`], then `append_erase`), and brings the views to what a rebuild would derive
 /// (`apply`), all in the caller's unit of work.
 ///
+/// Erasing a record of the `config` partition takes the events of the `log` partition
+/// that quote it as well (`setting_events`). It holds the lock a save of the settings
+/// holds, so that no save writes such an event meanwhile, and then the two partitions in
+/// the order a save takes them, before anything else: what an erasure does to the
+/// followers' rows comes after the `log` partition there, as it does where a follower
+/// closes its day (0126 §2).
+///
 /// # Errors
 ///
 /// The refusal, or the store's or a projection's error; the caller rolls back.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub async fn erase(
     store: &PgIngest,
     pipeline: &Pipeline<PgIngest>,
@@ -645,8 +720,36 @@ pub async fn erase(
     actor: &str,
     now: u64,
 ) -> Result<Erased, EraseError> {
+    let info = partition_info(&*cx, partition)
+        .await
+        .map_err(|_| EraseError::Partition)?;
+    let log = if info.tenant == tenant && info.name == "config" {
+        crate::settings::lock(cx).await.map_err(store_error)?;
+        scatter_log_postgres::log::lock_partition(&*cx, partition)
+            .await
+            .map_err(store_error)?;
+        let log = partition_of(&*cx, tenant, "log")
+            .await
+            .map_err(EraseError::Store)?;
+        if let Some(log) = log {
+            scatter_log_postgres::log::lock_partition(&*cx, log)
+                .await
+                .map_err(store_error)?;
+        }
+        log
+    } else {
+        None
+    };
     let erase = check(cx, tenant, partition, erase).await?;
     let parts = indices(&erase)?;
+    // Read before the parts are gone: what quotes them is found by what they say.
+    let mut also = match log {
+        Some(log) => setting_events(cx, partition, log, &erase.offsets(), &parts).await?,
+        None => Vec::new(),
+    };
+    if info.name == "log" && parts.contains(&COMMENT) {
+        also.extend(reasons_in_content(cx, partition, &erase.offsets(), &parts).await?);
+    }
     let targets: Vec<(u64, Vec<usize>)> = erase
         .offsets()
         .into_iter()
@@ -667,30 +770,36 @@ pub async fn erase(
         },
     )
     .await?;
-    let mut rederived = apply(cx, tenant, partition, &erase.offsets(), offset, None).await?;
+    let mut rederived = apply(
+        cx,
+        tenant,
+        partition,
+        &erase.offsets(),
+        offset,
+        Took::Records(None),
+    )
+    .await?;
     // A first upload wrote its comment into the page's creation record too (12 §3.1):
     // that record's comment goes with the version's, and its text where the text is the
     // comment (0126 A29, A36).
-    let also = if parts.contains(&COMMENT) {
-        creations(cx, tenant, partition, &erase.offsets()).await?
-    } else {
-        Vec::new()
-    };
-    for creation in &also {
-        let comments = Erase {
-            targets: Targets::Offsets(vec![creation.offset]),
-            parts: Some(creation.parts.iter().map(|p| (*p).to_string()).collect()),
+    if parts.contains(&COMMENT) {
+        also.extend(creations(cx, tenant, partition, &erase.offsets()).await?);
+    }
+    for with in &also {
+        let own = Erase {
+            targets: Targets::Offsets(vec![with.offset]),
+            parts: Some(with.parts.iter().map(|p| (*p).to_string()).collect()),
             reason: erase.reason.clone(),
             authority: erase.authority.clone(),
         };
-        let targets = [(creation.offset, indices(&comments)?)];
+        let targets = [(with.offset, indices(&own)?)];
         let at = append_erase(
             store,
             pipeline,
             cx,
             Append {
-                partition,
-                erase: &comments,
+                partition: with.partition,
+                erase: &own,
                 targets: &targets,
                 page_id: None,
                 comment,
@@ -699,7 +808,15 @@ pub async fn erase(
             },
         )
         .await?;
-        let more = apply(cx, tenant, partition, &[creation.offset], at, None).await?;
+        let more = apply(
+            cx,
+            tenant,
+            with.partition,
+            &[with.offset],
+            at,
+            Took::Records(None),
+        )
+        .await?;
         rederived.tags.extend(more.tags);
         rederived.recomposed.extend(more.recomposed);
         rederived.partners.extend(more.partners);
@@ -712,17 +829,200 @@ pub async fn erase(
     })
 }
 
-/// A record that loses parts with an erasure's target (0126 A29): the creation of a
-/// description page whose first upload was erased.
+/// A record that loses parts with an erasure's target, by an `erase` record of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Also {
-    /// Its offset in the target's partition.
+    /// Its partition: the target's, or the tenant's `log` for an event that quotes a
+    /// setting.
+    pub partition: u64,
+    /// Its offset there.
     pub offset: u64,
     /// The parts it lost, by name.
     pub parts: Vec<&'static str>,
     /// Parts that hold the same words and stay, by name: the text of the page's latest
     /// revision, which is erased once the page is edited (01 §5.1).
     pub kept: Vec<&'static str>,
+}
+
+/// A setting's change as a `settings/change` event tells it: the setting, the value it had
+/// and the value it was given.
+fn changes_of(event: &Record) -> Vec<(String, serde_json::Value, serde_json::Value)> {
+    let Ok(Some(content)) = event.body().content().value() else {
+        return Vec::new();
+    };
+    let content = triplespace_projections::common::to_jsonb(&content);
+    content["params"]["changes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            Some((
+                c["key"].as_str()?.to_string(),
+                c["old"].clone(),
+                c["new"].clone(),
+            ))
+        })
+        .collect()
+}
+
+/// The value a setting's config record holds; `None` where its content is erased, or where
+/// it takes the setting back.
+fn value_of(record: &Record) -> Option<serde_json::Value> {
+    let content = record.body().content().value().ok()??;
+    Some(triplespace_projections::common::to_jsonb(
+        content.get("value")?,
+    ))
+}
+
+/// The `settings/change` events of the `log` partition that quote what an erasure takes of
+/// the settings at `offsets` of the `config` partition (16 §2.3).
+///
+/// A save writes one record for each setting it changes and then one event, at the same
+/// time, with each setting's old and new value. Where the erasure takes a record's
+/// content, the event of its own save loses its content, and so does every later event
+/// that gives the value as the one it replaced, unless the record that stands before that
+/// event's own still holds the same value, whose words those then are. An event is one
+/// content part: one that changed several settings at once loses the values of all of
+/// them. Where the erasure takes the record's comment, the event of its save, which holds
+/// the same comment, loses it too.
+///
+/// A record whose content an erasure took before this took events is asked for again: its
+/// value is then read from the event of its save, where that still holds it.
+///
+/// 0126 §2 (A59).
+async fn setting_events(
+    cx: &PgCx,
+    config: u64,
+    log: u64,
+    offsets: &[u64],
+    parts: &[usize],
+) -> Result<Vec<Also>, EraseError> {
+    let mut out: std::collections::BTreeMap<u64, Vec<&'static str>> =
+        std::collections::BTreeMap::new();
+    let events: Vec<(u64, Record, Vec<_>)> =
+        scatter_log_postgres::log::read_by_key(cx, log, crate::settings::EVENT_KEY)
+            .await
+            .map_err(store_error)?
+            .into_iter()
+            .map(|(offset, record)| {
+                let changes = changes_of(&record);
+                (offset, record, changes)
+            })
+            .collect();
+    for &offset in offsets {
+        let slot = scatter_log_postgres::log::read(cx, config, offset)
+            .await
+            .map_err(store_error)?;
+        let Some(record) = slot.record().filter(|r| setting(r)) else {
+            continue;
+        };
+        let Some(key) = record.header().key.as_deref() else {
+            continue;
+        };
+        let Some(name) = key.strip_prefix("site:") else {
+            continue;
+        };
+        let saved_with = |e: &Record| e.header().appended_at == record.header().appended_at;
+        let own = events.iter().find(|(_, e, _)| saved_with(e));
+        if parts.contains(&COMMENT)
+            && let Some((at, event, _)) = own
+            && let Ok(Some(words)) = record.body().comment().value()
+            && !matches!(words, Value::Null)
+            && event.body().comment().value().ok().flatten() == Some(words)
+        {
+            let taken = out.entry(*at).or_default();
+            if !taken.contains(&"comment") {
+                taken.push("comment");
+            }
+        }
+        if !parts.contains(&CONTENT) {
+            continue;
+        }
+        let Some(value) = value_of(record).or_else(|| {
+            let (_, _, changes) = own?;
+            let (_, _, new) = changes.iter().find(|(k, _, _)| k == name)?;
+            Some(new.clone())
+        }) else {
+            continue;
+        };
+        if value.is_null() {
+            continue;
+        }
+        let records = scatter_log_postgres::log::read_by_key(cx, config, key)
+            .await
+            .map_err(store_error)?;
+        // What the setting was before an event's save: the newest record before that
+        // save's own that has its content and keeps it.
+        let before = |event: &Record| -> Option<serde_json::Value> {
+            let at = records
+                .iter()
+                .position(|(_, r)| r.header().appended_at == event.header().appended_at)?;
+            records[..at]
+                .iter()
+                .rev()
+                .find(|(o, r)| !offsets.contains(o) && !r.body().content().is_erased())
+                .and_then(|(_, r)| value_of(r))
+        };
+        for (at, event, changes) in &events {
+            let quotes = changes.iter().any(|(k, old, new)| {
+                k == name
+                    && ((*new == value && saved_with(event))
+                        || (*old == value && before(event).as_ref() != Some(&value)))
+            });
+            if quotes {
+                let taken = out.entry(*at).or_default();
+                if !taken.contains(&"content") {
+                    taken.insert(0, "content");
+                }
+            }
+        }
+    }
+    Ok(out
+        .into_iter()
+        .map(|(offset, parts)| Also {
+            partition: log,
+            offset,
+            parts,
+            kept: Vec::new(),
+        })
+        .collect())
+}
+
+/// The starts among `offsets` of a `log` partition that hold in their content the reason
+/// their job's submitter gave, as every start written before the reason was the comment
+/// part does: an erasure of the comment, which is where the words are today, takes that
+/// content as well, by an `erase` record of its own (0118 §6). The content is one part, so
+/// the job's source, graph, mode and other parameters go with the reason, and the job is
+/// shown without them.
+///
+/// 0126 §2 (A60).
+async fn reasons_in_content(
+    cx: &PgCx,
+    partition: u64,
+    offsets: &[u64],
+    parts: &[usize],
+) -> Result<Vec<Also>, EraseError> {
+    let mut out = Vec::new();
+    if parts.contains(&CONTENT) {
+        return Ok(out);
+    }
+    for &offset in offsets {
+        let slot = scatter_log_postgres::log::read(cx, partition, offset)
+            .await
+            .map_err(store_error)?;
+        if slot
+            .record()
+            .is_some_and(triplespace_projections::jobs::reason_in_content)
+        {
+            out.push(Also {
+                partition,
+                offset,
+                parts: vec!["content"],
+                kept: Vec::new(),
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// The creation records whose comment is the comment of a first upload among `offsets`
@@ -773,6 +1073,7 @@ async fn creations(
             continue;
         }
         let mut also = Also {
+            partition,
             offset: *before,
             parts: vec!["comment"],
             kept: Vec::new(),
@@ -927,7 +1228,8 @@ pub async fn erase_subject(
     let gone = page_id
         .filter(|_| indices.contains(&CONTENT))
         .map(Gone::Page);
-    let rederived = apply(cx, tenant, partition, &offsets, offset, gone).await?;
+    let took = Took::Records(gone);
+    let rederived = apply(cx, tenant, partition, &offsets, offset, took).await?;
     Ok(Erased {
         offset,
         parts: names,
@@ -936,29 +1238,52 @@ pub async fn erase_subject(
     })
 }
 
-/// The mirror partition that holds `id`, a foreign entity of a registered provider, with
-/// the entity's key there.
+/// Where a mirrored entity's records are ([`mirror_of`]).
+struct Mirror {
+    /// Whose partition it is: `""` for a provider's mirror, which is the instance's, and
+    /// the tenant for one of its entity sources (0078 §4).
+    owner: String,
+    partition: u64,
+    /// The entity's key there, its ID.
+    key: String,
+}
+
+/// The partition that mirrors `id`, by `registry`, the table of names of `tenant`
+/// (0078 §3): the mirror of a registered provider, or the partition of the tenant's own
+/// entity source, which another tenant of the instance does not have (0126 A64). A keyed
+/// entity, whose records are filed under its surrogate, is refused.
 async fn mirror_of(
     cx: &PgCx,
     registry: &scatter_providers::Registry,
+    tenant: &str,
     id: &EntityId,
-) -> Result<(u64, String), EraseError> {
-    if triplespace_projections::erasure::keyed(id) {
+) -> Result<Mirror, EraseError> {
+    if is_keyed(id) {
         return Err(EraseError::Keyed);
     }
     let not_mirrored = || EraseError::NotMirrored(id.as_str().to_string());
     let foreign = registry
         .parse_foreign_id(id.as_str())
         .map_err(|_| not_mirrored())?;
-    let partition = partition_of(cx, "", &format!("mirror/{}", foreign.provider().slug))
+    let provider = foreign.provider();
+    let (owner, name) = if provider.source {
+        (tenant, format!("source/{}", provider.slug))
+    } else {
+        ("", format!("mirror/{}", provider.slug))
+    };
+    let partition = partition_of(cx, owner, &name)
         .await
         .map_err(store_error)?
         .ok_or_else(not_mirrored)?;
-    Ok((partition, id.as_str().to_string()))
+    Ok(Mirror {
+        owner: owner.to_string(),
+        partition,
+        key: id.as_str().to_string(),
+    })
 }
 
-/// Appends a `hold` operation about `id` to its mirror partition (01 §5.4; 0006 A66), or
-/// with `release` the one that lifts it. The record carries no key: it is about the key,
+/// Appends a `hold` operation about `id` to the partition that mirrors it (01 §5.4; 0006
+/// A66), or with `release` the one that lifts it. The record carries no key: it is about the key,
 /// and moves no cursor. Returns its offset.
 #[allow(clippy::too_many_arguments)]
 async fn append_hold(
@@ -999,7 +1324,7 @@ async fn append_hold(
 /// What a takedown of a mirrored entity wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TakenDown {
-    /// The mirror partition.
+    /// The partition that mirrors it.
     pub partition: u64,
     /// The erasure; `None` where the entity had no record there and only the hold was
     /// written.
@@ -1008,14 +1333,17 @@ pub struct TakenDown {
     pub hold: u64,
 }
 
-/// An operator's takedown of a mirrored entity (01 §5.4; 0006 A66): every part of every
-/// record under `id`'s key in its provider's mirror partition is erased, by one `erase`
-/// record that names the key, the views are brought to what a rebuild derives, for the
-/// shared rows and for every tenant that overlays the entity, and a `hold` is written, so
-/// that no sync writes the key until it is released ([`release_mirror`]). An entity with
-/// no record there is held all the same: a takedown may come before the first sync.
-/// `tenant` is the one the operator acts from, whose reason classes apply; that it is the
-/// primary tenant is the caller's to check.
+/// A takedown of a mirrored entity (01 §5.4; 0006 A66; 0126 A64): every part of every
+/// record under `id`'s key in the partition that mirrors it is erased, by one `erase`
+/// record that names the key, the views are brought to what a rebuild derives, and a
+/// `hold` is written, so that nothing writes the key until it is released
+/// ([`release_mirror`]). The partition is that of `id`'s registered provider, whose rows
+/// are shared, so the views are those of every tenant that overlays the entity; or, for
+/// an item of an entity source of `tenant`'s own, that source's, and the views are the
+/// tenant's. An entity with no record there is held all the same: a takedown may come
+/// before the first sync. `tenant` is the one the takedown is asked at, whose reason
+/// classes apply and whose table of names `registry` is; that a provider's is asked at
+/// the primary tenant is the caller's to check.
 ///
 /// # Errors
 ///
@@ -1035,7 +1363,11 @@ pub async fn erase_mirror(
     if asked.parts.is_some() {
         return Err(EraseError::MirrorParts);
     }
-    let (partition, key) = mirror_of(cx, registry, id).await?;
+    let Mirror {
+        owner,
+        partition,
+        key,
+    } = mirror_of(cx, registry, tenant, id).await?;
     // Every other append waits: a sync either wrote the key before this, and its records
     // are read and erased here, or checks the hold after it.
     scatter_log_postgres::log::lock_partition(cx, partition)
@@ -1076,45 +1408,13 @@ pub async fn erase_mirror(
         )
         .await?;
         let offsets: Vec<u64> = targets.iter().map(|(o, _)| *o).collect();
-        let rederived = rederive_mirror(cx, partition, id, &offsets, offset)
-            .await
-            .map_err(EraseError::Store)?;
-        // The handlers of the crates above the projections that the dispatch names as
-        // due, as `apply` calls them for a tenant's partition (03 §9.10).
-        for handler in &rederived.above {
-            match handler {
-                Above::Updates => {
-                    // The shared stream and each tenant's that showed the entity (02
-                    // §6.3), and so for every shared entity the takedown composed again:
-                    // a partner of its cluster and a target of its rules held its
-                    // content (0126 A22).
-                    let mut shared = vec![id.as_str().to_string()];
-                    for other in &rederived.recomposed {
-                        if !shared.contains(other) {
-                            shared.push(other.clone());
-                        }
-                    }
-                    for sid in &shared {
-                        triplespace_rdf::updates::erased_shared(cx, sid)
-                            .await
-                            .map_err(EraseError::Store)?;
-                    }
-                    // And a tenant's own entities that were in a cluster of the tenant's
-                    // with it.
-                    for (tenant, ids) in &rederived.partners {
-                        triplespace_rdf::updates::erased(cx, tenant, ids)
-                            .await
-                            .map_err(EraseError::Store)?;
-                    }
-                }
-                // A mirror partition holds change sets and holds alone: no binding's
-                // record and no login's is among a takedown's targets.
-                Above::Bindings | Above::Logins => {}
-            }
-        }
-        triplespace_projections::erasure::vacuum(cx)
-            .await
-            .map_err(EraseError::Store)?;
+        // A source's rows are its tenant's alone, as its `local` partition's are.
+        let took = if owner.is_empty() {
+            Took::Mirrored(id)
+        } else {
+            Took::Records(None)
+        };
+        let rederived = apply(cx, &owner, partition, &offsets, offset, took).await?;
         Some(Erased {
             offset,
             parts: erase.part_names(),
@@ -1134,6 +1434,18 @@ pub async fn erase_mirror(
         asked.now,
     )
     .await?;
+    // What the provider's or the source's follower refused today can quote the entity,
+    // whether or not the partition held it (0126 §2): the row's rejects go, last, since a
+    // batch that is being written holds the partition when it comes to the row.
+    let mirror = partition_info(&*cx, partition)
+        .await
+        .map_err(EraseError::Store)?
+        .name;
+    if let Some((_, followed)) = mirror.split_once('/') {
+        triplespace_projections::jobs::take_rejects(cx, &owner, Some(followed))
+            .await
+            .map_err(EraseError::Store)?;
+    }
     Ok(TakenDown {
         partition,
         erased,
@@ -1141,10 +1453,10 @@ pub async fn erase_mirror(
     })
 }
 
-/// Releases a held key of a mirror (01 §5.4; 0006 A66): a `hold` operation with `release`,
-/// after which syncs write the entity again, at upstream's next change to it or the next
-/// full sync. Nothing erased comes back by the release itself. Returns the mirror
-/// partition and the record's offset.
+/// Releases a held key of a mirror, or of an entity source of `tenant`'s (01 §5.4; 0006
+/// A66; 0126 A64): a `hold` operation with `release`, after which syncs write the entity
+/// again, at upstream's next change to it or the next full sync. Nothing erased comes back
+/// by the release itself. Returns the partition and the record's offset.
 ///
 /// # Errors
 ///
@@ -1155,12 +1467,13 @@ pub async fn release_mirror(
     pipeline: &Pipeline<PgIngest>,
     cx: &mut PgCx,
     registry: &scatter_providers::Registry,
+    tenant: &str,
     id: &EntityId,
     comment: Option<&str>,
     actor: &str,
     now: u64,
 ) -> Result<(u64, u64), EraseError> {
-    let (partition, key) = mirror_of(cx, registry, id).await?;
+    let Mirror { partition, key, .. } = mirror_of(cx, registry, tenant, id).await?;
     scatter_log_postgres::log::lock_partition(cx, partition)
         .await
         .map_err(store_error)?;
@@ -1301,8 +1614,8 @@ async fn erase_thread(
         },
     )
     .await?;
-    let gone = whole.then_some(Gone::Thread(page));
-    let rederived = apply(cx, tenant, partition, &offsets, offset, gone).await?;
+    let took = Took::Records(whole.then_some(Gone::Thread(page)));
+    let rederived = apply(cx, tenant, partition, &offsets, offset, took).await?;
     Ok(Erased {
         offset,
         parts: names,
@@ -1352,7 +1665,9 @@ async fn subject_targets(
 ) -> Result<(Vec<(u64, Vec<usize>)>, Targets), EraseError> {
     match subject {
         Subject::Entity(id) => {
-            if triplespace_projections::erasure::keyed(id) {
+            // An item of an entity source of the tenant's is not keyed: what the tenant
+            // itself says of one is filed under its ID (0078 §2; 0126 A64).
+            if is_keyed(id) {
                 return Err(EraseError::Keyed);
             }
             let key = header_key_for(cx, id)

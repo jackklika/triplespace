@@ -10,30 +10,29 @@
 //! where it was, after the hiding ([`seen_first`]): there is no search of the stores for
 //! what a hiding left. What is held is step 4 ([`outputs_gone`]): every answer that held a
 //! marker carried a tag the hiding queued, and no read with no credential answers with one
-//! again once the queues are consumed. When the hiding answers, the same holds but for
-//! two outputs a worker rewrites, the stored reports and the update stream, a read of
-//! which may still answer with what was hidden until the worker's pass (0126 Q14): each
-//! test says which of the two it found waiting. A reader the restriction admits is still
-//! answered, which each test holds by a read as the owner; the test of a record's parts
-//! could not, for a part of a live page's revision, and holds what it tried (0126 Q16).
+//! again, from when the hiding answers: the outputs a worker brings up to date, the
+//! stored reports and the update stream, wait for it no more than the others do (0126
+//! A51). Where the item is hidden, the item its statement is projected onto and the other
+//! member of that one's cluster no longer name it (0126 A49, A50). A reader the
+//! restriction admits is still answered, which each test holds by a read as the owner;
+//! the test of a record's parts holds it for each part by [`Read`] (0126 A63).
 //!
 //! The kinds of target with a test here are in [`HIDDEN`], and those with none in
 //! [`NOT_HIDDEN`], each with the request that would write one and the refusal it meets,
-//! so that the day a route serves one that test fails. What a hiding leaves in an answer
-//! is listed in the battery's `OUTPUT_KNOWN`, with where it is recorded, and each test
-//! says which outputs were still waiting on a worker when its hiding answered, and
-//! which answers no queued tag reached ([`found`]), both ways.
+//! so that the day a route serves one that test fails. Each test says which answers its
+//! hiding reached by the tenant's tag alone, and which by no tag ([`found`]), both ways.
 
 use super::battery::{
-    ALL, COMMENTS, FILE, FIRSTS, Filled, InL1, Planted, Reached, fill, ok, outputs_gone, plant,
-    purge_mark, queued_since, seen_first, tags_of,
+    ALL, COMMENTS, FILE, FIRSTS, Filled, InL1, Planted, Reached, TenantTag, fill, fill_about,
+    fill_withholding, ok, outputs_gone, plant, purge_mark, queued_since, seen_first, tags_of,
 };
 use super::erasure::drain;
 use super::marker::{
-    self, FIRST_BODY, FIRST_CATEGORY, FIRST_LINK, Hiding, ITEM_ALIAS, ITEM_DESCRIPTION,
+    self, FILE_TEXT, FIRST_BODY, FIRST_CATEGORY, FIRST_LINK, Hiding, ITEM_ALIAS, ITEM_DESCRIPTION,
     ITEM_EXTERNAL, ITEM_FIRST_DESC, ITEM_FIRST_LABEL, ITEM_LABEL, ITEM_SUMMARY, ITEM_VALUE,
-    REPLY_TEXT, SEALED_BODY, SEALED_CATEGORY, SEALED_SECOND, SEALED_SUMMARY, SEALED_TITLE,
-    SEALED_WANTED, SEALED_WORD, SUB_BODY, SUB_TITLE, THREAD_LINK, THREAD_SUBJECT, THREAD_TEXT,
+    MESSAGE_BODY, REPLY_TEXT, SEALED_BODY, SEALED_CATEGORY, SEALED_SECOND, SEALED_SUMMARY,
+    SEALED_TITLE, SEALED_WANTED, SEALED_WORD, SUB_BODY, SUB_TITLE, THREAD_LINK, THREAD_SUBJECT,
+    THREAD_TEXT,
 };
 use super::*;
 use scatter_actors::acl::Target;
@@ -88,7 +87,7 @@ const ITEM: &[&str] = &[
 ];
 
 /// The reason of a block, which is the comment of its log event.
-pub(super) const EVENT_REASON: &str = "hideeventreason9181";
+const EVENT_REASON: &str = "hideeventreason9181";
 /// An account whose name a block hides, and what it wrote under it.
 const HIDE_USER: &str = "Hidename9182";
 const HIDE_ALIAS: &str = "Hidealias9183";
@@ -99,6 +98,9 @@ const HIDE_SET: &str = "Hideset9184";
 const REV_USER: &str = "Hiderev9185";
 /// The summary of an item's change set, in the test of a deleted entity's history.
 const GONE_SUMMARY: &str = "gonesummary9186";
+/// The label and the description of the other local member of an item's cluster.
+pub(super) const TWIN_LABEL: &str = "Twinlabel9187";
+pub(super) const TWIN_DESC: &str = "twindescription9188";
 
 /// The kinds of ACL target a served route writes a hiding on, each with the test of it
 /// here. With [`NOT_HIDDEN`] it names every kind there is
@@ -109,7 +111,11 @@ const HIDDEN: &[(&str, &str)] = &[
         "a_page_made_confidential_is_in_no_answer, a_talk_page_made_confidential_is_in_no_answer, \
          a_deleted_page_is_in_no_answer",
     ),
-    ("entity", "an_entity_made_confidential_is_in_no_answer"),
+    (
+        "entity",
+        "an_entity_made_confidential_is_in_no_answer, a_deleted_entity_is_in_no_answer, \
+         a_hidden_member_of_a_cluster_is_in_no_answer_about_the_others",
+    ),
     ("record", "the_hidden_parts_of_a_record_are_in_no_answer"),
     ("actor", "a_hidden_name_is_in_no_answer"),
     ("namespace", "a_namespace_made_confidential_is_in_no_answer"),
@@ -281,23 +287,18 @@ async fn hidden(
     filled: &Filled,
     markers: &[&'static str],
     tags: &BTreeSet<String>,
+    tenant_tag: TenantTag,
     in_l1: InL1,
 ) -> Reached {
     seen_first(&b.database, markers).await;
-    let reached = outputs_gone(b, filled, markers, tags, Act::Hide, in_l1).await;
-    // Only a hiding of the whole tenant's answers is reached by the tenant's tag, and
-    // `outputs_gone` fails any other that queued it.
-    assert!(reached.from_l1.is_empty(), "{:?}", reached.from_l1);
+    let reached = outputs_gone(b, filled, markers, tags, Act::Hide, tenant_tag, in_l1).await;
     match in_l1 {
-        InL1::Gone | InL1::Kept(_) => {
-            assert!(
-                reached.purged > 0,
-                "no answer that held a marker carried a subject's tag the hiding queued"
-            );
-            assert_eq!(reached.by_tenant, 0);
-        }
+        InL1::Gone => assert!(
+            reached.purged > 0,
+            "no answer that held a marker carried a subject's tag the hiding queued"
+        ),
         InL1::Unreachable(_) => assert!(
-            reached.by_tenant > 0,
+            !reached.by_tenant.is_empty(),
             "no answer that held a marker was reached by the tenant's tag alone, which a \
              hiding of the whole tenant's answers queues"
         ),
@@ -306,38 +307,37 @@ async fn hidden(
     reached
 }
 
-/// What a hiding of a page, of an entity or of a set's members leaves in L1 to its
-/// ceiling (0126 Q18).
-const LEAVES: &[(&str, &str)] = &[(
-    "l1.sug",
-    "the suggestion lists that hold the page's title or the entity's terms: a list's key \
-     names the reader's index, which the restriction moved, so no read asks for it \
-     again, and only an erasure queues the `suggest:` tag that deletes it (03 §9.6 \
-     step 2); it lapses in 60 seconds",
-)];
-
-/// The reads of a worker's outputs: the stored reports, and the update stream.
-const REPORTS: &str = "reports";
-const STREAM: &str = "update-stream";
-/// The answers about an entity that no tag of its hiding reaches, which the battery
-/// lists (`UNPURGED_KNOWN`; 03 §10.3; 0126 A44).
+/// The answers about one subject that hold another entity's label, which are not tagged
+/// with it (03 §10.3): no tag of the hidden entity's own reaches one. A confidential
+/// restriction reaches them by the tenant's tag (0126 A53); an ordinary deletion leaves
+/// them to a proxy's `s-maxage`, as the battery's `UNPURGED_KNOWN` lists.
 const LABEL_READERS: &[&str] = &["GET /wiki/Special:EntityData/{file}", "action=parse"];
 
-/// What a hiding found, exactly: the outputs a read of which still answered with a
-/// marker when the hiding answered and until their worker ran (0126 Q14), and the
-/// answers no queued tag reached. A hiding that stops leaving one, or leaves another,
-/// fails here.
-fn found(reached: &Reached, waiting: &[&'static str], unpurged: &[&'static str]) {
+/// What a hiding found, exactly: the answers only the tenant's tag reached, and those no
+/// queued tag did. A hiding that stops leaving one, or leaves another, fails here: so an
+/// answer about a hidden thing that no longer carries a tag of its own is not passed over
+/// because the tenant's reached it.
+fn found(reached: &Reached, by_tenant: &[&'static str], unpurged: &[&'static str]) {
     assert_eq!(
-        reached.waiting,
-        waiting.iter().copied().collect::<BTreeSet<_>>(),
-        "the outputs still waiting on a worker when the hiding answered"
+        reached
+            .by_tenant
+            .keys()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>(),
+        by_tenant.iter().copied().collect::<BTreeSet<_>>(),
+        "the answers the tenant's tag alone reached"
     );
     assert_eq!(
         reached.known,
         unpurged.iter().copied().collect::<BTreeSet<_>>(),
         "the answers no tag of the hiding reached"
     );
+}
+
+/// The entities that show the item's statement as theirs: the item it is part of, onto
+/// which an inverse rule projects it, and the other member of that one's cluster.
+fn shown_by(p: &Planted) -> [&str; 2] {
+    [&p.whole, marker::LOADED_OPEN]
 }
 
 /// The battery's instance with the fixtures planted open, and the owner in `board`, the
@@ -402,8 +402,8 @@ async fn a_page_made_confidential_is_in_no_answer() {
         },
     )
     .await;
-    let reached = hidden(&b, &filled, PAGE, &tags, InL1::Kept(LEAVES)).await;
-    found(&reached, &[REPORTS], &[]);
+    let reached = hidden(&b, &filled, PAGE, &tags, TenantTag::Queued, InL1::Gone).await;
+    found(&reached, &[], &[]);
     admitted(&mut b, &page_text(&p), SEALED_BODY).await;
 
     // The reader outside the group no longer reads the page, and still fetches the file.
@@ -479,8 +479,8 @@ async fn a_talk_page_made_confidential_is_in_no_answer() {
         queued.contains(&talk_tag) && queued.contains(&thread_tag),
         "a restriction on a thread's home queues the home's tag and the thread's: {queued:?}"
     );
-    let reached = hidden(&b, &filled, THREAD, &tags, InL1::Gone).await;
-    found(&reached, &[REPORTS], &[]);
+    let reached = hidden(&b, &filled, THREAD, &tags, TenantTag::Queued, InL1::Gone).await;
+    found(&reached, &[], &[]);
     let own = b
         .alice
         .rest("GET", &format!("/thread/{}", p.thread), None)
@@ -534,14 +534,16 @@ async fn a_talk_page_taken_with_its_page_is_in_no_answer() {
         queued.contains(&talk_tag) && queued.contains(&thread_tag),
         "a restriction that takes the talk page queues its tag and its thread's: {queued:?}"
     );
-    let reached = hidden(&b, &filled, THREAD, &tags, InL1::Gone).await;
-    found(&reached, &[REPORTS], &[]);
+    let reached = hidden(&b, &filled, THREAD, &tags, TenantTag::Queued, InL1::Gone).await;
+    found(&reached, &[], &[]);
 }
 
 /// 0126 §3; 03 §9.11 step 2, hide, a page deleted: `action=delete` hides a page's texts
 /// and its revisions' summaries from a reader with no account, in every answer, with a tag
 /// queued for each answer that held one; its title stays in the public log, and the
-/// deleted revisions stay in the log and the views, for those who may read them.
+/// deleted revisions stay in the log and the views, for those who may read them. It is
+/// suggested to nobody from when the deletion answers, a list L1 kept before it included
+/// (0126 A52).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deleted_page_is_in_no_answer() {
     if admin_config().is_none() {
@@ -562,6 +564,16 @@ async fn a_deleted_page_is_in_no_answer() {
         "a live page's history, read with no account, holds its revisions' rows: {}",
         got.text
     );
+    let suggest = format!(
+        "/w/rest.php/triplespace/v0/suggest?q={}&language=en",
+        &SEALED_TITLE[..7]
+    );
+    let router = b.alice.router.clone();
+    let suggested = || marker::ask(&router, None, "GET", &suggest, None);
+    // The whole title: the subpage, which the deletion leaves, begins with it.
+    let title = format!("{}\"", SEALED_TITLE.to_lowercase());
+    let got = suggested().await;
+    assert!(got.text.contains(&title), "{}", got.text);
     let filled = fill(&mut b, &p, DELETED).await;
     let tags = tags_of(&b.database, &[], &[p.page]).await;
     marker::hide(
@@ -572,8 +584,11 @@ async fn a_deleted_page_is_in_no_answer() {
         },
     )
     .await;
-    let reached = hidden(&b, &filled, DELETED, &tags, InL1::Kept(LEAVES)).await;
-    found(&reached, &[REPORTS], &[]);
+    let got = suggested().await;
+    assert_eq!(got.status, 200, "{}", got.text);
+    assert!(!got.text.contains(&title), "{}", got.text);
+    let reached = hidden(&b, &filled, DELETED, &tags, TenantTag::Kept, InL1::Gone).await;
+    found(&reached, &[], &[]);
     // 0020 §1 (A26); 16 §4.1: the page's history by its target alone, which passes no gate of
     // a route of its own. The first run of this test found it answering everyone with
     // the deleted revisions' rows, their summaries among them. A reader with no account
@@ -620,6 +635,13 @@ async fn a_deleted_page_is_in_no_answer() {
 /// `PUT /acl/entity/{id}` is in no answer to a reader with no account, the update
 /// stream's stored deltas among them, which held its label before; every answer that held
 /// a text of it carried a tag the restriction queued; the group reads it.
+///
+/// 0126 §2 (A49); 06 §7.2: nor is its ID in an answer about the item its statement is
+/// projected onto, or about the other member of that one's cluster, from when the
+/// restriction answers, with L1 on as with it off; and each of their answers carried a
+/// tag the restriction queued. The answers about others that hold its label, the RDF of
+/// an item that refers to it and the render of a page that links to it, are reached by
+/// the tenant's tag alone (0126 A53).
 #[tokio::test(flavor = "multi_thread")]
 async fn an_entity_made_confidential_is_in_no_answer() {
     if admin_config().is_none() {
@@ -628,22 +650,196 @@ async fn an_entity_made_confidential_is_in_no_answer() {
     }
     let (mut b, p) = planted("hideentity").await;
     let db = direct(&b.database).await;
-    let filled = fill(&mut b, &p, ITEM).await;
+    let filled = fill_withholding(&mut b, &p, ITEM, &p.item, &shown_by(&p)).await;
     assert!(
         filled.exercised.contains("update-stream"),
         "the stream held the item before the restriction: {:?}",
         filled.exercised
     );
-    let tags = tags_of(&b.database, &[&p.item], &[]).await;
+    let tags = tags_of(&b.database, &[&p.item, &p.whole, marker::LOADED_OPEN], &[]).await;
     marker::hide(&mut b.alice, &db, &Hiding::Entity { id: p.item.clone() }).await;
-    let reached = hidden(&b, &filled, ITEM, &tags, InL1::Kept(LEAVES)).await;
-    found(&reached, &[STREAM], LABEL_READERS);
+    let reached = hidden(&b, &filled, ITEM, &tags, TenantTag::Queued, InL1::Gone).await;
+    found(&reached, LABEL_READERS, &[]);
     admitted(
         &mut b,
         &format!("action=wbgetentities&ids={}", p.item),
         ITEM_LABEL,
     )
     .await;
+}
+
+/// 0126 §3; 03 §9.11 step 2, hide, an entity deleted: `action=delete` hides an item from a
+/// reader with no account in every answer, the stream's and those about the items its
+/// statement is projected onto among them, as a confidential restriction does. It is
+/// ordinary and reversible, so it does not queue the tenant's tag (0126 A53): the
+/// answers about others that hold its label stay with a proxy to their `s-maxage`, which
+/// is the ceiling the registry's entry of `cache-l2` says is left.
+///
+/// 0126 A50; 09 §6.2: the first run of this test found three answers that a confidential
+/// item had left and a deleted one had not: its description by `describe` of
+/// `GET /labels`, its label beside the deletion's event in `GET /activity`, and a
+/// suggestion list kept before the deletion.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_entity_is_in_no_answer() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (mut b, p) = planted("hidedeletedentityall").await;
+    let db = direct(&b.database).await;
+    let filled = fill_withholding(&mut b, &p, ITEM, &p.item, &shown_by(&p)).await;
+    let tags = tags_of(&b.database, &[&p.item, &p.whole, marker::LOADED_OPEN], &[]).await;
+    marker::hide(
+        &mut b.alice,
+        &db,
+        &Hiding::Delete {
+            title: format!("Item:{}", p.item),
+        },
+    )
+    .await;
+    let reached = hidden(&b, &filled, ITEM, &tags, TenantTag::Kept, InL1::Gone).await;
+    found(&reached, &[], LABEL_READERS);
+}
+
+/// A local item minted as the same thing as the source's [`marker::LOADED`], with a label
+/// and a description of its own: the two are one cluster, and the answers about the
+/// source's item give the local one's body, which they share (04 §4.4).
+async fn twin_of_loaded(b: &mut Battery) -> String {
+    let t = enc(&b.alice.csrf().await);
+    let data = json!({
+        "labels": {"fr": {"language": "fr", "value": TWIN_LABEL}},
+        "descriptions": {"en": {"language": "en", "value": TWIN_DESC}},
+    });
+    let made = b
+        .alice
+        .api_post(&format!(
+            "action=wbeditentity&new=item&data={}&ts-sameas={}&token={t}",
+            enc(&data.to_string()),
+            marker::LOADED
+        ))
+        .await;
+    drain(&b.database).await;
+    ok(&made)["entity"]["id"]
+        .as_str()
+        .expect("the item minted")
+        .to_string()
+}
+
+/// 0126 §2 (A49); 04 §4.4; 09 §9.7: a member of a cluster that a restriction hides leaves
+/// it, and the other members held what it says in the body they share. The restriction on
+/// a local item takes its label and its description out of every answer about the source's
+/// item it is the same thing as, from when it answers, the stream's among them, and each
+/// of those answers carried a tag it queued.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hidden_member_of_a_cluster_is_in_no_answer_about_the_others() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (mut b, p) = planted("hidemember").await;
+    let db = direct(&b.database).await;
+    let twin = twin_of_loaded(&mut b).await;
+    let markers = [TWIN_LABEL, TWIN_DESC];
+    let filled = fill_about(&mut b, &p, &markers, &[marker::LOADED]).await;
+    let about = format!("entity:{}", marker::LOADED);
+    let shared = filled
+        .seen
+        .iter()
+        .filter(|s| s.tags.contains(&about) && s.held.contains(TWIN_LABEL))
+        .count();
+    assert!(
+        shared >= 3,
+        "each read of the other member held the label before: {shared}"
+    );
+    let tags = tags_of(&b.database, &[&twin, marker::LOADED], &[]).await;
+    marker::hide(&mut b.alice, &db, &Hiding::Entity { id: twin.clone() }).await;
+    let reached = hidden(&b, &filled, &markers, &tags, TenantTag::Queued, InL1::Gone).await;
+    found(&reached, &[], &[]);
+    admitted(
+        &mut b,
+        &format!("action=wbgetentities&ids={twin}"),
+        TWIN_LABEL,
+    )
+    .await;
+}
+
+/// 0126 §2 (A51); 02 §6.3: a restriction written before restrictions withdrew what derived
+/// from their target left the stream's stored deltas of the other member of its cluster
+/// with what it says. The migration begins a new epoch for the tenant: the cursor from
+/// before is refused, no stored delta holds the hidden text, and what is public is read
+/// again. It leaves alone a stream whose tenant restricts no entity and no set.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_from_before_its_restrictions_withdrew_begins_again() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (mut b, _) = planted("hidebefore").await;
+    let db = direct(&b.database).await;
+    let twin = twin_of_loaded(&mut b).await;
+    let migration = triplespace_db::MIGRATIONS
+        .iter()
+        .find(|m| m.name == "0092_stream_hidden")
+        .expect("the migration");
+    let state = || async {
+        let r = db
+            .query_one(
+                "SELECT epoch, horizon, filled FROM ops.tenant_epoch WHERE tenant = $1",
+                &[&TENANT],
+            )
+            .await
+            .unwrap();
+        (r.get::<_, i64>(0), r.get::<_, i64>(1), r.get::<_, bool>(2))
+    };
+    let before = state().await;
+    assert!(before.2, "the stream is on and filled");
+    db.batch_execute(migration.sql).await.unwrap();
+    assert_eq!(state().await, before, "nothing is restricted yet");
+
+    let read = format!(
+        "/w/rest.php/triplespace/v0/updates?from={}%3A{}&limit=1000",
+        before.0, before.1
+    );
+    let router = b.alice.router.clone();
+    let stream = || marker::ask(&router, None, "GET", &read, None);
+    assert!(stream().await.text.contains(&TWIN_LABEL.to_lowercase()));
+    db.batch_execute(&format!(
+        "CREATE TEMP TABLE stored AS SELECT * FROM view.rdf_delta WHERE entity_id = '{}'",
+        marker::LOADED
+    ))
+    .await
+    .unwrap();
+    marker::hide(&mut b.alice, &db, &Hiding::Entity { id: twin }).await;
+    drain(&b.database).await;
+    assert!(!stream().await.text.contains(&TWIN_LABEL.to_lowercase()));
+    // The rows of the other member as a server from before this left them.
+    db.batch_execute(
+        "UPDATE view.rdf_delta d
+            SET deleted = s.deleted, inserted = s.inserted, retracted = s.retracted
+           FROM stored s WHERE s.seq = d.seq",
+    )
+    .await
+    .unwrap();
+    assert!(stream().await.text.contains(&TWIN_LABEL.to_lowercase()));
+
+    db.batch_execute(migration.sql).await.unwrap();
+    assert!(!state().await.2, "a fill is waited for");
+    assert!(!stream().await.text.contains(&TWIN_LABEL.to_lowercase()));
+    drain(&b.database).await;
+    let after = state().await;
+    assert!(after.2 && after.0 > before.0, "a new epoch: {after:?}");
+    assert_eq!(stream().await.status, 410);
+    let held: i64 = db
+        .query_one(
+            "SELECT count(*) FROM view.rdf_delta
+              WHERE position(convert_to($1, 'UTF8') IN inserted) > 0
+                 OR position(convert_to($1, 'UTF8') IN deleted) > 0",
+            &[&TWIN_LABEL],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(held, 0);
 }
 
 /// 0020 §1 (A26); 16 §4.1: an entity's history by its target alone (`GET
@@ -741,6 +937,209 @@ fn rows_of<'a>(v: &'a Value, rev: u64, out: &mut Vec<&'a Value>) {
     }
 }
 
+/// A revision with a hidden part, and how it is read: by `prop=revisions` and by its
+/// record (09 §6.2; 0126 A63).
+struct Read {
+    revid: u64,
+    /// The `rvprop` that asks for the part.
+    props: &'static str,
+    /// The flags `prop=revisions` sets for what is hidden.
+    flags: &'static [&'static str],
+    /// The fields it gives to those the part is left to, and to nobody else.
+    fields: &'static [&'static str],
+    /// The words those fields hold.
+    words: Vec<String>,
+    /// `{partition}/{offset}`.
+    record: String,
+    /// The record's hidden parts, by index.
+    parts: &'static [usize],
+}
+
+impl Read {
+    async fn user(owner: &mut Client, revid: u64) -> Self {
+        Self::of(
+            owner,
+            revid,
+            "ids%7Cuser%7Cuserid",
+            &["userhidden"],
+            &["user", "userid"],
+            &[2],
+        )
+        .await
+        .saying(&[&REV_USER.to_lowercase()])
+    }
+
+    async fn text(owner: &mut Client, revid: u64, words: [&str; 2]) -> Self {
+        Self::of(
+            owner,
+            revid,
+            "ids%7Ccomment%7Cparsedcomment%7Ccontent",
+            &["texthidden", "commenthidden"],
+            &["comment", "parsedcomment", "slots"],
+            &[0, 1, 3],
+        )
+        .await
+        .saying(&words)
+    }
+
+    async fn entity(owner: &mut Client, revid: u64, word: &str) -> Self {
+        Self::of(
+            owner,
+            revid,
+            "ids%7Ccontent",
+            &["texthidden"],
+            &["slots"],
+            &[0],
+        )
+        .await
+        .saying(&[word])
+    }
+
+    async fn of(
+        owner: &mut Client,
+        revid: u64,
+        props: &'static str,
+        flags: &'static [&'static str],
+        fields: &'static [&'static str],
+        parts: &'static [usize],
+    ) -> Self {
+        let (partition, offset) = super::erasure::record_of(owner, revid).await;
+        Self {
+            revid,
+            props,
+            flags,
+            fields,
+            words: Vec::new(),
+            record: format!("{partition}/{offset}"),
+            parts,
+        }
+    }
+
+    fn saying(mut self, words: &[&str]) -> Self {
+        self.words = words.iter().map(|w| w.to_lowercase()).collect();
+        self
+    }
+
+    /// The revision's row in `prop=revisions` and the record, as `c` is answered.
+    async fn ask(&self, c: &mut Client) -> (Reply, Value, Reply) {
+        let uri = format!(
+            "/w/api.php?action=query&prop=revisions&revids={}&rvprop={}&rvslots=main&format=json&formatversion=2",
+            self.revid, self.props
+        );
+        let list = c.send("GET", &uri, None, None, &[]).await;
+        let mut rows = Vec::new();
+        rows_of(&list.body, self.revid, &mut rows);
+        assert_eq!(rows.len(), 1, "{}", list.body);
+        let row = rows[0].clone();
+        let record = c
+            .rest("GET", &format!("/record/{}", self.record), None)
+            .await;
+        assert_eq!(record.status, StatusCode::OK, "{}", record.body);
+        (list, row, record)
+    }
+
+    fn state(record: &Reply, part: usize) -> Option<&str> {
+        record.body["parts"]
+            .as_array()
+            .and_then(|p| p.get(part))
+            .and_then(|p| p["state"].as_str())
+    }
+
+    /// Fails unless `c` is told that the parts are hidden and nothing of them.
+    async fn withheld(&self, c: &mut Client, who: &str) {
+        let (list, row, record) = self.ask(c).await;
+        for flag in self.flags {
+            assert_eq!(row[*flag], true, "{who}: {row}");
+        }
+        for field in self.fields {
+            assert!(row.get(*field).is_none(), "{who}: `{field}` in {row}");
+        }
+        for said in [list.body.to_string(), record.body.to_string()] {
+            let said = said.to_lowercase();
+            for w in &self.words {
+                assert!(!said.contains(w), "{who}: `{w}` in {said}");
+            }
+        }
+        for part in self.parts {
+            let state = Self::state(&record, *part);
+            assert!(
+                matches!(state, None | Some("withheld" | "erased")),
+                "{who}: part {part} is {state:?}: {}",
+                record.body
+            );
+        }
+    }
+
+    /// Fails unless `c` is given the parts, flagged as hidden, in answers no shared cache
+    /// may keep; and unless the record's bytes alone, which cannot say that a part is
+    /// hidden, still withhold it.
+    async fn left(&self, c: &mut Client, who: &str) {
+        let (list, row, record) = self.ask(c).await;
+        for name in self.flags.iter().chain(self.fields) {
+            assert!(row.get(*name).is_some(), "{who}: no `{name}` in {row}");
+        }
+        let said = row.to_string().to_lowercase();
+        for w in &self.words {
+            assert!(said.contains(w), "{who}: no `{w}` in {said}");
+        }
+        if row.get("slots").is_some() {
+            assert_eq!(row["slots"]["main"]["texthidden"], true, "{who}: {row}");
+        }
+        for part in self.parts.iter().filter(|i| {
+            record.body["parts"]
+                .as_array()
+                .is_some_and(|p| **i < p.len())
+        }) {
+            assert_eq!(
+                Self::state(&record, *part),
+                Some("hidden"),
+                "{who}: {}",
+                record.body
+            );
+            assert!(
+                !record.body["parts"][*part]["value"].is_null(),
+                "{who}: {}",
+                record.body
+            );
+        }
+        for (what, r) in [("prop=revisions", &list), ("the record", &record)] {
+            let cache = r
+                .headers
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default();
+            assert!(
+                cache.contains("private")
+                    && !cache.contains("public")
+                    && !cache.contains("s-maxage"),
+                "{who}: {what} is kept by `{cache}`"
+            );
+        }
+        let bytes = c
+            .send(
+                "GET",
+                &format!("{REST}/record/{}", self.record),
+                None,
+                None,
+                &[(header::ACCEPT, "application/cbor")],
+            )
+            .await;
+        assert_eq!(
+            bytes
+                .headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/cbor"),
+            "{who}: {}",
+            bytes.body
+        );
+        let said = bytes.body.to_string().to_lowercase();
+        for w in &self.words {
+            assert!(!said.contains(w), "{who}: `{w}` in the record's bytes");
+        }
+    }
+}
+
 /// The lists that show a revision among the tenant's others, read with no account. An
 /// answer of one names an account for more than one reason, its own creation among them,
 /// so the whole answer says nothing of one revision: its row is read.
@@ -822,6 +1221,135 @@ async fn rows_naming(b: &Battery, rev: u64, name: &str) -> Rows {
     }
 }
 
+/// 0126 §2 (A62); 09 §6.3: a block's reason is the comment of its log event, so hiding that
+/// comment (`action=revisiondelete` with `type=logging`) withholds the reason wherever a
+/// block is told: from `list=blocks`, for a reader with no account and a logged-in one
+/// alike, and from the blocked account's own `uiprop=blockinfo`. Each says that it is
+/// hidden. An administrator, to whose group the hiding leaves it, is still told it, with
+/// the flag; once it is suppressed, only the suppression group is. Who set the block is
+/// the event's user, and is withheld the same way. A part shown again is told again.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn a_hidden_reason_is_told_by_no_read_of_a_block() {
+    // What a reader is told of the block: its reason, who set it, and the two flags.
+    type Told = (Option<String>, Option<String>, bool, bool);
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (_database, app, mut alice) = instance("hidereason").await;
+    let t = enc(&alice.csrf().await);
+    let mut blocked = account(&alice.router, "Blockee", "blockee-secret-1234").await;
+    let mut reader = account(&alice.router, "Reader", "reader-secret-1234").await;
+    let mut sysop = account(&alice.router, "Keeper", "keeper-secret-1234").await;
+    grant(&app, "Alice", "sysop").await;
+    grant(&app, "Alice", "suppress").await;
+    grant(&app, "Keeper", "sysop").await;
+    let mut anon = Client {
+        router: alice.router.clone(),
+        cookie: None,
+    };
+    let r = alice
+        .api_post(&format!(
+            "action=block&user=Blockee&reason={EVENT_REASON}&token={t}"
+        ))
+        .await;
+    let event = ok(&r)["block"]["id"].as_u64().expect("the block's log ID");
+
+    let told = |b: &Value, names: [&str; 4]| -> Told {
+        let text = |k: &str| b[k].as_str().map(str::to_owned);
+        (
+            text(names[0]),
+            text(names[1]),
+            b[names[2]] == true,
+            b[names[3]] == true,
+        )
+    };
+    let listed = async |c: &mut Client| {
+        let r = c.api("action=query&list=blocks&bkusers=Blockee").await;
+        let blocks = r["query"]["blocks"].as_array().cloned().unwrap_or_default();
+        assert_eq!(blocks.len(), 1, "{r}");
+        told(&blocks[0], ["reason", "by", "ts-reason-hidden", "byhidden"])
+    };
+    let own = async |c: &mut Client| {
+        let r = c.api("action=query&meta=userinfo&uiprop=blockinfo").await;
+        let u = &r["query"]["userinfo"];
+        assert_eq!(u["blockid"], event, "{r}");
+        // `uiprop=blockinfo` has no flag for a hidden blocker: it says nothing of one.
+        told(
+            u,
+            [
+                "blockreason",
+                "blockedby",
+                "ts-blockreason-hidden",
+                "blockedbyhidden",
+            ],
+        )
+    };
+    let hide = async |c: &mut Client, what: &str| {
+        let r = c
+            .api_post(&format!(
+                "action=revisiondelete&type=logging&ids={event}&{what}&reason=test&token={t}"
+            ))
+            .await;
+        assert!(r.get("error").is_none(), "{what}: {r}");
+    };
+    let whole: Told = (
+        Some(EVENT_REASON.into()),
+        Some("Alice".into()),
+        false,
+        false,
+    );
+    let flagged: Told = (Some(EVENT_REASON.into()), Some("Alice".into()), true, false);
+    let withheld: Told = (Some(String::new()), Some("Alice".into()), true, false);
+    for c in [&mut anon, &mut reader, &mut sysop, &mut alice] {
+        assert_eq!(listed(c).await, whole, "before");
+    }
+    assert_eq!(own(&mut blocked).await, whole, "before");
+
+    hide(&mut alice, "hide=comment").await;
+    for c in [&mut anon, &mut reader, &mut blocked] {
+        assert_eq!(listed(c).await, withheld, "hidden");
+    }
+    assert_eq!(
+        own(&mut blocked).await,
+        withheld,
+        "hidden, of the blocked account"
+    );
+    for c in [&mut sysop, &mut alice] {
+        assert_eq!(
+            listed(c).await,
+            flagged,
+            "hidden, left to the deletion group"
+        );
+    }
+
+    hide(&mut alice, "hide=user").await;
+    let nobody: Told = (Some(String::new()), None, true, true);
+    let both: Told = (Some(EVENT_REASON.into()), Some("Alice".into()), true, true);
+    for c in [&mut anon, &mut reader] {
+        assert_eq!(listed(c).await, nobody, "who set it is hidden");
+    }
+    assert_eq!(
+        own(&mut blocked).await,
+        (Some(String::new()), None, true, false),
+        "who set it is hidden, of the blocked account"
+    );
+    assert_eq!(listed(&mut sysop).await, both);
+
+    // Suppressed, it is left to the suppression group alone.
+    hide(&mut alice, "hide=comment&suppress=yes").await;
+    assert_eq!(listed(&mut sysop).await, nobody, "suppressed");
+    assert_eq!(listed(&mut anon).await, nobody, "suppressed");
+    assert_eq!(listed(&mut alice).await, both, "suppressed");
+
+    hide(&mut alice, "show=comment%7Cuser&suppress=no").await;
+    for c in [&mut anon, &mut reader, &mut sysop, &mut alice] {
+        assert_eq!(listed(c).await, whole, "shown again");
+    }
+    assert_eq!(own(&mut blocked).await, whole, "shown again");
+}
+
 /// 0126 §3; 03 §9.11 step 2, hide, a record: `action=revisiondelete` hides the summary of
 /// an item's change sets and of a page's revisions, the content of the first change set
 /// and the text of the first revision, the comment of a log event, and the user of a
@@ -835,8 +1363,11 @@ async fn rows_naming(b: &Battery, rev: u64, name: &str) -> Rows {
 /// list's row of the revision does, a read of the account's rows does not hold the
 /// revision and a read of every row but its keeps it (0020 §1 (A27)).
 ///
-/// No read was found that answers a hidden part to the group the hiding leaves it to:
-/// the three tried are held as they answer (0126 Q16).
+/// The group the hiding leaves a part to reads it: `prop=revisions` and
+/// `GET /record/{partition}/{offset}` answer the owner with it, flagged as hidden, in an
+/// answer no shared cache may keep, and answer a reader with no account and a logged-in
+/// one without the right as before. A suppressed part is left to the suppression group
+/// and not to an administrator, and an erased one to nobody (09 §6.2; 0023 §5; 0126 A63).
 ///
 /// And the dumps (09 §9.7; 0118 A6): the registry says a hiding withdraws them, with no
 /// more said (`outputs.toml`, `dumps`), and what is built is narrower, which is held here
@@ -985,7 +1516,7 @@ async fn the_hidden_parts_of_a_record_are_in_no_answer() {
         taken,
         "a hiding that is no suppression withdrew the dump taken before it"
     );
-    let reached = hidden(&b, &filled, &markers, &tags, InL1::Gone).await;
+    let reached = hidden(&b, &filled, &markers, &tags, TenantTag::Kept, InL1::Gone).await;
     found(&reached, &[], &[]);
     let after = open(&b, &user_of).await;
     assert!(
@@ -1030,52 +1561,47 @@ async fn the_hidden_parts_of_a_record_are_in_no_answer() {
         rows.without, 1,
         "every row but the account's leaves out the revision whose user is hidden"
     );
-    // A reader the hiding leaves the parts to: no read was found that answers one. Three
-    // were tried as the owner, who holds the deletion group's rights and `suppress`, and
-    // each withholds from the owner what it withholds from a reader with no account:
-    // `prop=revisions` of the revision whose user is hidden and of the one whose text
-    // and summary are, and the record itself. 0023 §5 gives that group
-    // `prop=deletedrevisions`, which reads deleted pages by title. Whether a read should
-    // answer them is 0126 Q16, and these assertions fail the day one of the three does.
-    // That each part is hidden and not erased is what `hidden` held, the log still
-    // holding it, and what the end of this test holds: shown again, it is answered
-    // again.
-    let own = b.alice.api(&user_of).await;
-    let mut rows = Vec::new();
-    rows_of(&own, last, &mut rows);
-    assert!(
-        rows.len() == 1 && rows[0]["userhidden"] == true && rows[0].get("user").is_none(),
-        "the owner's read of the revision whose user is hidden: {own}"
-    );
+    // Those the hiding leaves the parts to: the owner, who holds the deletion group's
+    // rights and `suppress`, and an administrator. Neither a reader with no account nor a
+    // logged-in one is given anything (`hidden` above sends every read of the former).
+    let mut reader = account(&b.alice.router, "Hidereader", "hidereader-secret-1234").await;
+    let mut sysop = account(&b.alice.router, "Hidesysop", "hidesysop-secret-1234").await;
+    grant(&b.app, "Hidesysop", "sysop").await;
+    let mut anon = Client {
+        router: b.alice.router.clone(),
+        cookie: None,
+    };
+    let user = Read::user(&mut b.alice, last).await;
+    let text = Read::text(&mut b.alice, p.page_first, [FIRST_BODY, SEALED_SUMMARY]).await;
+    let state = Read::entity(&mut b.alice, p.item_first, ITEM_FIRST_LABEL).await;
+    let reads = [&user, &text, &state];
+    for read in reads {
+        read.withheld(&mut anon, "no account").await;
+        read.withheld(&mut reader, "an account without the right")
+            .await;
+        read.left(&mut sysop, "an administrator").await;
+        read.left(&mut b.alice, "the owner").await;
+        read.withheld(&mut anon, "no account, after the owner read it")
+            .await;
+    }
+    // A page of the history, not the one revision, is the same.
     let own = b
         .alice
         .api(&format!(
-            "action=query&prop=revisions&revids={}&rvprop=ids%7Ccomment%7Ccontent&rvslots=main",
-            p.page_first
+            "action=query&prop=revisions&pageids={}&rvprop=ids%7Cuser%7Ccomment%7Ccontent&rvslots=main&rvlimit=50",
+            p.page
         ))
         .await;
-    let mut rows = Vec::new();
-    rows_of(&own, p.page_first, &mut rows);
+    let own = own.to_string();
     assert!(
-        rows.len() == 1
-            && rows[0]["texthidden"] == true
-            && rows[0]["commenthidden"] == true
-            && !own.to_string().contains(FIRST_BODY)
-            && !own.to_string().contains(SEALED_SUMMARY),
-        "the owner's read of the revision whose text and summary are hidden: {own}"
-    );
-    let (partition, offset) = super::erasure::record_of(&mut b.alice, p.page_first).await;
-    let record = format!("/record/{partition}/{offset}");
-    let own = b.alice.rest("GET", &record, None).await;
-    assert_eq!(own.status, StatusCode::OK, "{}", own.body);
-    assert_eq!(own.body["parts"][0]["state"], "withheld", "{}", own.body);
-    assert!(
-        !own.body.to_string().contains(SEALED_SUMMARY),
-        "{}",
-        own.body
+        own.contains(FIRST_BODY) && own.contains(SEALED_SUMMARY),
+        "{own}"
     );
 
-    // 09 §9.7; 0118 A6: a suppression of one of them withdraws the dump.
+    // 09 §9.7; 0118 A6: a suppression of one of them withdraws the dump, and queues the
+    // tenant's tag, which no hiding above did (0126 A53).
+    let db = direct(&b.database).await;
+    let since = purge_mark(&db).await;
     let r = b
         .alice
         .api_post(&format!(
@@ -1089,6 +1615,18 @@ async fn the_hidden_parts_of_a_record_are_in_no_answer() {
         Vec::<String>::new(),
         "a suppression left the dump taken while its record was public"
     );
+    let queued = queued_since(&db, since).await;
+    assert!(
+        queued.contains(&format!("tenant:{TENANT}")) && queued.contains(&page_tag),
+        "a suppression queues the tenant's tag beside its subject's: {queued:?}"
+    );
+    // A suppressed part is the suppression group's: the deletion right alone is not enough.
+    text.withheld(&mut anon, "suppressed, no account").await;
+    text.withheld(&mut reader, "suppressed, an account").await;
+    text.withheld(&mut sysop, "suppressed, an administrator")
+        .await;
+    text.left(&mut b.alice, "suppressed, the suppression group")
+        .await;
     // A hiding is undone by its opposite: the text and the summary are answered again.
     let r = b
         .alice
@@ -1111,7 +1649,114 @@ async fn the_hidden_parts_of_a_record_are_in_no_answer() {
         "a part shown again is answered again: {}",
         again.text
     );
+    // An erased part is gone for everyone, though the hiding still stands.
+    let r = b
+        .alice
+        .rest(
+            "POST",
+            &format!("/record/{}/erase", user.record),
+            Some(json!({"reason": "privacy", "authority": "ticket:1", "parts": ["attestation"], "token": at})),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    user.withheld(&mut b.alice, "erased, the owner").await;
     let _ = std::fs::remove_dir_all(&dumps);
+}
+
+/// What the newest texts of the page, of a file's description and of an interface's
+/// message say, in their words, their links and their categories. [`SEALED_WORD`] is not
+/// here: a read asks for it, and a suggestion list kept in L1 repeats what was asked for.
+const SHOWN: &[&str] = &[
+    SEALED_BODY,
+    SEALED_SECOND,
+    SEALED_WANTED,
+    SEALED_CATEGORY,
+    FILE_TEXT,
+    MESSAGE_BODY,
+];
+
+/// 0126 §2 (A68, A69), §3; 03 §9.11 step 2, hide, the text a page shows: the newest text of
+/// a page, of a file and of an interface's message is hidden by `action=revisiondelete`,
+/// with the page's revision before it, which says the same.
+/// No answer to a reader with no account says it, the title it links to that no page has
+/// and the category it alone names among it, in the reports and the lists of links and
+/// members, nor the message in place of the one the build ships. Every answer that held
+/// one carried a tag the hiding queued: a list and `meta=siteinfo` carry the tenant's
+/// alone, so it is queued. The group the hiding names reads the text at its revision, and
+/// shown again it is everyone's.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_hidden_texts_pages_show_are_in_no_answer() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (mut b, p) = planted("hideshown").await;
+    let t = enc(&b.alice.csrf().await);
+    let db = direct(&b.database).await;
+    // Each page with the revisions that say it, the one whose text it shows last.
+    let held: Vec<(i64, i64)> = db
+        .query(
+            "SELECT p.page_id, r.revid FROM view.page p JOIN view.entity_revision r
+                 ON r.tenant = p.tenant AND r.entity_id = p.page_id::text
+              WHERE p.tenant = $1
+                AND (p.page_id = $2 OR p.ns = 6 AND p.title LIKE $3 || '%'
+                     OR p.ns = 8 AND p.title = 'Ts-new')
+              ORDER BY r.\"offset\"",
+            &[
+                &TENANT,
+                &i64::try_from(p.page).unwrap(),
+                &marker::FILE_TITLE,
+            ],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    let pages: BTreeSet<u64> = held
+        .iter()
+        .map(|(p, _)| u64::try_from(*p).unwrap())
+        .collect();
+    let pages: Vec<u64> = pages.into_iter().collect();
+    assert_eq!((held.len(), pages.len()), (4, 3), "{held:?}");
+    let revs = held
+        .iter()
+        .map(|(_, r)| r.to_string())
+        .collect::<Vec<_>>()
+        .join("%7C");
+    let filled = fill(&mut b, &p, SHOWN).await;
+    let tags = tags_of(&b.database, &[], &pages).await;
+    let hide = |how: &str| {
+        format!(
+            "action=revisiondelete&type=revision&ids={revs}&{how}=content&reason=test&token={t}"
+        )
+    };
+    let r = b.alice.api_post(&hide("hide")).await;
+    assert!(r.get("error").is_none(), "{r}");
+    let reached = hidden(&b, &filled, SHOWN, &tags, TenantTag::Queued, InL1::Gone).await;
+    found(&reached, &[], &[]);
+    let word = format!("action=query&list=search&srnamespace=*&srsearch={SEALED_WORD}");
+    let r = marker::ask(
+        &b.alice.router,
+        None,
+        "GET",
+        &format!("/w/api.php?{word}&format=json&formatversion=2"),
+        None,
+    )
+    .await;
+    assert!(r.text.contains("\"totalhits\":0"), "{}", r.text);
+    let of_page = format!(
+        "action=query&prop=revisions&revids={}&rvprop=content&rvslots=main",
+        held.iter()
+            .rfind(|(id, _)| u64::try_from(*id).ok() == Some(p.page))
+            .unwrap()
+            .1
+    );
+    admitted(&mut b, &of_page, SEALED_BODY).await;
+    let r = b.alice.api_post(&hide("show")).await;
+    assert!(r.get("error").is_none(), "{r}");
+    let again = open(&b, &page_text(&p)).await;
+    assert!(again.text.contains(SEALED_BODY), "{}", again.text);
 }
 
 /// 0126 §3; 03 §9.11 step 2, hide, an actor: `action=block` with `hidename` writes an ACL
@@ -1188,12 +1833,13 @@ async fn a_hidden_name_is_in_no_answer() {
         &filled,
         &[HIDE_USER],
         &BTreeSet::new(),
+        TenantTag::Queued,
         InL1::Unreachable(
             "a name is taken out of a value when it is read, and an actor's tag deletes no key",
         ),
     )
     .await;
-    found(&reached, &[], &[]);
+    assert!(reached.known.is_empty(), "{:?}", reached.known);
     let got = open(&b, &by_key).await;
     assert!(
         !got.text.contains(&name),
@@ -1237,10 +1883,11 @@ async fn a_namespace_made_confidential_is_in_no_answer() {
         &filled,
         PAGE,
         &tags,
+        TenantTag::Queued,
         InL1::Unreachable("a namespace's restriction moves the tenant's visibility epoch"),
     )
     .await;
-    found(&reached, &[REPORTS], &[]);
+    assert!(reached.known.is_empty(), "{:?}", reached.known);
     admitted(&mut b, &page_text(&p), SEALED_BODY).await;
 }
 
@@ -1281,10 +1928,11 @@ async fn a_wiki_made_private_is_in_no_answer() {
         &filled,
         &markers,
         &BTreeSet::new(),
+        TenantTag::Queued,
         InL1::Unreachable("the tenant's restriction moves its visibility epoch"),
     )
     .await;
-    found(&reached, &[], &[]);
+    assert!(reached.known.is_empty(), "{:?}", reached.known);
     admitted(
         &mut b,
         &format!("action=wbgetentities&ids={}", p.item),
@@ -1301,7 +1949,8 @@ async fn a_wiki_made_private_is_in_no_answer() {
 ///
 /// 0127 §2 (A14): a set's restriction queues, for each member, what the member's own
 /// would: the page an entity is filed under, and the subpages and threads a page
-/// encloses.
+/// encloses. And 0126 §2 (A49): the item's ID leaves the answers about the item its
+/// statement is projected onto, as its own restriction takes it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_set_made_confidential_is_in_no_answer() {
     if admin_config().is_none() {
@@ -1311,8 +1960,13 @@ async fn a_set_made_confidential_is_in_no_answer() {
     let (mut b, p) = planted("hideset").await;
     let db = direct(&b.database).await;
     let markers: Vec<&'static str> = PAGE.iter().chain(ITEM).copied().collect();
-    let filled = fill(&mut b, &p, &markers).await;
-    let tags = tags_of(&b.database, &[&p.item], &[p.page, p.sub]).await;
+    let filled = fill_withholding(&mut b, &p, &markers, &p.item, &shown_by(&p)).await;
+    let tags = tags_of(
+        &b.database,
+        &[&p.item, &p.whole, marker::LOADED_OPEN],
+        &[p.page, p.sub],
+    )
+    .await;
     marker::hide(
         &mut b.alice,
         &db,
@@ -1322,8 +1976,8 @@ async fn a_set_made_confidential_is_in_no_answer() {
         },
     )
     .await;
-    let reached = hidden(&b, &filled, &markers, &tags, InL1::Kept(LEAVES)).await;
-    found(&reached, &[REPORTS, STREAM], LABEL_READERS);
+    let reached = hidden(&b, &filled, &markers, &tags, TenantTag::Queued, InL1::Gone).await;
+    found(&reached, LABEL_READERS, &[]);
     admitted(&mut b, &page_text(&p), SEALED_BODY).await;
     admitted(
         &mut b,

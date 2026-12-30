@@ -145,10 +145,11 @@ async fn changed(cx: &PgCx, tenant: &str, kind: &str, code: &str) -> Result<(), 
     crate::common::l0_changed(cx, "registry", tenant).await
 }
 
-/// Brings the entry of a config record whose content was just erased to what a rebuild
-/// leaves: the newest record of its key that still has its content is the entry, and with
-/// none left there is no entry (03 §9.10; 0126 A29). The erasure's handler for
-/// `view.registry`, called in its unit of work.
+/// Brings the entry of a config record whose content or attestation was just erased to
+/// what a rebuild leaves: the newest record of its key that still has its content is the
+/// entry, with who set it where its attestation still says (0126 A66), and with none left
+/// there is no entry (03 §9.10; 0126 A29). The erasure's handler for `view.registry`,
+/// called in its unit of work.
 ///
 /// # Errors
 ///

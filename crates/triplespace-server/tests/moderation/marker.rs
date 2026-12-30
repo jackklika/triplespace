@@ -61,7 +61,7 @@ pub(super) const HIDDEN_USER: &str = "Hiddenuser8852";
 const RESERVED_TITLE: &str = "Reservedtitle8853";
 pub(super) const SEALED_SECOND: &str = "sealedsecond8855";
 pub(super) const SEALED_CATEGORY: &str = "Sealedcat8856";
-const MESSAGE_BODY: &str = "messagebody8857";
+pub(super) const MESSAGE_BODY: &str = "messagebody8857";
 const SET_NAME: &str = "Setname8854";
 const BLOCK_REASON: &str = "blockreason8858";
 pub(super) const SEALED_WANTED: &str = "Sealedwanted8863";
@@ -74,7 +74,7 @@ const SET_ITEM_LABEL: &str = "setitemlabel8869";
 const LISTED_TITLE: &str = "Listedtitle8870";
 const UNNAMED_LABEL: &str = "unnamedlabel8871";
 const MAIN_TITLE: &str = "Sealedmain8872";
-const LOADED_LABEL: &str = "loadedlabel8873";
+pub(super) const LOADED_LABEL: &str = "loadedlabel8873";
 /// The confidential item's identifier: what `GET /identifiers` is asked for. A request
 /// carries it, so it is not looked for; the item's ID in the answer is.
 const SEALED_KEY: &str = "sealedkey8874";
@@ -161,9 +161,9 @@ pub(super) const SEALED: &[&str] = &[
 /// loaded source: numbers of eight digits, which nothing else in an answer is.
 const ITEM_FLOOR: u64 = 71_000_000;
 const PAGE_FLOOR: u64 = 72_000_000;
-const LOADED: &str = "lb:Q73000001";
+pub(super) const LOADED: &str = "lb:Q73000001";
 /// The source's other item, which every reader may read.
-const LOADED_OPEN: &str = "lb:Q73000002";
+pub(super) const LOADED_OPEN: &str = "lb:Q73000002";
 
 /// Tokens of ordinary content, which an outsider of a private tenant is not sent either.
 const OPEN_BODY: &str = "openbody8861";
@@ -472,7 +472,7 @@ fn unescaped(text: &str) -> String {
 }
 
 /// Whether `text` holds `id` whole: with no letter or digit on either side of it.
-fn holds_id(text: &str, id: &str) -> bool {
+pub(super) fn holds_id(text: &str, id: &str) -> bool {
     let b = text.as_bytes();
     text.match_indices(id).any(|(at, m)| {
         let edge = |c: Option<&u8>| !c.is_some_and(u8::is_ascii_alphanumeric);
@@ -2254,10 +2254,12 @@ pub(super) async fn plant_open(
         .await;
     assert!(paired.get("error").is_none(), "{paired}");
     bind(database, "inverse-property", &inverse).await;
+    // The same thing as an open item of the loaded source, whose fused body therefore says
+    // what is projected onto this one.
     let whole = id_of(
         &alice
             .api_post(&format!(
-                "action=wbeditentity&new=item&data={}&token={t}",
+                "action=wbeditentity&new=item&data={}&ts-sameas={LOADED_OPEN}&token={t}",
                 enc(&json!({"labels": {"en": {"language": "en", "value": "A whole"}}}).to_string())
             ))
             .await,
@@ -2769,13 +2771,25 @@ pub(super) async fn exports(
 /// projection keeps no row for, and rows of `view.entity_source` that the mirror's status
 /// counts.
 pub(super) async fn loaded_source(database: &str) {
-    use triplespace_cli::{source, sync};
+    declare_source(database, TENANT).await;
+    load_source(
+        database,
+        TENANT,
+        "marker",
+        &[(LOADED, LOADED_LABEL), (LOADED_OPEN, "An open loaded item")],
+    )
+    .await;
+}
+
+/// Declares the entity source `lb` on `tenant` (0078 §1).
+pub(super) async fn declare_source(database: &str, tenant: &str) {
+    use triplespace_cli::source;
     source::run(source::SourceCommand::Add(source::Add {
         which: source::Which {
             at: source::At {
                 key_file: super::key_file(database),
                 database: database.to_string(),
-                tenant: TENANT.into(),
+                tenant: tenant.into(),
             },
             name: "lb".into(),
             reason: "the marker test".into(),
@@ -2792,29 +2806,38 @@ pub(super) async fn loaded_source(database: &str) {
     }))
     .await
     .expect("source add");
-    let item = |id: &str, label: &str| {
-        json!({"type": "item", "id": id.trim_start_matches("lb:"),
-            "labels": {"en": {"language": "en", "value": label}},
-            "descriptions": {}, "aliases": {}, "claims": {}, "sitelinks": {}})
-        .to_string()
-    };
-    let dump = std::env::temp_dir().join(format!("ts-marker-{}.json", std::process::id()));
-    std::fs::write(
-        &dump,
-        format!(
-            "[\n{},\n{}\n]\n",
-            item(LOADED, LOADED_LABEL),
-            item(LOADED_OPEN, "An open loaded item")
-        ),
-    )
-    .unwrap();
+}
+
+/// Loads the source `lb` of `tenant` from a dump that holds `items`, each an ID and its
+/// English label, as `version` (0078 §4).
+pub(super) async fn load_source(
+    database: &str,
+    tenant: &str,
+    version: &str,
+    items: &[(&str, &str)],
+) {
+    use triplespace_cli::sync;
+    let lines: Vec<String> = items
+        .iter()
+        .map(|(id, label)| {
+            json!({"type": "item", "id": id.trim_start_matches("lb:"),
+                "labels": {"en": {"language": "en", "value": label}},
+                "descriptions": {}, "aliases": {}, "claims": {}, "sitelinks": {}})
+            .to_string()
+        })
+        .collect();
+    // In the instance's own directory: the tests of this binary run together, and each
+    // load removes its dump.
+    let dump =
+        super::key_file(database).with_file_name(format!("marker-dump-{tenant}-{version}.json"));
+    std::fs::write(&dump, format!("[\n{}\n]\n", lines.join(",\n"))).unwrap();
     // A source's load runs as an account of its tenant (01 §1.4; 08 §8.1).
     let owner: String = triplespace_cli::common::connect(database)
         .await
         .unwrap()
         .query_one(
             "SELECT actor_key FROM view.membership WHERE tenant = $1 AND \"group\" = 'owner' ORDER BY actor_key LIMIT 1",
-            &[&TENANT],
+            &[&tenant],
         )
         .await
         .unwrap()
@@ -2823,10 +2846,10 @@ pub(super) async fn loaded_source(database: &str) {
         job_id: None,
         database: database.to_string(),
         provider: None,
-        tenant: Some(TENANT.into()),
+        tenant: Some(tenant.into()),
         source: Some("lb".into()),
         dump: Some(dump.clone()),
-        version: Some("marker".into()),
+        version: Some(version.into()),
         snapshot: false,
         threshold: 100,
         batch: 50,

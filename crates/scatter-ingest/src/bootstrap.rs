@@ -24,6 +24,13 @@
 //! the partition's next offset and commits only after every earlier block has committed, so
 //! what has committed is always a prefix of whole blocks, as with one block at a time.
 //!
+//! Others may write the partition while a load runs, and a takedown must not wait for its
+//! end (0126 A71; 0013 A132). A block holds the partition, beside the load's other blocks,
+//! before it is given its offsets; whoever locks it waits for the blocks in flight and the
+//! blocks after them for it. Each block then reads what was written since the last one, goes
+//! on from there, and leaves out the entities that are held (01 §5.4) and those another
+//! writer wrote, in one query for the block.
+//!
 //! A block's commit does not wait for the disk ([`IngestStore::commit_waits_for_disk`];
 //! 0013 A72): a crash loses at most the last blocks committed, which the rerun loads
 //! again; the last unit, which finishes the job, waits, and so makes the whole load
@@ -63,7 +70,7 @@ use scatter_wikibase_model::hash::{HashMismatches, Hasher};
 use scatter_wikibase_model::id::EntityId;
 
 use crate::IngestError;
-use crate::job::{Counts, Job, Reject};
+use crate::job::{Counts, Job};
 use crate::store::IngestStore;
 use crate::sync::{SyncItem, SyncOutcome};
 use crate::write::{Attestation, PAYLOAD_CHANGESET};
@@ -362,7 +369,9 @@ where
                 Ok(Some(entry)) => {
                     block.push(entry);
                     if block.len() >= batch {
-                        writer.dispatch(std::mem::take(&mut block)).await?;
+                        writer
+                            .dispatch(&mut tally, std::mem::take(&mut block))
+                            .await?;
                     }
                 }
                 Ok(None) => {}
@@ -376,13 +385,14 @@ where
                 Err(e) => return Err(e),
             }
         }
-        writer.dispatch(block).await?;
+        writer.dispatch(&mut tally, block).await?;
         writer.finish().await?;
         store.begin().await?
     } else {
         let mut cx = cx;
         let mut block = Vec::with_capacity(batch);
         let mut blocks = 0u64;
+        let mut end = 0;
         for prepared in items(prepare) {
             let taken = match tally.take(&mut job, prepared?) {
                 Err(e @ IngestError::HashMismatch { .. }) => {
@@ -398,6 +408,8 @@ where
                         pipeline,
                         &mut cx,
                         partition,
+                        &mut end,
+                        &mut tally,
                         std::mem::take(&mut block),
                     )
                     .await?;
@@ -416,12 +428,22 @@ where
                 }
             }
         }
-        write_block(store, pipeline, &mut cx, partition, block).await?;
+        write_block(
+            store, pipeline, &mut cx, partition, &mut end, &mut tally, block,
+        )
+        .await?;
         cx
     };
     // The last unit waits for the disk, and with it every block committed before it.
     let mut cx = cx;
     store.commit_waits_for_disk(&mut cx, true).await?;
+    // What it refused is in no block, and so is asked for here.
+    let key_of = |upstream: &str| {
+        let id = registry.from_upstream(provider, upstream).ok()?;
+        EntityId::parse(&id.to_string()).ok()
+    };
+    job.forget_held(store, &mut cx, partition, key_of, &mut tally.counts)
+        .await?;
     job.finish(
         store,
         pipeline,
@@ -439,11 +461,13 @@ where
     })
 }
 
-/// A load's counts and rejects, kept as the prepared items arrive in dump order.
+/// A load's counts and rejects, kept as the prepared items arrive in dump order, and the
+/// subjects others have written since it began.
 #[derive(Default)]
 struct Tally {
     counts: Counts,
     rejected_line: usize,
+    others: BTreeSet<String>,
 }
 
 /// A record to write: its draft, its body's commitment, and whether it is a `put`.
@@ -474,11 +498,7 @@ impl Tally {
             } => {
                 self.counts.rejected += 1;
                 self.rejected_line += 1;
-                job.reject(Reject {
-                    line: self.rejected_line,
-                    match_key: None,
-                    reason: format!("{upstream_id}: {reason}"),
-                });
+                job.refuse(self.rejected_line, &upstream_id, &reason);
                 Ok(None)
             }
             Prepared::Unchanged => {
@@ -487,21 +507,93 @@ impl Tally {
             }
         }
     }
+
+    /// The records of a block to write: not one of a held key, nor one of a key another
+    /// writer wrote since the load began, whose state was read upstream after the dump was
+    /// made. Those are counted unchanged, as a sync counts them.
+    fn kept(&mut self, block: Vec<Entry>, beside: Beside) -> Vec<Entry> {
+        let Beside { written, held, .. } = beside;
+        self.others.extend(written);
+        if held.is_empty() && self.others.is_empty() {
+            return block;
+        }
+        let left_out = |(draft, _, _): &Entry| {
+            draft
+                .key
+                .as_ref()
+                .is_some_and(|k| held.contains(k) || self.others.contains(k))
+        };
+        let (gone, kept): (Vec<_>, Vec<_>) = block.into_iter().partition(left_out);
+        for (_, _, put) in gone {
+            if put {
+                self.counts.created -= 1;
+            } else {
+                self.counts.other -= 1;
+            }
+            self.counts.unchanged += 1;
+        }
+        kept
+    }
+}
+
+/// What a block finds beside the load, once it holds the partition (0013 §9, A132).
+struct Beside {
+    /// How many records the partition holds.
+    size: u64,
+    /// The keys others have written since the load's last block.
+    written: Vec<String>,
+    /// Which of the block's keys are held (01 §5.4).
+    held: BTreeSet<String>,
+}
+
+/// Reads [`Beside`] for a block that names `keys`, `end` being the offset after the load's
+/// last record: nothing lies past it but what others wrote.
+async fn beside<S: IngestStore>(
+    store: &S,
+    cx: &mut S::Cx,
+    partition: u64,
+    end: u64,
+    keys: &[String],
+) -> Result<Beside, IngestError> {
+    let size = store.partition_size(cx, partition).await?;
+    let mut written = Vec::new();
+    for offset in end..size {
+        if let Some(record) = store.read(cx, partition, offset).await? {
+            written.extend(record.header().key.clone());
+        }
+    }
+    Ok(Beside {
+        size,
+        written,
+        held: store.held(cx, partition, keys).await?,
+    })
 }
 
 /// Gives a block its page IDs from one reservation, appends it, and runs the synchronous
 /// projections over the block ([`Pipeline::apply_inline_many`]): set-based where a
-/// projection has a form for it, record by record otherwise.
+/// projection has a form for it, record by record otherwise. `end` is the offset after the
+/// load's last record, before and after.
 async fn write_block<S: IngestStore>(
     store: &S,
     pipeline: &Pipeline<S>,
     cx: &mut S::Cx,
     partition: u64,
+    end: &mut u64,
+    tally: &mut Tally,
     block: Vec<Entry>,
 ) -> Result<(), IngestError> {
     if block.is_empty() {
         return Ok(());
     }
+    store.lock_partition(cx, partition).await?;
+    let keys: Vec<String> = block.iter().filter_map(|(d, _, _)| d.key.clone()).collect();
+    let found = beside(store, cx, partition, *end, &keys).await?;
+    *end = found.size;
+    let block = tally.kept(block, found);
+    if block.is_empty() {
+        return Ok(());
+    }
+    *end += block.len() as u64;
     let wanted = block.iter().filter(|(d, _, _)| d.page_id.is_none()).count();
     let mut pages = if wanted == 0 {
         Vec::new()
@@ -549,6 +641,10 @@ type Flight<'a> = Pin<Box<dyn Future<Output = Result<(), IngestError>> + Send + 
 /// can see is a prefix of whole blocks. The blocks in flight are driven by the
 /// coordinator's own task, polled between the items it takes, so no runtime is named.
 ///
+/// Each block holds the partition beside the others before it is given its offsets (0013
+/// A132), so another writer's records come after every block in flight and before the next,
+/// which goes on from them.
+///
 /// Two blocks in flight never name the same subject, and a block with anything but a
 /// `put` waits for every earlier block: a block's projections read what earlier blocks
 /// wrote about its subjects, which they could not see before those commit, and a later
@@ -562,6 +658,8 @@ struct Writers<'a, S: IngestStore> {
     limit: usize,
     frontier: Frontier,
     next_offset: u64,
+    /// Whether another writer's records are the last before the next block.
+    after_others: bool,
     /// Blocks dispatched so far, the next block's index.
     dispatched: u64,
     /// How many blocks, in order, have committed; and whether one has failed.
@@ -591,6 +689,7 @@ where
             limit: writers,
             frontier: Frontier::new(),
             next_offset: 0,
+            after_others: false,
             dispatched: 0,
             order: Arc::default(),
             inflight: Vec::new(),
@@ -673,6 +772,32 @@ where
         out
     }
 
+    /// Begins a block's unit of work, holding the partition beside the blocks in flight, and
+    /// takes up the offsets and the tree where another writer left them. The blocks in
+    /// flight keep moving: a writer that waits for them is one this waits for.
+    async fn begin(&mut self, keys: Vec<String>) -> Result<(S::Cx, Beside), IngestError> {
+        let (store, partition, end) = (self.store, self.partition, self.next_offset);
+        let (cx, found, frontier) = self
+            .alongside(async move {
+                let mut c = store.begin().await?;
+                store.share_partition(&mut c, partition).await?;
+                let found = beside(store, &mut c, partition, end, &keys).await?;
+                let frontier = if found.size > end {
+                    Some(store.frontier(&mut c, partition, found.size).await?)
+                } else {
+                    None
+                };
+                Ok((c, found, frontier))
+            })
+            .await?;
+        if let Some(frontier) = frontier {
+            self.frontier = frontier;
+            self.next_offset = found.size;
+            self.after_others = true;
+        }
+        Ok((cx, found))
+    }
+
     /// Page IDs from the sequence for the block's records whose content carries none
     /// (0015 A64), reserved while the blocks in flight go on.
     async fn reserve_pages(
@@ -695,9 +820,34 @@ where
         Ok(pages.into_iter())
     }
 
-    /// Seals a block at the next offsets, folds its leaves into the frontier, and sets its
-    /// unit of work going once fewer than `limit` blocks are in flight.
-    async fn dispatch(&mut self, block: Vec<Entry>) -> Result<(), IngestError> {
+    /// Seals a block's records at the next offsets and folds their leaves into the frontier:
+    /// the records, and the tree nodes they complete.
+    fn seal(
+        &mut self,
+        block: Vec<Entry>,
+        mut pages: impl Iterator<Item = u64>,
+    ) -> (Vec<Record>, Vec<(u32, u64, Hash)>) {
+        let records: Vec<Record> = block
+            .into_iter()
+            .zip(self.next_offset..)
+            .map(|((mut draft, commitment, _), offset)| {
+                if draft.page_id.is_none() {
+                    draft.page_id = pages.next();
+                }
+                draft.seal_committed(self.partition, offset, commitment)
+            })
+            .collect();
+        let mut nodes = Vec::with_capacity(records.len() * 2);
+        for r in &records {
+            nodes.extend(self.frontier.push_leaf_completing(r.leaf()));
+        }
+        self.next_offset += records.len() as u64;
+        (records, nodes)
+    }
+
+    /// Seals a block at the next offsets and sets its unit of work going, once fewer than
+    /// `limit` blocks are in flight.
+    async fn dispatch(&mut self, tally: &mut Tally, block: Vec<Entry>) -> Result<(), IngestError> {
         if block.is_empty() {
             return Ok(());
         }
@@ -705,40 +855,39 @@ where
             block.iter().filter_map(|(d, _, _)| d.key.clone()).collect();
         let alone = waits_for_earlier(&block, &subjects, self.inflight.iter().map(|(_, s)| s));
         self.drain(if alone { 0 } else { self.limit - 1 }).await?;
-        let mut pages = self.reserve_pages(&block).await?;
+        let pages = self.reserve_pages(&block).await?;
+        let (mut c, found) = self.begin(subjects.iter().cloned().collect()).await?;
+        let block = tally.kept(block, found);
         let store = self.store;
+        if block.is_empty() {
+            return Ok(store.rollback(c).await?);
+        }
         let partition = self.partition;
         let start = self.next_offset;
-        let records: Vec<Record> = block
-            .into_iter()
-            .zip(start..)
-            .map(|((mut draft, commitment, _), offset)| {
-                if draft.page_id.is_none() {
-                    draft.page_id = pages.next();
-                }
-                draft.seal_committed(partition, offset, commitment)
-            })
-            .collect();
-        let mut nodes = Vec::with_capacity(records.len() * 2);
-        for r in &records {
-            nodes.extend(self.frontier.push_leaf_completing(r.leaf()));
-        }
-        let end = start + records.len() as u64;
-        self.next_offset = end;
+        let (records, nodes) = self.seal(block, pages);
+        let end = self.next_offset;
         let index = self.dispatched;
         self.dispatched += 1;
         let pipeline = self.pipeline;
         let order = Arc::clone(&self.order);
+        let after_others = std::mem::take(&mut self.after_others);
         let flight: Flight<'a> = Box::pin(async move {
-            let mut c = store.begin().await?;
             let written = async {
                 store.commit_waits_for_disk(&mut c, false).await?;
                 store
                     .write_sealed(&mut c, partition, &records, &nodes)
                     .await?;
-                pipeline
-                    .apply_loaded_many(store, &mut c, &records, Budget::NONE)
-                    .await?;
+                // What another writer's records left to compose after their commit is
+                // composed here first, or the positions this block sets would pass over it.
+                if after_others {
+                    pipeline
+                        .apply_inline_many(store, &mut c, &records, Budget::NONE)
+                        .await?;
+                } else {
+                    pipeline
+                        .apply_loaded_many(store, &mut c, &records, Budget::NONE)
+                        .await?;
+                }
                 // The blocks before this one commit first, or one of them fails.
                 std::future::poll_fn(|_| {
                     if order.failed.load(Ordering::SeqCst)

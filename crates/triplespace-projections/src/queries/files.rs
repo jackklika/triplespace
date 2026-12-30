@@ -125,6 +125,25 @@ pub async fn versions<C: PgClient>(
         .collect())
 }
 
+/// Whether a version's bytes may still be made the current ones again: neither hidden nor
+/// erased (12 §4.1; 0126 A67). Call it in the unit of work that writes the record, after
+/// the lock on the `pages` partition, as [`super::entities::to_put_back`] is called: an
+/// erasure waits for that lock and a hiding for the row this locks.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn may_put_back(cx: &crate::PgCx, version: &Version) -> Result<bool, Error> {
+    Ok(cx
+        .query_opt(
+            "SELECT visibility FROM view.file_version
+              WHERE partition = $1 AND \"offset\" = $2 AND sha256 IS NOT NULL FOR SHARE",
+            &[&version.partition, &version.offset],
+        )
+        .await?
+        .is_some_and(|r| r.get::<_, i16>(0) & crate::activity::visibility::CONTENT == 0))
+}
+
 /// The tenant's versions with these bytes, newest first: what the `duplicate` warnings
 /// and `prop=duplicatefiles` read, which name only the tenant's own files (12 §2).
 ///

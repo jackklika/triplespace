@@ -11,6 +11,7 @@ use serde_json::Value;
 use tokio_postgres::Error;
 
 use crate::acl_read::Viewer;
+use crate::common::Partitions;
 use crate::shown::ShownActor;
 
 /// A job's record as a reader is shown it.
@@ -110,9 +111,56 @@ fn job_of(
     }
 }
 
-/// The rows as `viewer` is shown them: each with its account as the viewer may see it, and
-/// as the reader's own where its key is `own`.
-async fn shown<C: PgClient>(
+/// Those of the tenant's jobs `ids` whose start has its comment hidden: a moderator hid it,
+/// or it is erased. It says why the job is run, and the job's row, and its row of the queue
+/// while it waits or runs, hold it among the parameters, so a reader of either is given it
+/// ([`withhold_reason`]) no more than a reader of the log is given another event's hidden
+/// comment (09 §6.2). A job that has not started has no such event.
+///
+/// 0126 §2 (A60, A73).
+///
+/// # Errors
+///
+/// The database's.
+pub async fn unexplained<C: Partitions>(
+    client: &C,
+    tenant: &str,
+    ids: &[i64],
+) -> Result<std::collections::BTreeSet<i64>, String> {
+    let Some(log) = crate::common::partition_of(client, tenant, "log").await? else {
+        return Ok(std::collections::BTreeSet::new());
+    };
+    Ok(client
+        .query(
+            "SELECT j.job_id FROM view.job j
+             JOIN view.activity a ON a.tenant = j.tenant AND a.partition = $2
+              AND a.\"offset\" = j.start_offset
+             WHERE j.tenant = $1 AND j.job_id = ANY($3) AND a.visibility & $4 <> 0",
+            &[
+                &tenant,
+                &scatter_log_postgres::ids::partition_to_db(log),
+                &ids,
+                &crate::activity::visibility::COMMENT,
+            ],
+        )
+        .await
+        .map_err(|e| crate::common::describe(&e))?
+        .iter()
+        .map(|r| r.get(0))
+        .collect())
+}
+
+/// Takes why a job of `mode` is run out of its parameters ([`unexplained`]).
+pub fn withhold_reason(params: &mut serde_json::Value, mode: Option<&str>) {
+    if let Some(params) = params.as_object_mut() {
+        params.remove(crate::jobs::why(mode));
+    }
+}
+
+/// The rows as `viewer` is shown them: each with its account as the viewer may see it, as
+/// the reader's own where its key is `own`, and without why it was run where that is
+/// hidden ([`unexplained`]).
+async fn shown<C: Partitions>(
     client: &C,
     viewer: &Viewer,
     own: Option<&str>,
@@ -129,6 +177,8 @@ async fn shown<C: PgClient>(
     keys.sort();
     keys.dedup();
     let actors = viewer.actors(client, &keys).await?;
+    let ids: Vec<i64> = rows.iter().map(|r| r.get(0)).collect();
+    let unexplained = unexplained(client, &viewer.tenant, &ids).await?;
     let shown = |key: &str| actors.get(key).cloned().unwrap_or_else(ShownActor::hidden);
     Ok(rows
         .iter()
@@ -136,13 +186,17 @@ async fn shown<C: PgClient>(
             let key = key_of(r);
             let operator = operator_of(r).map(|o| shown(&o));
             let requested_by = r.get::<_, Option<String>>(2).map(|k| shown(&k));
-            job_of(
+            let mut job = job_of(
                 r,
                 shown(&key),
                 own == Some(key.as_str()),
                 operator,
                 requested_by,
-            )
+            );
+            if unexplained.contains(&job.job_id) {
+                withhold_reason(&mut job.params, job.mode.as_deref());
+            }
+            job
         })
         .collect())
 }
@@ -153,7 +207,7 @@ async fn shown<C: PgClient>(
 /// # Errors
 ///
 /// The database's.
-pub async fn list<C: PgClient>(
+pub async fn list<C: Partitions>(
     client: &C,
     viewer: &Viewer,
     own: Option<&str>,
@@ -181,7 +235,7 @@ pub async fn list<C: PgClient>(
 /// # Errors
 ///
 /// The database's.
-pub async fn get<C: PgClient>(
+pub async fn get<C: Partitions>(
     client: &C,
     viewer: &Viewer,
     own: Option<&str>,

@@ -12,6 +12,7 @@ use scatter_wikibase_changeset::Retention;
 use tokio_postgres::Error;
 
 use crate::acl_read::{Hidden, held_in};
+use crate::activity::visibility;
 use crate::common::{describe, parse_surrogate_key, surrogate_key};
 use crate::revision_state::decode;
 
@@ -974,81 +975,134 @@ pub async fn keyed_surrogate<C: PgClient>(
         .map(|r| r.get(0)))
 }
 
-/// The state a key held before a record: the newest stored state of the key below
-/// `offset` (`view.entity_revision`), a page's text among them. A revert's read of its
-/// target. `None` where the text is not held, erased or withheld, rather than one before
-/// it (0006 A78).
+/// Which of a key's states an act writes again ([`to_put_back`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Earlier {
+    /// The state the record at this offset left: a rollback's.
+    At(i64),
+    /// The state before the record at this offset: a revert's.
+    Before(i64),
+    /// The newest: what an act compares or adds to.
+    Newest,
+}
+
+/// A stored state as an act that writes it again finds it ([`to_put_back`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PutBack {
+    /// The key has no state there: nothing was written under it by then.
+    Absent,
+    /// The state there is not held: a page's text that is erased, or that its source
+    /// withheld (0006 A78).
+    NotHeld,
+    /// It is held and hidden, on the revision or on the record that holds a move's text
+    /// (09 §6.3): nobody writes it again, one who may read it among them (0126 A67).
+    Hidden,
+    /// It is held and shown: an encoded entity state, or a page's text.
+    Shown(Vec<u8>),
+}
+
+/// A state of a key that an act means to write again as a new record: a rollback, a job's
+/// revert, an import that puts a page's own revision back in front of older ones, an edit
+/// that adds to a page's text (0126 A67). A state of an entity whose change set is erased
+/// is folded without it (01 §5.3), so what is found there is the state that is left.
+///
+/// Call it in the unit of work that writes the record, after the lock on the partition:
+/// an erasure takes that lock, so it is over or waits for the caller, and a hiding, which
+/// does not, is over or waits for the rows this locks, the state's own and that of the
+/// record that holds a move's text. Read before the lock, the state could be one erased or
+/// hidden by the time it is written.
 ///
 /// # Errors
 ///
 /// The database's.
-pub async fn state_before<C: tokio_postgres::GenericClient>(
-    client: &C,
+pub async fn to_put_back(
+    cx: &crate::PgCx,
     tenant: &str,
     key: &str,
-    offset: i64,
-) -> Result<Option<Vec<u8>>, Error> {
-    Ok(client
+    partition: i64,
+    which: Earlier,
+) -> Result<PutBack, Error> {
+    let (from, below) = match which {
+        Earlier::At(offset) => (offset, i64::MAX),
+        Earlier::Before(offset) => (i64::MAX, offset),
+        Earlier::Newest => (i64::MAX, i64::MAX),
+    };
+    let Some(row) = cx
         .query_opt(
             concat!(
                 "SELECT ",
                 crate::stored_state!("r"),
-                " FROM view.entity_revision r
-                 WHERE r.tenant = $1 AND r.entity_id = $2 AND r.\"offset\" < $3
+                ", r.\"offset\", r.text_offset FROM view.entity_revision r
+                 WHERE r.tenant = $1 AND r.entity_id = $2 AND r.partition = $3
+                   AND r.\"offset\" <= $4 AND r.\"offset\" < $5
                  ORDER BY r.\"offset\" DESC LIMIT 1"
             ),
-            &[&tenant, &key, &offset],
+            &[&tenant, &key, &partition, &from, &below],
         )
         .await?
-        .and_then(|r| r.get(0)))
+    else {
+        return Ok(PutBack::Absent);
+    };
+    let Some(state) = row.get::<_, Option<Vec<u8>>>(0) else {
+        return Ok(PutBack::NotHeld);
+    };
+    let holders: Vec<i64> = std::iter::once(row.get::<_, i64>(1))
+        .chain(row.get::<_, Option<i64>>(2))
+        .collect();
+    Ok(if content_hidden(cx, tenant, partition, &holders).await? {
+        PutBack::Hidden
+    } else {
+        PutBack::Shown(state)
+    })
 }
 
-/// The state a record left a key in, within a partition: the newest stored state at or
-/// below `offset`, or the newest of all when `offset` is `None`. A rollback's read of
-/// its target. `None` where a page's text is not held, as [`state_before`] says.
+/// Whether the content of one of these records of a partition is hidden from anyone: what
+/// an act that would say it again asks first, a page's text here and its title in the
+/// revert of a move (0126 A67, A77). The rows are locked, so that a hiding is over or
+/// waits for the caller, as [`to_put_back`] says.
 ///
 /// # Errors
 ///
 /// The database's.
-pub async fn state_at<C: tokio_postgres::GenericClient>(
+pub async fn content_hidden(
+    cx: &crate::PgCx,
+    tenant: &str,
+    partition: i64,
+    offsets: &[i64],
+) -> Result<bool, Error> {
+    Ok(cx
+        .query(
+            "SELECT visibility FROM view.activity
+             WHERE tenant = $1 AND partition = $2 AND \"offset\" = ANY($3)
+             ORDER BY \"offset\" FOR SHARE",
+            &[&tenant, &partition, &offsets],
+        )
+        .await?
+        .iter()
+        .any(|r| r.get::<_, i16>(0) & visibility::CONTENT != 0))
+}
+
+/// Whether a key has a state from before a record: whether it was written under before
+/// the act that wrote the record. Nothing is locked.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn has_earlier<C: PgClient>(
     client: &C,
     tenant: &str,
     key: &str,
     partition: i64,
-    offset: Option<i64>,
-) -> Result<Option<Vec<u8>>, Error> {
-    let row = match offset {
-        Some(offset) => {
-            client
-                .query_opt(
-                    concat!(
-                        "SELECT ",
-                        crate::stored_state!("r"),
-                        " FROM view.entity_revision r
-                         WHERE r.tenant = $1 AND r.entity_id = $2 AND r.partition = $3
-                           AND r.\"offset\" <= $4
-                         ORDER BY r.\"offset\" DESC LIMIT 1"
-                    ),
-                    &[&tenant, &key, &partition, &offset],
-                )
-                .await?
-        }
-        None => {
-            client
-                .query_opt(
-                    concat!(
-                        "SELECT ",
-                        crate::stored_state!("r"),
-                        " FROM view.entity_revision r
-                         WHERE r.tenant = $1 AND r.entity_id = $2 AND r.partition = $3
-                         ORDER BY r.\"offset\" DESC LIMIT 1"
-                    ),
-                    &[&tenant, &key, &partition],
-                )
-                .await?
-        }
-    };
-    Ok(row.and_then(|r| r.get(0)))
+    offset: i64,
+) -> Result<bool, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT 1 FROM view.entity_revision
+             WHERE tenant = $1 AND entity_id = $2 AND partition = $3 AND \"offset\" < $4 LIMIT 1",
+            &[&tenant, &key, &partition, &offset],
+        )
+        .await?
+        .is_some())
 }
 
 /// Those of `ids` that a graph of the tenant holds a current record for.

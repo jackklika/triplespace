@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-26
-- **Updated:** 2026-12-25 (A50)
+- **Updated:** 2026-12-29 (A52)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0000](0000-init.md), [0003](0003-statement-ui.md), [0006](0006-log-integrity-and-erasure.md), [0007](0007-actor-identity.md), [0009](0009-keyed-entity-types-and-domain.md), [0011](0011-logs.md), [0013](0013-postgres-storage.md), [MediaWiki API contract](../api/mediawiki-compat.md)
 
@@ -502,3 +502,21 @@ Replaced text: none.
 - **Summary:** An `actor` read ACL, written or retired, queues its tenant's tag beside the account's own, as a property's does, and still bumps nothing. A37 had it queue the account's tag alone, on the ground that what shows an account's name is served uncached. That no longer holds: a history, a thread (`GET /thread/{id}`), a diff and the account's own pages are public answers that show the account, a proxy keeps them under their subjects' tags and the tenant's, and no answer carries `actor:{key}`, so a proxy's copies showed a hidden account until `s-maxage`. Found while fixing the thread body, which wrote a hidden account's key (0128 A12); James asked for the gap to be closed on 2026-12-25, having been shown this as the recommended way, and the particulars are Claude's. The purge is coarse, every public answer of the tenant, for an action that is rare, which is the trade A36 makes for a namespace. L1 needs nothing more: a thread's entry, which holds its posts' authors as a reader is shown them, is keyed by the tenant's L0 epoch, which every ACL moves (A39), and a diff's holds the key and takes the shown form per request. Not reached, and left to `s-maxage`: another tenant's kept answers that show the account through a shared record (0128 A9), since one tenant's restriction would otherwise drop every tenant's answers, which A37 refuses for a shared row; and an ACL in the instance's own partition queues the instance's tag as every other target there does, which no tenant's answer carries. Chapter text: 03 §9.6.
 
 Replaced text: 03 §9.6, the clause that an actor's ACL bumps nothing since what shows an actor's name is served uncached.
+
+### A51. A hiding purges what derived from its target, and one for privacy the tenant's answers
+
+- **Date:** 2026-12-29
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-29; unconfirmed
+- **Change:** amends §5
+- **Summary:** A `read` restriction bumps and tags, beside its target, the entities whose public form held something of it, the target of an inverse rule and the members of its cluster; and a confidential restriction, or a suppression, queues the tenant's tag beside the target's. A37 had a restriction on an entity bump and tag that entity alone, and gave the tenant's tag to the targets whose answers carry no narrower one. An ordinary deletion or hiding still leaves the tenant's tag alone, and so leaves another subject's answer that shows the hidden label to its `s-maxage`, and a list to its own. Decided in 0126 A49 and A53. Chapter text: 03 §9.6; 03 §12.4.
+
+Replaced text: 03 §12.4.
+
+### A52. An erasure moves the L0 epoch
+
+- **Date:** 2026-12-29
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-29; unconfirmed
+- **Change:** amends §2; extends §10
+- **Summary:** An erasure moves the tenant's L0 epoch in its own unit of work, and a mirror's takedown every tenant's, where A39 had only an ACL record and a reset move it. What L0 holds under the epoch says nothing an erasure takes. Two other things name the epoch, and both could answer with what was erased: the version `ETag` of A40, which a process answered `304` for five seconds after an erasure, from the versions it held; and the L1 keys of values that hold more than their key names, to which the suggestion lists now belong (0119 A16, A17). An erasure in a partition no export reads (a login, a sign-in method) moves nothing, as it moves no export epoch (0126 A30). The cost is that the tenant's ACLs and sets are read again, its kept threads, listings and suggestions are made again, and each `ETag` of its entities is answered in full once; an erasure is rare. The epoch's row is written after the rows of the erased subjects, the order in which an ACL's record writes the same rows. The column, its backup and its restore are as they were. Decided for 0126 Q10 and Q17 (0126 A55, A56). Chapter text: 03 §9.3, §9.6 step 1, §12.2.
+
+Replaced text: 03 §12.2.

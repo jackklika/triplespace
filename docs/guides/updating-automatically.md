@@ -20,7 +20,10 @@ Every ten minutes, `triplespace-update.timer` runs one script, as a user of its 
 2. **Wait for CI.** Ask GitHub for the `ci.yml` run on that exact commit. Until it has finished,
    stop and look again next time; if it failed, mark the commit as failed and skip it.
 3. **Build** the front end, the component manifest and the three binaries, as the Quickstart
-   does. Install them in a new directory, `releases/<commit>`.
+   does. Install them in a new directory, `releases/<commit>`. Then ask the new binary whether
+   the instance's views are whole (`triplespace status --views`). While a rebuild runs, or after
+   one stopped, stop here and look again next time: the wiki answers 503 then whichever release
+   runs it, so no check could pass ([below](#when-a-rebuild-has-stopped)).
 4. **Cut over.** Stop the server and the provisioner, copy the database to
    `<database>_predeploy`, run `triplespace migrate` with the new binary, point
    `releases/current` at the new directory, and start both again.
@@ -57,8 +60,7 @@ one an older binary left behind ([0033](../decisions/0033-backend-stack.md) A20,
 
 - **Nothing else holds a connection to the database during the cut-over.** Postgres copies a
   database only while nobody is connected to it. If a `triplespace` command is running, such as
-  an adoption or a rebuild, the update starts the services again and tries the same commit ten
-  minutes later.
+  an adoption, the update starts the services again and tries the same commit ten minutes later.
 
 ## 1. Create the update user and its checkout
 
@@ -175,7 +177,7 @@ sudo systemctl restart triplespace-server triplespace-provision
 ## 4. Install the script
 
 Install it outside the checkout, so that checking out a new commit never rewrites the script while
-it runs. Set the variables at the top for your instance. `HEALTH_HOST` must be the host name of
+it runs. It does not update itself either: when this guide's script changes, install it again. Set the variables at the top for your instance. `HEALTH_HOST` must be the host name of
 one of its wikis, because in production mode the server answers 421 for any other host.
 
 ```sh
@@ -217,18 +219,33 @@ case $CI in
   *) echo "$SHORT: CI has not finished; waiting"; exit 0 ;;
 esac
 
-echo "building $SHORT"
-git checkout -q --force --detach "$SHA"
-if ! (cd ui && npm ci --no-audit --no-fund && npm run build) >/dev/null ||
-  ! cargo xtask manifest >/dev/null ||
-  ! cargo build -q --release --locked -p triplespace-cli -p triplespace-server -p triplespace-web; then
-  echo "$SHORT: the build failed"; echo "$SHA" >>"$STATE/failed"; exit 1
-fi
+# A release that is there is whole: a look that left the update for later built it.
 NEW=$RELEASES/$SHA
-rm -rf "$NEW"
-mkdir -m 0755 "$NEW"
-install -m 0755 target/release/triplespace target/release/triplespace-server target/release/triplespace-web "$NEW/"
+if [ ! -d "$NEW" ]; then
+  echo "building $SHORT"
+  git checkout -q --force --detach "$SHA"
+  if ! (cd ui && npm ci --no-audit --no-fund && npm run build) >/dev/null ||
+    ! cargo xtask manifest >/dev/null ||
+    ! cargo build -q --release --locked -p triplespace-cli -p triplespace-server -p triplespace-web; then
+    echo "$SHORT: the build failed"; echo "$SHA" >>"$STATE/failed"; exit 1
+  fi
+  rm -rf "$NEW.part"
+  mkdir -m 0755 "$NEW.part"
+  install -m 0755 target/release/triplespace target/release/triplespace-server target/release/triplespace-web "$NEW.part/"
+  mv "$NEW.part" "$NEW"
+fi
 PREV=$(readlink -e "$RELEASES/current")
+
+# Whether the instance's views are whole: 1 where they are not, 2 where that could not be
+# asked. Where a rebuild runs or has stopped, every release answers 503, so that says nothing
+# against this one. Asked of the new binary: the one that runs may be too old to know.
+whole() {
+  local views
+  views=$("$NEW/triplespace" status --views --database "$OWNER_URL") ||
+    { echo "$SHORT: could not ask whether the views are whole"; return 2; }
+  [ "${views%% *}" = whole ] || { echo "$SHORT: $views"; return 1; }
+}
+whole || { no=$?; echo "$SHORT: trying again later; its release is $NEW"; exit $((no - 1)); }
 
 start() { sudo systemctl start triplespace-server triplespace-provision; }
 stop() { sudo systemctl stop triplespace-provision triplespace-server; }
@@ -265,7 +282,12 @@ for _ in $(seq 30); do
     "http://$LISTEN/wiki/Special:Version" || true)
   if [ "$h" = 200 ] && [ "$p" = 200 ] && systemctl -q is-active triplespace-provision; then ok=1; break; fi
 done
-[ -n "$ok" ] || rollback "the health check failed (healthz $h, Special:Version $p)"
+if [ -z "$ok" ]; then
+  # A rebuild that began since the cut-over: nothing to roll back for, or to roll back under.
+  whole && no=0 || no=$?
+  [ "$no" = 1 ] || rollback "the health check failed (healthz $h, Special:Version $p)"
+  echo "$SHORT: runs, and could not be checked (healthz $h, Special:Version $p)"
+fi
 
 echo "$SHA" >"$STATE/DEPLOYED"
 # The newest releases stay; `current` is a link, which find does not count as a directory.
@@ -345,6 +367,50 @@ readlink /srv/triplespace/releases/current
 Pause the timer before you run a long `triplespace` command such as an adoption or a rebuild.
 That command's connection already blocks the cut-over. Pausing also stops the build from
 competing with it for the machine.
+
+Where an update asks you to run `triplespace rebuild`, run it once the update is in, with the
+binary that is running now:
+
+```sh
+sudo -u triplespace-update -H bash -c '
+  . ~/owner.env
+  /srv/triplespace/releases/current/triplespace rebuild --database "$OWNER_URL"'
+```
+
+During a rebuild the wiki answers 503 to everyone, and no update is made.
+
+## When a rebuild has stopped
+
+If a rebuild stops with an error, the wiki goes on answering 503 until one has come to its end,
+and the timer makes no update meanwhile. While `main` has a newer commit, the journal says
+`rebuilding since …: the views are not whole` at every look. No commit is marked as failed for
+it, so updates go on by themselves once the views are whole.
+
+Fix what the error named and run `rebuild` again, as above. If the error is a fault of
+Triplespace that a newer commit fixes, move the instance to that commit by hand, since the timer
+waits. The script has already built it, in the directory it names in the journal. Stop the timer
+as an administrator (`sudo systemctl stop triplespace-update.timer`), and then, as
+`triplespace-update` (`sudo -iu triplespace-update`):
+
+```sh
+. ~/owner.env
+new=/srv/triplespace/releases/<commit>
+sudo systemctl stop triplespace-provision triplespace-server
+dropdb --if-exists --maintenance-db="$MAINTENANCE_URL" triplespace_predeploy
+createdb --maintenance-db="$MAINTENANCE_URL" -T triplespace triplespace_predeploy
+$new/triplespace migrate --database "$OWNER_URL"
+ln -sfn $new /srv/triplespace/releases/current
+echo <commit> > ~/state/DEPLOYED
+sudo systemctl start triplespace-server triplespace-provision
+$new/triplespace rebuild --database "$OWNER_URL"
+```
+
+The services start under the stopped rebuild and wait for the new one, so the wiki answers as
+soon as that has ended. Start the timer again then.
+
+A line that begins with `restoring` in place of `rebuilding` is a restore that did not finish. No
+rebuild ends it: restore again, into an empty database
+([Moving an instance](moving-an-instance.md)).
 
 ## Undoing an update by hand
 

@@ -18,7 +18,10 @@
 //! from Postgres, one indexed query for every ID, so that an editor is never told
 //! `304` about what they have just changed; one without reads L0, which holds them for
 //! [`crate::l0::VERSION_TTL`], as a proxy holds the answer itself for a minute. The
-//! process that writes an entity drops what its L0 holds of the entity's versions.
+//! process that writes an entity drops what its L0 holds of the entity's versions. An
+//! erasure and a hiding are not waited for: each moves the tenant's L0 epoch, which the
+//! `ETag` hashes and every request reads from Postgres, so that an `ETag` from before one
+//! is current in no process from the moment it commits (0126 A55).
 //!
 //! **Before and after.** What a version's values and holding graphs are is known only once
 //! its body is built: [`Plan::after`] files them in L0 under the version, and
@@ -161,10 +164,11 @@ impl Plan {
         part(
             &mut h,
             format!(
-                "{}|{}|{}",
+                "{}|{}|{}|{:?}",
                 e.groups.iter().cloned().collect::<Vec<_>>().join(","),
                 e.reads_as.iter().cloned().collect::<Vec<_>>().join(","),
-                e.reads_every
+                e.reads_every,
+                e.hidden_reads
             )
             .as_bytes(),
         );

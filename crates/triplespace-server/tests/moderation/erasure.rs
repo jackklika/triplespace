@@ -3,6 +3,7 @@
 //! stored text goes, a change set's later states are folded without it, the caches are
 //! told, and the erasure is a log event.
 
+use super::battery::conditional;
 use super::*;
 
 /// Runs the projection worker until no queued work is left: composition, resolution and
@@ -22,93 +23,19 @@ pub(super) async fn drain(database: &str) {
     .expect("the worker runs until idle");
 }
 
-/// The tenant's rows in every view an erasure of local revisions reaches, one string per
-/// row, so a rebuild can be compared with what the erasure wrote (01 §5.3).
-async fn views(database: &str) -> Vec<Vec<String>> {
-    const QUERIES: [&str; 19] = [
-        "SELECT concat_ws('|', p.name, \"offset\", kind, target_kind, target_id, actor_key, comment,
-                visibility, log_type, log_action)
-         FROM view.activity a JOIN log.partition p USING (partition)
-         WHERE a.tenant = $1 AND p.name IN ('local', 'pages') ORDER BY 1",
-        "SELECT concat_ws('|', entity_id, revid, \"offset\", coalesce(md5(state), '-'), text_offset)
-         FROM view.entity_revision WHERE tenant = $1 ORDER BY 1",
-        "SELECT concat_ws('|', entity_id, \"offset\", md5(state))
-         FROM view.graph_state WHERE tenant = $1 ORDER BY 1",
-        "SELECT concat_ws('|', entity_id, graph, \"offset\", upstream_version, encode(content_hash, 'hex'), size)
-         FROM view.entity_source WHERE tenant = $1 ORDER BY 1",
-        "SELECT concat_ws('|', id, page_id, local_offset, local_revid, md5(coalesce(resolved, ''::bytea)))
-         FROM view.entity WHERE tenant = $1 ORDER BY 1",
-        "SELECT concat_ws('|', entity_id, kind, lang, ordinal, text)
-         FROM view.term WHERE tenant = $1 ORDER BY 1",
-        "SELECT concat_ws('|', page_id, ns, title, content_model, latest_offset, latest_revid, is_redirect,
-                len)
-         FROM view.page WHERE tenant = $1 AND NOT reserved ORDER BY 1",
-        "SELECT concat_ws('|', page_id, target_page_id) FROM view.redirect WHERE tenant = $1 ORDER BY 1",
-        "SELECT concat_ws('|', page_id, md5(row(t.*)::text)) FROM view.page_text t WHERE tenant = $1 ORDER BY 1",
-        "SELECT concat_ws('|', from_page, target_kind, target_id, from_render)
-         FROM view.page_link WHERE tenant = $1 ORDER BY 1",
-        "SELECT concat_ws('|', page_id, category, from_render)
-         FROM view.page_category WHERE tenant = $1 ORDER BY 1",
-        "SELECT concat_ws('|', entity_id) FROM view.identifier WHERE tenant = $1 ORDER BY 1",
-        "SELECT concat_ws('|', page_id, target_kind, target_id, talk_page_id, subject, status, post_count)
-         FROM view.thread WHERE tenant = $1 ORDER BY 1",
-        "SELECT concat_ws('|', revid, thread_id, coalesce(parent_revid::text, '-'),
-                coalesce(actor, '-'), latest_offset)
-         FROM view.post WHERE tenant = $1 ORDER BY 1",
-        "SELECT concat_ws('|', thread_id, talk_page_id, home, attached_revid)
-         FROM view.thread_attachment WHERE tenant = $1 ORDER BY 1",
-        "SELECT concat_ws('|', page_id, target_kind, target_id)
-         FROM view.talk_page WHERE tenant = $1 ORDER BY 1",
-        "SELECT concat_ws('|', talk_page_id, thread_id, latest_offset, latest_revid)
-         FROM view.talk_page_thread WHERE tenant = $1 ORDER BY 1",
-        "SELECT concat_ws('|', job_id, status, coalesce(counts::text, '-'), finished, finish_offset)
-         FROM view.job WHERE tenant = $1 ORDER BY 1",
-        "SELECT concat_ws('|', job_id, line, match_key, reason)
-         FROM view.job_reject WHERE tenant = $1 ORDER BY 1",
-    ];
-    let db = direct(database).await;
-    let mut out = Vec::new();
-    for q in QUERIES {
-        out.push(
-            db.query(q, &[&TENANT])
-                .await
-                .unwrap_or_else(|e| panic!("{q}: {e}"))
-                .iter()
-                .map(|r| r.get::<_, String>(0))
-                .collect(),
-        );
-    }
-    out
-}
-
-/// Rebuilds the database from its log and asserts that every view an erasure reaches
-/// comes out as the erasure left it (01 §5.3: a rebuild needs nothing more).
+/// [`common::rebuilds_alike`] of the tenant these tests are at.
 pub(super) async fn rebuilds_alike(database: &str) {
-    let before = views(database).await;
-    let farm = triplespace_cli::common::farm_at(database).await.unwrap();
-    triplespace_cli::status::rebuild_database(database, &farm)
-        .await
-        .expect("the rebuild");
-    let after = views(database).await;
-    for (i, (b, a)) in before.iter().zip(&after).enumerate() {
-        assert_eq!(a, b, "view {i}: a rebuild derives what the erasure wrote");
-    }
+    common::rebuilds_alike(database, TENANT).await;
 }
 
 /// [`rebuilds_alike`], where a rebuild leaves work for the worker: it queues the
 /// statements an inverse rule projects (06 §7.5), so the views are compared once the
 /// worker has run.
 pub(super) async fn rebuilds_alike_once_worked(database: &str) {
-    let before = views(database).await;
-    let farm = triplespace_cli::common::farm_at(database).await.unwrap();
-    triplespace_cli::status::rebuild_database(database, &farm)
-        .await
-        .expect("the rebuild");
+    let before = common::views(database, TENANT).await;
+    common::rebuild(database).await;
     drain(database).await;
-    let after = views(database).await;
-    for (i, (b, a)) in before.iter().zip(&after).enumerate() {
-        assert_eq!(a, b, "view {i}: a rebuild derives what the erasure wrote");
-    }
+    common::alike(&before, &common::views(database, TENANT).await);
 }
 
 /// The record of a revision, as `rvprop=record` names it.
@@ -306,9 +233,10 @@ async fn an_erasure_leaves_the_revision_and_takes_its_parts() {
         .map(|r| r.get(0))
         .collect();
     // 03 §9.6 steps 2 and 3: the page's tag, and the record's, by which L1 deletes the
-    // record's `d:` keys and L2 the answers about it; and the tenant's suggestion lists',
+    // record's `d:` keys and L2 the answers about it; the tenant's suggestion lists',
     // which an erasure that reaches a page queues as one that reaches an entity does
-    // (0119 A15).
+    // (0119 A15); and the tenant's own, for the answers about something else or about
+    // nothing that held what was erased (0126 A54).
     let mut tags = tags;
     tags.sort();
     assert_eq!(
@@ -316,7 +244,8 @@ async fn an_erasure_leaves_the_revision_and_takes_its_parts() {
         [
             format!("page:{page}"),
             format!("record:{}:{}", first.0, first.1),
-            format!("suggest:{TENANT}")
+            format!("suggest:{TENANT}"),
+            format!("tenant:{TENANT}")
         ],
         "its tags are queued"
     );
@@ -919,7 +848,7 @@ async fn a_page_erased_by_key_is_gone() {
 /// A page to talk on, a thread on it whose opening post links `Project:Target`, a reply
 /// that links `Project:Libelled`, and a reply to that: the thread, its three posts'
 /// revision IDs, and its talk page.
-async fn a_thread(alice: &mut Client, at: &str) -> (u64, [u64; 3], u64) {
+pub(super) async fn a_thread(alice: &mut Client, at: &str) -> (u64, [u64; 3], u64) {
     let e = alice
         .api_post(&format!(
             "action=edit&title=Project:Porch&text=Open.&token={}",
@@ -962,7 +891,7 @@ async fn a_thread(alice: &mut Client, at: &str) -> (u64, [u64; 3], u64) {
 }
 
 /// The titles a thread's posts link, from `view.page_link`.
-async fn thread_links(database: &str, thread: u64) -> Vec<String> {
+pub(super) async fn thread_links(database: &str, thread: u64) -> Vec<String> {
     direct(database)
         .await
         .query(
@@ -1630,10 +1559,12 @@ async fn an_erasure_deletes_the_records_kept_diff() {
     );
 }
 
-/// 03 §9.6 step 2; 03 §9.1 principle 4: an erasure of an entity's terms deletes the
-/// tenant's `sug:` keys, so an erased label is not suggested from L1 for the rest of the
-/// 60-second TTL of 03 §12.1. A suggestion list's key names the reader's index and no
-/// entity, so nothing the erasure moved made the list unreachable, and it was kept.
+/// 03 §9.6 steps 1 and 2; 03 §9.1 principle 4: an erasure of an entity's terms leaves no
+/// kept suggestion list that answers with them. A list's key names the tenant's L0 epoch,
+/// which the erasure moves in its unit of work, so the list is asked for no longer when the
+/// erasure answers, before L1's consumer has run (0126 A56; 0119 A17); and the consumer
+/// deletes the tenant's `sug:` keys, so that the bytes leave before the 60 seconds of
+/// 03 §12.1.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_erasure_deletes_the_kept_suggestions() {
     if admin_config().is_none() {
@@ -1674,6 +1605,19 @@ async fn an_erasure_deletes_the_kept_suggestions() {
     )
     .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(
+        !l1.keys_matching(&pattern).await.unwrap().is_empty(),
+        "the kept list is still in L1 when the erasure answers"
+    );
+    let s = alice
+        .rest("GET", "/suggest?q=Libellous&language=en", None)
+        .await;
+    assert_eq!(s.status, StatusCode::OK, "{}", s.body);
+    assert!(
+        !suggested(&s),
+        "the erased label is suggested from L1 when the erasure answers: {}",
+        s.body
+    );
     drain(&database).await;
     super::l1::purge_l1(&app, &l1).await;
     assert!(
@@ -1712,8 +1656,12 @@ async fn an_erased_label_is_gone_when_the_erasure_answers() {
             .unwrap();
     let (partition, offset) = record_of(&mut alice, libel).await;
     drain(&database).await;
-    let terms = |views: Vec<Vec<String>>| views.concat().join("\n");
-    assert!(terms(views(&database).await).contains("Libellous"));
+    let shown = async || {
+        let views = common::views(&database, TENANT).await;
+        let rows: Vec<String> = views.into_iter().flat_map(|(_, rows)| rows).collect();
+        rows.join("\n")
+    };
+    assert!(shown().await.contains("Libellous"));
 
     let r = erase(
         &mut alice,
@@ -1723,7 +1671,7 @@ async fn an_erased_label_is_gone_when_the_erasure_answers() {
     .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     // No worker has run since the erasure.
-    let after = terms(views(&database).await);
+    let after = shown().await;
     assert!(!after.contains("Libellous"), "{after}");
     assert!(
         after.contains("Fine"),
@@ -1865,7 +1813,7 @@ async fn an_erasure_queues_its_tables_and_the_worker_vacuums_them() {
 
 /// A dump of the `internetdomains` provider: two items with no domain, which stay under
 /// their foreign IDs (`XDQ21`, `XDQ22`), at the revisions given.
-fn mirror_dump(first_label: &str, first_revid: u64) -> String {
+pub(super) fn mirror_dump(first_label: &str, first_revid: u64) -> String {
     let item = |id: &str, label: &str, revid: u64| {
         json!({"type": "item", "id": id, "labels": {"en": {"language": "en", "value": label}},
             "descriptions": {}, "aliases": {}, "claims": {}, "sitelinks": {},
@@ -1880,7 +1828,7 @@ fn mirror_dump(first_label: &str, first_revid: u64) -> String {
 }
 
 /// A dump load of the provider's mirror.
-async fn mirror_sync(database: &str, version: &str, dump: String, first: bool) {
+pub(super) async fn mirror_sync(database: &str, version: &str, dump: String, first: bool) {
     let dir = std::env::temp_dir().join(format!("tsmoderation-{}-mirror", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join(format!("internetdomains-{version}.json"));
@@ -1924,11 +1872,12 @@ async fn mirror_views(database: &str) -> Vec<Vec<String>> {
         .collect();
     let mut out = Vec::new();
     for table in tables {
-        // What a rebuild numbers anew is left out: a composition's version, a
-        // generation, which only ever counts up, and the IDs a row is given as written.
+        // What a rebuild numbers anew is left out: a composition's version, the count of
+        // the times a state was folded (`version`), a generation, which only ever counts
+        // up, and the IDs a row is given as written.
         let q = format!(
-            "SELECT '{table}|' || (row_to_json(t)::jsonb - 'resolved_version' - 'generation'
-                    - 'logid' - 'resolved_at' - 'updated_at')::text
+            "SELECT '{table}|' || (row_to_json(t)::jsonb - 'resolved_version' - 'version'
+                    - 'generation' - 'logid' - 'resolved_at' - 'updated_at')::text
              FROM view.\"{table}\" t ORDER BY 1"
         );
         out.push(
@@ -1958,7 +1907,7 @@ async fn mirror_rebuilds_alike(database: &str) {
 }
 
 /// The English and French labels of an entity, as `wbgetentities` gives them.
-async fn labels_of(c: &mut Client, id: &str) -> (Option<String>, Option<String>) {
+pub(super) async fn labels_of(c: &mut Client, id: &str) -> (Option<String>, Option<String>) {
     let r = c
         .api(&format!("action=wbgetentities&ids={id}&props=labels"))
         .await;
@@ -2015,6 +1964,370 @@ async fn site_entry(
     .await
     .unwrap()
     .map(|r| (r.get(0), r.get(1), r.get(2)))
+}
+
+/// The name an upstream account has in the export this imports, and the address of an
+/// edit made with none.
+const UPSTREAM: &str = "Upstreamname9261";
+const UPSTREAM_IP: &str = "198.51.100.161";
+
+/// An export of a page whose one revision `UPSTREAM` made, or `UPSTREAM_IP`.
+fn upstream_page(title: &str, by_address: bool) -> String {
+    let page = super::export_page(
+        title,
+        4,
+        "2021-03-04T05:06:07Z",
+        UPSTREAM,
+        None,
+        "Upstream.",
+    );
+    if by_address {
+        page.replace(
+            &format!("<username>{UPSTREAM}</username><id>1</id>"),
+            &format!("<ip>{UPSTREAM_IP}</ip>"),
+        )
+    } else {
+        page
+    }
+}
+
+/// The surrogate that made the one revision of `Project:{title}`, and the page's ID.
+async fn author_of(db: &tokio_postgres::Client, title: &str) -> (String, u64) {
+    let r = db
+        .query_one(
+            "SELECT a.actor_key, p.page_id FROM view.page p
+               JOIN view.activity a ON a.tenant = p.tenant AND a.target_kind = $3
+                                   AND a.target_id = p.page_id::text AND a.revid IS NOT NULL
+              WHERE p.tenant = $1 AND p.ns = 4 AND p.title = $2",
+            &[
+                &TENANT,
+                &title,
+                &triplespace_projections::common::target_kind::PAGE,
+            ],
+        )
+        .await
+        .unwrap();
+    (r.get(0), u64::try_from(r.get::<_, i64>(1)).unwrap())
+}
+
+/// Every file under `dir`, each unpacked where it is compressed, as text.
+fn files_of(dir: &std::path::Path) -> Vec<(std::path::PathBuf, String)> {
+    use std::io::Read as _;
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            out.extend(files_of(&path));
+            continue;
+        }
+        let mut bytes = std::fs::read(&path).unwrap();
+        if path.extension().is_some_and(|e| e == "gz") {
+            let mut plain = Vec::new();
+            flate2::read::MultiGzDecoder::new(bytes.as_slice())
+                .read_to_end(&mut plain)
+                .unwrap();
+            bytes = plain;
+        }
+        out.push((path, String::from_utf8_lossy(&bytes).into_owned()));
+    }
+    out
+}
+
+/// `POST /export` of the pages in MediaWiki's XML, read with no account.
+async fn exported_xml(router: &axum::Router, pages: &[&str]) -> String {
+    let mut req = axum::http::Request::builder()
+        .method("POST")
+        .uri("/w/rest.php/triplespace/v0/export")
+        .header(axum::http::header::HOST, super::HOST)
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(
+            json!({"pages": pages, "history": true}).to_string(),
+        ))
+        .unwrap();
+    req.extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [203, 0, 113, 9],
+            50000,
+        ))));
+    let resp = tower::ServiceExt::oneshot(router.clone(), req)
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = http_body_util::BodyExt::collect(resp.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+/// 0126 §2 (A61); 03 §9.10; 07 §1.4: the erase route takes the raw value of a surrogate,
+/// the name of an upstream author who is no account here and the address of an edit made
+/// with none. The surrogate stays as an opaque actor: its revisions stay grouped under its
+/// key, and `list=users`, a page's history, the surrogate's contributions and the XML
+/// export give the key where they gave the value, live and after a rebuild. The
+/// surrogate's tag and the tenant's are queued, the tenant's kept export files are void
+/// and a waiting job's file is gone. A dump never held the name, and stays. An import of
+/// the same name afterwards mints another surrogate, and the erased one stays opaque.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn a_surrogates_raw_value_is_erased_and_its_revisions_stay_grouped() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice) = instance("erasesurrogate").await;
+    grant(&app, "Alice", "suppress").await;
+    grant(&app, "Alice", "sysop").await;
+    let dumps = std::env::temp_dir().join(format!("ts-erasesurrogate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dumps);
+    app.set_dumps_dir(dumps.clone());
+    let at = alice.csrf().await;
+    let db = direct(&database).await;
+    let import = async |c: &mut Client, pages: &[String]| {
+        let r = super::import_file(c, &at, false, &super::export_of(pages)).await;
+        assert!(r.get("error").is_none(), "{r}");
+        r
+    };
+    import(
+        &mut alice,
+        &[
+            upstream_page("Project:Named", false),
+            upstream_page("Project:Named again", false),
+            upstream_page("Project:Addressed", true),
+        ],
+    )
+    .await;
+    drain(&database).await;
+    let (author, named) = author_of(&db, "Named").await;
+    assert_eq!(author_of(&db, "Named again").await.0, author, "one author");
+    let (address, addressed) = author_of(&db, "Addressed").await;
+    assert!(author.starts_with("actor:") && address.starts_with("actor:") && author != address);
+
+    triplespace_cli::dump::run(triplespace_cli::dump::Dump {
+        database: database.clone(),
+        replica: None,
+        tenant: TENANT.into(),
+        dir: dumps.clone(),
+        keep: Some(7),
+    })
+    .await
+    .expect("the dump");
+    // A dump is named by the second it shows.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+
+    // Everything that names the two, read with no account.
+    let mut anon = Client {
+        router: alice.router.clone(),
+        cookie: None,
+    };
+    let reads = |key: &str, page: u64| {
+        [
+            format!("/w/api.php?action=query&list=users&ususers={key}&format=json&formatversion=2"),
+            format!(
+                "/w/api.php?action=query&prop=revisions&pageids={page}&rvprop=ids%7Cuser%7Cuserid&format=json&formatversion=2"
+            ),
+            format!(
+                "/w/api.php?action=query&list=usercontribs&ucuser={key}&ucprop=ids%7Ctitle&format=json&formatversion=2"
+            ),
+            format!("/w/rest.php/triplespace/v0/activity?target=page:{page}"),
+        ]
+    };
+    let told = async |c: &mut Client, key: &str, page: u64| {
+        let mut out = Vec::new();
+        for uri in reads(key, page) {
+            let r = c.send("GET", &uri, None, None, &[]).await;
+            assert_eq!(r.status, StatusCode::OK, "{uri}: {}", r.body);
+            out.push(r.body.to_string());
+        }
+        out
+    };
+    let pages = ["Project:Named", "Project:Named again", "Project:Addressed"];
+    for (key, page, value) in [
+        (&author, named, UPSTREAM),
+        (&address, addressed, UPSTREAM_IP),
+    ] {
+        for (said, uri) in told(&mut anon, key, page)
+            .await
+            .iter()
+            .zip(reads(key, page))
+        {
+            // The page's feed names a surrogate by its key and its kind, never its value.
+            let feed = uri.contains("/activity?");
+            assert_eq!(said.contains(value), !feed, "{uri}: {said}");
+        }
+    }
+    let xml = exported_xml(&alice.router, &pages).await;
+    assert!(
+        xml.contains(&format!("<username>imported&gt;{UPSTREAM}</username>"))
+            && xml.contains(&format!("<ip>{UPSTREAM_IP}</ip>")),
+        "{xml}"
+    );
+
+    // A job that waits holds a file with the name in it.
+    super::marker::set_setting(&database, "import.sync_pages", "0").await;
+    let waits = import(&mut alice, &[upstream_page("Project:Waiting", false)]).await;
+    assert_eq!(waits["job"]["status"], "queued", "{waits}");
+    let files = async || -> i64 {
+        db.query_one(
+            "SELECT count(*) FROM ops.job_queue WHERE payload IS NOT NULL",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0)
+    };
+    assert_eq!(files().await, 1);
+
+    // Where each surrogate's record is, told to one who may erase it and to nobody else.
+    let place = async |c: &mut Client, key: &str| {
+        let r = c
+            .api(&format!(
+                "action=query&list=users&ususers={key}&usprop=record"
+            ))
+            .await;
+        let record = r["query"]["users"][0]["record"].clone();
+        record["partition"].as_u64().zip(record["offset"].as_u64())
+    };
+    let actors = partition_named(&db, "actors").await;
+    assert_eq!(place(&mut anon, &author).await, None);
+    let author_record = place(&mut alice, &author)
+        .await
+        .expect("the author's record");
+    let address_record = place(&mut alice, &address).await.expect("the address's");
+    assert_eq!((author_record.0, address_record.0), (actors, actors));
+    let own = alice.api("action=query&meta=userinfo").await["query"]["userinfo"]["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        place(&mut alice, &own).await,
+        None,
+        "an account's record is not the erase route's to take"
+    );
+
+    // The attestation says who imported it, and stands.
+    let body = |parts: Value| json!({"reason": "privacy", "authority": "ticket:9", "parts": parts, "token": at});
+    let r = erase(&mut alice, author_record, body(json!(["attestation"]))).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+    assert_eq!(r.body["code"], "ts-erase-act", "{}", r.body);
+
+    let epoch = triplespace_projections::export_epoch::current(&db, TENANT)
+        .await
+        .unwrap();
+    let since = super::battery::purge_mark(&db).await;
+    // With no part named, what goes is the raw value, and a comment if there is one.
+    let r = erase(
+        &mut alice,
+        author_record,
+        json!({"reason": "privacy", "authority": "ticket:9", "token": at}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        r.body["erased"]["parts"],
+        json!(["content", "comment"]),
+        "{}",
+        r.body
+    );
+    let r = erase(&mut alice, address_record, body(json!(["content"]))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    let queued = super::battery::queued_since(&db, since).await;
+    for tag in [
+        format!("tenant:{TENANT}"),
+        format!("actor:{author}"),
+        format!("actor:{address}"),
+    ] {
+        assert!(queued.contains(&tag), "{tag} is not queued: {queued:?}");
+    }
+    assert_eq!(
+        triplespace_projections::export_epoch::current(&db, TENANT)
+            .await
+            .unwrap(),
+        epoch + 2,
+        "each erasure voids the tenant's kept export files, which hold the names"
+    );
+    assert_eq!(files().await, 0, "a waiting job's file held the name");
+    assert_eq!(
+        super::battery::held(&database, &[UPSTREAM, UPSTREAM_IP]).await,
+        std::collections::BTreeMap::new(),
+        "the names are in no column of any table"
+    );
+
+    // Each read names the key, and the author's two revisions are still one author's.
+    let opaque = async |c: &mut Client, when: &str| {
+        for (key, page, value) in [
+            (&author, named, UPSTREAM),
+            (&address, addressed, UPSTREAM_IP),
+        ] {
+            for (said, uri) in told(c, key, page).await.iter().zip(reads(key, page)) {
+                assert!(
+                    said.contains(key.as_str()) && !said.contains(value),
+                    "{when}: {uri}: {said}"
+                );
+            }
+        }
+        let own = c
+            .api(&format!(
+                "action=query&list=usercontribs&ucuser={author}&ucprop=ids"
+            ))
+            .await;
+        assert_eq!(
+            own["query"]["usercontribs"].as_array().unwrap().len(),
+            2,
+            "{when}: {own}"
+        );
+    };
+    opaque(&mut anon, "live").await;
+    let xml = exported_xml(&alice.router, &pages).await;
+    assert!(
+        xml.contains(&format!("<username>{author}</username>"))
+            && xml.contains(&format!("<username>{address}</username>"))
+            && !xml.contains("<ip>")
+            && !xml.contains(UPSTREAM),
+        "an erased address is no address: {xml}"
+    );
+    rebuilds_alike_once_worked(&database).await;
+    opaque(&mut anon, "after a rebuild").await;
+
+    // A dump holds the records of `local` alone, which name an author by its key: none of
+    // its files holds either value, and the erasure withdraws none (0118 A26).
+    let files = files_of(&dumps);
+    assert!(files.len() > 1, "a dump with a manifest and its graphs");
+    for (path, text) in files {
+        assert!(
+            !text.contains(UPSTREAM) && !text.contains(UPSTREAM_IP),
+            "{}",
+            path.display()
+        );
+    }
+    let listed = anon.send("GET", "/dumps/", None, None, &[]).await;
+    assert_eq!(
+        listed.body["dumps"].as_array().map(Vec::len),
+        Some(1),
+        "{}",
+        listed.body
+    );
+
+    // The same name seen again is another author: the erased one's name does not come back.
+    super::marker::set_setting(&database, "import.sync_pages", "100").await;
+    import(&mut alice, &[upstream_page("Project:Named later", false)]).await;
+    drain(&database).await;
+    let (later, _) = author_of(&db, "Named later").await;
+    assert_ne!(
+        later, author,
+        "a new surrogate for a name seen after its erasure"
+    );
+    opaque(&mut anon, "after a later import").await;
+    let u = anon
+        .api(&format!("action=query&list=users&ususers={later}"))
+        .await;
+    assert_eq!(
+        u["query"]["users"][0]["name"],
+        format!("imported>{UPSTREAM}"),
+        "{u}"
+    );
+    let _ = std::fs::remove_dir_all(&dumps);
 }
 
 /// The tenant's one block event: its record, its comment and visibility, and how many
@@ -2252,6 +2565,19 @@ async fn a_mirrored_entity_is_taken_down_and_held() {
     assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
     assert_eq!(r.body["code"], "ts-not-held", "{}", r.body);
 
+    // 0126 A54, A55: what a reader with no account keeps of the entity, by its `ETag`, and
+    // the lists the tenant serves of it.
+    let uri = "/w/api.php?action=wbgetentities&ids=XDQ21&format=json";
+    app.l0().forget_versions(TENANT, &["XDQ21".into()]).await;
+    let (status, etag) = conditional(&alice.router, uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = conditional(&alice.router, uri, Some(&etag)).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_MODIFIED,
+        "current before the takedown"
+    );
+
     // The takedown. 0126 §3; 03 §9.11 step 3: what upstream said is in some column before
     // it, and in none of any table when it answers.
     common::held_first(&database, &["Defamatory label"]).await;
@@ -2260,6 +2586,23 @@ async fn a_mirrored_entity_is_taken_down_and_held() {
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(r.body["erased"]["entity"], "XDQ21", "{}", r.body);
+    let (status, _) = conditional(&alice.router, uri, Some(&etag)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the `ETag` from before the takedown"
+    );
+    let queued: i64 = direct(&database)
+        .await
+        .query_one(
+            "SELECT count(*) FROM ops.purge
+              WHERE reason = 'erase' AND tenant = $1 AND tag = 'tenant:' || $1",
+            &[&TENANT],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(queued, 1, "the takedown queues the tenant's tag");
     common::held_only(
         &database,
         &["Defamatory label"],
@@ -2401,6 +2744,695 @@ async fn a_mirrored_entity_is_taken_down_and_held() {
     let now = mirror_records(&database, "XDQ21").await;
     assert_eq!(now.len(), after.len() + 1, "{now:?}");
     assert!(!now.last().unwrap().1, "the new state is not erased");
+    mirror_rebuilds_alike(&database).await;
+}
+
+/// The records under `key` in the source `lb` of `tenant`: each one's offset, with whether
+/// every part of it is erased.
+async fn source_records(database: &str, tenant: &str, key: &str) -> Vec<(i64, bool)> {
+    direct(database)
+        .await
+        .query(
+            "SELECT r.\"offset\", r.erased = 7 FROM log.record r JOIN log.partition p USING (partition)
+             WHERE p.tenant = $1 AND p.name = 'source/lb' AND r.key = $2 ORDER BY 1",
+            &[&tenant, &key],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect()
+}
+
+/// Makes the row of a follower hold one change refused today, for a reason that quotes
+/// `text` (03 §9.9).
+async fn follower_refused(
+    db: &tokio_postgres::Client,
+    tenant: &str,
+    kind: &str,
+    name: &str,
+    text: &str,
+) {
+    let open = json!({"open": {"id": 1, "day": 20_000, "batches": 1, "rows": 1, "late": 0,
+        "stale": 0, "counts": {"created": 0, "merged": 0, "unchanged": 0, "rejected": 1},
+        "rejected_total": 1, "rejects": [{"line": 1, "reason": format!("bad: {text}")}]}});
+    db.execute(
+        "INSERT INTO ops.repo_cursor (tenant, kind, name, job) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (tenant, kind, name) DO UPDATE SET job = EXCLUDED.job",
+        &[&tenant, &kind, &name, &open],
+    )
+    .await
+    .unwrap();
+}
+
+/// What the row of a follower holds of its day's jobs, as text.
+async fn refused_today(db: &tokio_postgres::Client, tenant: &str, name: &str) -> String {
+    db.query_one(
+        "SELECT coalesce(job::text, '') FROM ops.repo_cursor WHERE tenant = $1 AND name = $2",
+        &[&tenant, &name],
+    )
+    .await
+    .unwrap()
+    .get(0)
+}
+
+/// The tenant's entities whose composed body holds `text`.
+async fn composed_with(database: &str, text: &str) -> Vec<String> {
+    direct(database)
+        .await
+        .query(
+            "SELECT id FROM view.entity WHERE tenant = $1
+                AND encode(resolved, 'escape') LIKE '%' || $2 || '%' ORDER BY id",
+            &[&TENANT, &text],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
+}
+
+/// The IDs `action=wbsearchentities` answers for a text.
+async fn found_by(c: &mut Client, text: &str) -> Vec<String> {
+    let r = c
+        .api(&format!(
+            "action=wbsearchentities&search={}&language=en&type=item",
+            enc(text)
+        ))
+        .await;
+    r["search"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{r}"))
+        .iter()
+        .map(|m| m["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+// 01 §5.4; 0078 §4; 0126 A64: a takedown at the tenant that holds `ts-erase` erases every
+// record of an item of one of its entity sources and holds its ID in the source's
+// partition. What the source said is then in no column of any table, in no answer, in no
+// partner of its cluster and in no dump that is served; what the tenant itself says of
+// the item stays; a load skips the ID while it is held; a rebuild derives the same rows,
+// the hold among them; and a release lets the next load write it again.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn an_item_of_a_source_is_taken_down_and_held() {
+    use super::marker::{LOADED, LOADED_LABEL, LOADED_OPEN};
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice) = instance("erasesource").await;
+    let db = direct(&database).await;
+    super::marker::updates_on(&mut alice, &db).await;
+    super::marker::loaded_source(&database).await;
+    drain(&database).await;
+    let t = alice.csrf().await;
+    // The tenant says something of its own about the item, and an item of its own is the
+    // same thing: a cluster, whose bodies hold what the source said (05 §6.6).
+    let out = alice
+        .api_post(&format!(
+            "action=wbeditentity&id={LOADED}&data={}&token={}",
+            enc(r#"{"labels":{"fr":{"language":"fr","value":"Le nôtre"}}}"#),
+            enc(&t)
+        ))
+        .await;
+    assert_eq!(out["success"], 1, "{out}");
+    let out = alice
+        .api_post(&format!(
+            "action=wbeditentity&new=item&data={}&ts-sameas={LOADED}&token={}",
+            enc(r#"{"labels":{"de":{"language":"de","value":"Partner"}}}"#),
+            enc(&t)
+        ))
+        .await;
+    let partner = out["entity"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{out}"))
+        .to_string();
+    drain(&database).await;
+    assert_eq!(
+        labels_of(&mut alice, LOADED).await,
+        (Some(LOADED_LABEL.into()), Some("Le nôtre".into()))
+    );
+    assert!(
+        composed_with(&database, LOADED_LABEL)
+            .await
+            .contains(&partner),
+        "the partner's body holds what the source said"
+    );
+    assert!(!found_by(&mut alice, LOADED_LABEL).await.is_empty());
+    let before = source_records(&database, TENANT, LOADED).await;
+    assert!(!before.is_empty() && before.iter().all(|(_, erased)| !erased));
+    // 09 §9.7; 0118 A25: a dump taken now holds the item.
+    let dumps = std::env::temp_dir().join(format!("ts-takedown-source-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dumps);
+    app.set_dumps_dir(dumps.clone());
+    triplespace_cli::dump::run(triplespace_cli::dump::Dump {
+        database: database.clone(),
+        replica: None,
+        tenant: TENANT.into(),
+        dir: dumps.clone(),
+        keep: Some(7),
+    })
+    .await
+    .unwrap();
+    let mut anon = Client {
+        router: alice.router.clone(),
+        cookie: None,
+    };
+    let listed = anon.send("GET", "/dumps/", None, None, &[]).await;
+    assert_eq!(
+        listed.body["dumps"].as_array().map(Vec::len),
+        Some(1),
+        "{}",
+        listed.body
+    );
+
+    let body = |token: &str| json!({"reason": "legal", "authority": "notice:7", "comment": "taken down", "token": token});
+    let takedown = |id: &str| format!("/entity/{id}/mirror/erase");
+    // Without `ts-erase`, refused.
+    let mut bob = account(&alice.router, "Bob", "bob-password-1234").await;
+    let bt = bob.csrf().await;
+    let r = bob.rest("POST", &takedown(LOADED), Some(body(&bt))).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    // Parts are not a takedown's to choose; an ID of a source the tenant does not have is
+    // no mirrored entity's; a keyed provider's entity is refused as before (0006 A66); and
+    // so is the release of an ID that is not held.
+    let mut some = body(&t);
+    some["parts"] = json!(["comment"]);
+    let r = alice.rest("POST", &takedown(LOADED), Some(some)).await;
+    assert_eq!(r.body["code"], "ts-erase-subject-parts", "{}", r.body);
+    let r = alice.rest("POST", &takedown("zz:Q1"), Some(body(&t))).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    assert_eq!(r.body["code"], "ts-erase-not-mirrored", "{}", r.body);
+    let r = alice
+        .rest("POST", &takedown("domain:example.org"), Some(body(&t)))
+        .await;
+    assert_eq!(r.body["code"], "ts-erase-keyed", "{}", r.body);
+    let release = format!("/entity/{LOADED}/mirror/release");
+    let r = alice
+        .rest("POST", &release, Some(json!({"token": t})))
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert_eq!(r.body["code"], "ts-not-held", "{}", r.body);
+
+    // 03 §9.9; 0126 A57, A58: what the source's follower refused today, and the error a row
+    // of a work queue keeps, quote what the source said. So does what another tenant's
+    // follower refused, and a provider's, which the takedown is no matter of.
+    follower_refused(&db, TENANT, "source", "lb", LOADED_LABEL).await;
+    follower_refused(&db, "", "provider", "wikidata", "Zzprovider").await;
+    follower_refused(&db, "elsewhere", "source", "lb", "Zzelsewhere").await;
+    let failing = "INSERT INTO ops.projection_work
+             (projection, tenant, partition, \"offset\", key, attempts, failed_at, last_error)
+         VALUES ('entity', $1, 0, 0, 'Q1', 100, now(), $2)";
+    db.execute(
+        failing,
+        &[&TENANT, &format!("bad label \"{LOADED_LABEL}\"")],
+    )
+    .await
+    .unwrap();
+    // 03 §9.3; 0126 A55: an answer of before the takedown is current under its `ETag`.
+    let uri = format!("/w/api.php?action=wbgetentities&ids={LOADED}&format=json");
+    let (status, etag) = conditional(&alice.router, &uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = conditional(&alice.router, &uri, Some(&etag)).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_MODIFIED,
+        "current before the takedown"
+    );
+
+    // The takedown. 0126 §3; 03 §9.11 step 3: what the source said is in some column
+    // before it, and in none of any table when it answers.
+    common::held_first(&database, &[LOADED_LABEL]).await;
+    let since = super::battery::purge_mark(&db).await;
+    let epoch = triplespace_projections::export_epoch::current(&db, TENANT)
+        .await
+        .unwrap();
+    let l0 = triplespace_projections::common::l0_epoch(&db, TENANT)
+        .await
+        .unwrap();
+    let r = alice.rest("POST", &takedown(LOADED), Some(body(&t))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["erased"]["entity"], LOADED, "{}", r.body);
+    assert!(r.body["erase"]["offset"].is_u64(), "{}", r.body);
+    assert!(r.body["hold"]["offset"].is_u64(), "{}", r.body);
+    common::held_only(&database, &[LOADED_LABEL], &[], "when the takedown answers").await;
+    // 03 §9.6: the item's tag and its partner's reach the answers that held it, and the
+    // tenant's own those that name neither (0126 A54).
+    let queued = super::battery::queued_since(&db, since).await;
+    for tag in [
+        format!("entity:{LOADED}"),
+        format!("entity:{partner}"),
+        format!("tenant:{TENANT}"),
+        format!("suggest:{TENANT}"),
+    ] {
+        assert!(queued.contains(&tag), "`{tag}` is queued: {queued:?}");
+    }
+    // 03 §9.3, §12.2: the tenant's L0 epoch moved, so that no process answers from what it
+    // kept, nor takes the `ETag` for current.
+    assert!(
+        triplespace_projections::common::l0_epoch(&db, TENANT)
+            .await
+            .unwrap()
+            > l0,
+        "the tenant's L0 epoch moved"
+    );
+    let (status, _) = conditional(&alice.router, &uri, Some(&etag)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the `ETag` from before the takedown"
+    );
+    // The follower's row lost its rejects and kept its counts; the row that failed says so
+    // still; and the others' are theirs.
+    let refused = refused_today(&db, TENANT, "lb").await;
+    assert!(!refused.contains(LOADED_LABEL), "{refused}");
+    assert!(refused.contains("\"rejected_total\": 1"), "{refused}");
+    for (tenant, name, text) in [
+        ("", "wikidata", "Zzprovider"),
+        ("elsewhere", "lb", "Zzelsewhere"),
+    ] {
+        let refused = refused_today(&db, tenant, name).await;
+        assert!(refused.contains(text), "{refused}");
+    }
+    let failed = db
+        .execute(
+            "DELETE FROM ops.projection_work
+             WHERE projection = 'entity' AND tenant = $1 AND attempts = 100
+               AND last_error IS NOT NULL",
+            &[&TENANT],
+        )
+        .await
+        .unwrap();
+    assert_eq!(failed, 1, "that the row failed stands");
+    // 03 §9.9: the files of the tenant's export jobs go with it.
+    assert_ne!(
+        triplespace_projections::export_epoch::current(&db, TENANT)
+            .await
+            .unwrap(),
+        epoch,
+        "the tenant's export epoch moved"
+    );
+    // The takedown withdraws the dump.
+    let listed = anon.send("GET", "/dumps/", None, None, &[]).await;
+    assert_eq!(listed.body["dumps"], json!([]), "{}", listed.body);
+    let _ = std::fs::remove_dir_all(&dumps);
+    drain(&database).await;
+    common::held_only(&database, &[LOADED_LABEL], &[], "after the worker ran").await;
+    let after = source_records(&database, TENANT, LOADED).await;
+    assert_eq!(after.len(), before.len());
+    assert!(after.iter().all(|(_, erased)| *erased), "{after:?}");
+    // What the source said is gone; what the tenant said stays; the other item stands.
+    assert_eq!(
+        labels_of(&mut alice, LOADED).await,
+        (None, Some("Le nôtre".into()))
+    );
+    assert_eq!(
+        labels_of(&mut alice, LOADED_OPEN).await.0.as_deref(),
+        Some("An open loaded item")
+    );
+    assert!(found_by(&mut alice, LOADED_LABEL).await.is_empty());
+    let held = |id: &'static str| {
+        let database = database.clone();
+        async move {
+            direct(&database)
+                .await
+                .query_one(
+                    "SELECT count(*) FROM view.mirror_hold h JOIN log.partition p USING (partition)
+                     WHERE p.tenant = $1 AND p.name = 'source/lb' AND h.entity_id = $2",
+                    &[&TENANT, &id],
+                )
+                .await
+                .unwrap()
+                .get::<_, i64>(0)
+        }
+    };
+    assert_eq!(held(LOADED).await, 1);
+    // The recent changes and the item's history are read with the erased records and the
+    // hold in the source's partition.
+    alice
+        .api("action=query&list=recentchanges&rcprop=ids|title|comment|user&rclimit=50")
+        .await;
+    mirror_rebuilds_alike(&database).await;
+
+    // A write that names the held ID is refused, as one into a mirror is.
+    {
+        use scatter_ingest::IngestError;
+        use scatter_ingest::write::{Attestation, Request, write_operation};
+        use scatter_projection::Backend as _;
+        let registry = app.registry_for(&db, TENANT).await.unwrap();
+        let request = Request::new(
+            TENANT,
+            Attestation::by("local:7"),
+            triplespace_api_action::edit::now_micros(),
+        );
+        let op = serde_json::from_value(json!({"op": "put", "id": LOADED,
+            "upstream": {"revid": 9}, "size": 90,
+            "entity": {"type": "item", "id": LOADED, "claims": {},
+                       "labels": {"en": {"language": "en", "value": "Defamatory again"}}}}))
+        .unwrap();
+        let store = app.store();
+        let mut cx = store.begin().await.unwrap();
+        let refused = write_operation(store, app.pipeline(), &mut cx, &request, &op, registry)
+            .await
+            .expect_err("the ID is held");
+        assert!(
+            matches!(&refused, IngestError::Held(id) if id == LOADED),
+            "{refused}"
+        );
+        store.rollback(cx).await.unwrap();
+    }
+
+    // An item the source has never held is held before the first load that brings it.
+    // What the source's follower refused of it today goes all the same, and what another
+    // source's did stays: nothing was erased in the tenant.
+    let early = "lb:Q73000003";
+    follower_refused(&db, TENANT, "source", "lb", "Zzearly").await;
+    follower_refused(&db, TENANT, "source", "other", "Zzother").await;
+    let r = alice.rest("POST", &takedown(early), Some(body(&t))).await;
+    let refused = refused_today(&db, TENANT, "lb").await;
+    assert!(!refused.contains("Zzearly"), "{refused}");
+    let refused = refused_today(&db, TENANT, "other").await;
+    assert!(refused.contains("Zzother"), "{refused}");
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(r.body["erase"].is_null(), "{}", r.body);
+    assert!(r.body["hold"]["offset"].is_u64(), "{}", r.body);
+    assert_eq!(held(early).await, 1);
+
+    // The source says both again: the load skips the two held IDs and writes the third.
+    super::marker::load_source(
+        &database,
+        TENANT,
+        "again",
+        &[
+            (LOADED, "Defamatory again"),
+            (LOADED_OPEN, "An open item, renamed"),
+            (early, "Held early"),
+        ],
+    )
+    .await;
+    drain(&database).await;
+    assert_eq!(source_records(&database, TENANT, LOADED).await, after);
+    assert!(source_records(&database, TENANT, early).await.is_empty());
+    common::held_only(
+        &database,
+        &["Defamatory again", "Held early"],
+        &[],
+        "after a load",
+    )
+    .await;
+    assert_eq!(
+        labels_of(&mut alice, LOADED_OPEN).await.0.as_deref(),
+        Some("An open item, renamed")
+    );
+    mirror_rebuilds_alike(&database).await;
+
+    // Released, the next load writes it again; nothing erased comes back by itself.
+    let r = alice
+        .rest(
+            "POST",
+            &release,
+            Some(json!({"comment": "the notice was withdrawn", "token": t})),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["released"]["entity"], LOADED, "{}", r.body);
+    assert_eq!(source_records(&database, TENANT, LOADED).await, after);
+    super::marker::load_source(
+        &database,
+        TENANT,
+        "third",
+        &[
+            (LOADED, "Corrected label"),
+            (LOADED_OPEN, "An open item, renamed"),
+        ],
+    )
+    .await;
+    drain(&database).await;
+    assert_eq!(
+        labels_of(&mut alice, LOADED).await,
+        (Some("Corrected label".into()), Some("Le nôtre".into()))
+    );
+    mirror_rebuilds_alike(&database).await;
+}
+
+const BETA: &str = "beta";
+const BETA_HOST: &str = "beta.example";
+
+/// Another tenant of the instance, `beta`, with an owner of its own, and that owner's
+/// session at the tenant's host.
+pub(super) async fn second_tenant(database: &str, name: &str) -> Client {
+    use triplespace_cli::tenant;
+    const AUTH: &str = "https://auth.example";
+    let pw = std::env::temp_dir().join(format!(
+        "tsmoderation-{}-{name}-beta.pw",
+        std::process::id()
+    ));
+    std::fs::write(&pw, "beta-secret-1234\n").unwrap();
+    tenant::run(tenant::TenantCommand::Create(tenant::Create {
+        database: database.to_string(),
+        key_file: key_file(database),
+        tenant: BETA.into(),
+        base: format!("https://{BETA_HOST}"),
+        name: None,
+        adopt: None,
+        owner: None,
+        owner_name: "Berta".into(),
+        owner_password_file: Some(pw.clone()),
+        operator: None,
+        auth_base: Some(AUTH.into()),
+        owner_login_of: None,
+    }))
+    .await
+    .expect("tenant create");
+    let _ = std::fs::remove_file(pw);
+    let app = App::new(
+        triplespace_db::scratch::pools(database, 4),
+        Secret::derive(&[7u8; 32]),
+        ServerConfig {
+            mode: Mode::Production,
+            trusted_proxies: vec![],
+            dev_tenant: None,
+            farm: triplespace_cli::common::farm_at(database).await.unwrap(),
+            auth_base: Some(AUTH.into()),
+            generator: "Triplespace test".into(),
+            version: None,
+        },
+    )
+    .unwrap();
+    // The client names the first tenant's host in every request; this router's requests
+    // are to the second's.
+    let router = router_with(app, triplespace_api_rest::routes()).layer(
+        axum::middleware::map_request(|mut r: Request<Body>| async move {
+            r.headers_mut()
+                .insert(header::HOST, BETA_HOST.parse().unwrap());
+            r
+        }),
+    );
+    let mut berta = Client {
+        router,
+        cookie: None,
+    };
+    let login =
+        berta.api("action=query&meta=tokens&type=login").await["query"]["tokens"]["logintoken"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let r = berta
+        .api_post(&format!(
+            "action=clientlogin&username=Berta&password=beta-secret-1234&logintoken={}&loginreturnurl=https://{BETA_HOST}/",
+            enc(&login)
+        ))
+        .await;
+    assert_eq!(r["clientlogin"]["status"], "PASS", "{r}");
+    berta
+}
+
+// 01 §5.4; 0126 A64: an entity source is its tenant's, so its takedown is asked at that
+// tenant, whether or not it is the primary one, and reaches that tenant's copy alone. A
+// mirror is the instance's: its takedown stays the primary tenant's.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn a_source_is_taken_down_at_its_own_tenant() {
+    use super::marker::{LOADED, declare_source, load_source};
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, _app, mut alice) =
+        instance_mirroring("erasebeta", None, vec!["internetdomains".into()]).await;
+    let mut berta = second_tenant(&database, "erasebeta").await;
+    for (tenant, label) in [(TENANT, "Said to the first"), (BETA, "Said to the second")] {
+        declare_source(&database, tenant).await;
+        load_source(&database, tenant, "one", &[(LOADED, label)]).await;
+    }
+    drain(&database).await;
+    let db = direct(&database).await;
+    let body = |token: &str| json!({"reason": "legal", "authority": "notice:7", "token": token});
+    let bt = berta.csrf().await;
+    let path = format!("/entity/{LOADED}/mirror/erase");
+
+    // The mirror's data is the instance's, and so is an ID that names no source of the
+    // tenant's.
+    let r = berta
+        .rest("POST", "/entity/XDQ21/mirror/erase", Some(body(&bt)))
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    assert_eq!(r.body["code"], "permissiondenied", "{}", r.body);
+    let r = berta
+        .rest("POST", "/entity/zz:Q1/mirror/erase", Some(body(&bt)))
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    assert_eq!(r.body["code"], "ts-erase-not-mirrored", "{}", r.body);
+
+    // What reaches everything a tenant serves reaches the second's, and nothing of the
+    // first's (0126 A54, A55, A58, A64).
+    for (tenant, text) in [(TENANT, "Zzfirst"), (BETA, "Zzsecond")] {
+        follower_refused(&db, tenant, "source", "lb", text).await;
+    }
+    let l0 = |tenant: &'static str| {
+        let db = &db;
+        async move {
+            triplespace_projections::common::l0_epoch(db, tenant)
+                .await
+                .unwrap()
+        }
+    };
+    let (first, second) = (l0(TENANT).await, l0(BETA).await);
+    let since = super::battery::purge_mark(&db).await;
+    let r = berta.rest("POST", &path, Some(body(&bt))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let tags: Vec<(String, String)> = db
+        .query(
+            "SELECT DISTINCT tenant, tag FROM ops.purge WHERE id > $1 ORDER BY 1, 2",
+            &[&since],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    assert!(tags.iter().all(|(tenant, _)| tenant == BETA), "{tags:?}");
+    for tag in [format!("entity:{LOADED}"), format!("tenant:{BETA}")] {
+        assert!(tags.iter().any(|(_, t)| *t == tag), "`{tag}`: {tags:?}");
+    }
+    assert_eq!(l0(TENANT).await, first, "the first tenant's L0 epoch");
+    assert!(l0(BETA).await > second, "the second tenant's L0 epoch");
+    assert!(
+        refused_today(&db, TENANT, "lb").await.contains("Zzfirst"),
+        "the first tenant's follower"
+    );
+    assert!(
+        !refused_today(&db, BETA, "lb").await.contains("Zzsecond"),
+        "the second tenant's follower"
+    );
+    common::held_only(
+        &database,
+        &["Said to the second"],
+        &[],
+        "when the takedown answers",
+    )
+    .await;
+    drain(&database).await;
+    let erased = |records: Vec<(i64, bool)>| records.iter().map(|(_, e)| *e).collect::<Vec<_>>();
+    assert_eq!(
+        erased(source_records(&database, BETA, LOADED).await),
+        [true]
+    );
+    assert_eq!(
+        erased(source_records(&database, TENANT, LOADED).await),
+        [false]
+    );
+    assert_eq!(
+        labels_of(&mut alice, LOADED).await.0.as_deref(),
+        Some("Said to the first")
+    );
+    mirror_rebuilds_alike(&database).await;
+
+    // The hold is the second tenant's: a load of the first tenant's source writes the ID,
+    // and the second tenant's skips it until it is released there.
+    for tenant in [TENANT, BETA] {
+        load_source(&database, tenant, "two", &[(LOADED, "Said again")]).await;
+    }
+    assert_eq!(
+        erased(source_records(&database, TENANT, LOADED).await),
+        [false, false]
+    );
+    assert_eq!(
+        erased(source_records(&database, BETA, LOADED).await),
+        [true]
+    );
+    let t = alice.csrf().await;
+    let release = format!("/entity/{LOADED}/mirror/release");
+    let r = alice
+        .rest("POST", &release, Some(json!({"token": t})))
+        .await;
+    assert_eq!(r.body["code"], "ts-not-held", "{}", r.body);
+    let r = berta
+        .rest("POST", &release, Some(json!({"token": bt})))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+}
+
+// 01 §5.3; 0009 §7; 0078 §2; 0126 A64: an ID with a colon is a keyed entity's, whose change
+// sets are filed under its surrogate (`domain#3`), or a source's item's, whose own are
+// filed under the ID. A change set of the tenant's about either, once its content is
+// erased, leaves the entity's later states, as one of a local item does.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_erased_change_set_of_an_id_with_a_colon_leaves_the_later_states() {
+    use super::marker::LOADED_OPEN;
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, _app, mut alice) = instance("erasecolon").await;
+    super::marker::loaded_source(&database).await;
+    drain(&database).await;
+    let t = alice.csrf().await;
+    for (id, first, second) in [
+        (
+            "domain:example.org",
+            "Libel of a domain",
+            "The domain's own",
+        ),
+        (LOADED_OPEN, "Libel of an item", "The item's own"),
+    ] {
+        let mut revids = Vec::new();
+        // The first says a label the second does not touch.
+        for (field, text) in [("labels", first), ("descriptions", second)] {
+            let r = alice
+                .api_post(&format!(
+                    "action=wbeditentity&id={}&data={}&token={}",
+                    enc(id),
+                    enc(&json!({field: {"fr": {"language": "fr", "value": text}}}).to_string()),
+                    enc(&t)
+                ))
+                .await;
+            assert!(r.get("error").is_none(), "{id}: {r}");
+            revids.push(r["entity"]["lastrevid"].as_u64().expect("a revision"));
+        }
+        drain(&database).await;
+        common::held_first(&database, &[first]).await;
+        let record = record_of(&mut alice, revids[0]).await;
+        let r = erase(
+            &mut alice,
+            record,
+            json!({"parts": ["content"], "reason": "legal", "authority": "notice:3", "token": t}),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::OK, "{id}: {}", r.body);
+        common::held_only(&database, &[first], &[], "when the erasure answers").await;
+        drain(&database).await;
+        common::held_only(&database, &[first], &[], "after the worker ran").await;
+        let got = alice
+            .api(&format!("action=wbgetentities&ids={}", enc(id)))
+            .await;
+        assert_eq!(
+            got["entities"][id]["descriptions"]["fr"]["value"], second,
+            "{got}"
+        );
+    }
     mirror_rebuilds_alike(&database).await;
 }
 
@@ -3083,7 +4115,7 @@ fn the_registries_name_handlers_that_exist() {
 }
 
 /// A job's row: its status, whether it has counts, and how many rejected lines it shows.
-async fn job_row(db: &tokio_postgres::Client, job: i64) -> (String, bool, i64) {
+pub(super) async fn job_row(db: &tokio_postgres::Client, job: i64) -> (String, bool, i64) {
     let r = db
         .query_one(
             "SELECT j.status, j.counts IS NOT NULL,
@@ -3115,7 +4147,13 @@ pub(super) async fn job_event(db: &tokio_postgres::Client, job: i64, action: &st
 }
 
 /// Appends a job event to the tenant's `log` partition, as a job writes one.
-async fn job_event_as_it_was(app: &App, actor: &str, job: u64, action: &str, params: Value) {
+pub(super) async fn job_event_as_it_was(
+    app: &App,
+    actor: &str,
+    job: u64,
+    action: &str,
+    params: Value,
+) {
     use scatter_ingest::store::{IngestStore as _, Sequence};
     use scatter_projection::Backend as _;
     let store = app.store();

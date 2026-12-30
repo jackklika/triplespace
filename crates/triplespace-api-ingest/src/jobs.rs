@@ -27,6 +27,9 @@
 //! waits, and holds nothing else back. A follower's row is put back after each pass
 //! ([`Outcome::Again`]), to be claimed again when its interval has passed.
 //!
+//! A job acts for the account that submitted it and does no more than the submission could
+//! have ([`crate::authority`]): the row says what the submission had less.
+//!
 //! implements 0104 §4 (A14)
 //! implements 0104 §8 (A1)
 
@@ -41,16 +44,17 @@ use scatter_ingest::IngestStore as _;
 use scatter_ingest::job::{Counts, Job};
 use scatter_ingest::store::Sequence;
 use scatter_ingest::write::Attestation;
-use scatter_log_postgres::PgClient;
 use scatter_projection::{Backend as _, Pipeline};
 use scatter_wikibase_changeset::job::{JobHeader, Mode};
 use tokio_postgres::GenericClient;
 use triplespace_projections::PgCx;
 use triplespace_projections::acl_read::Viewer;
+use triplespace_projections::common::Partitions;
 use triplespace_projections::entities::EntityProjection;
 use triplespace_projections::shown::ShownActor;
 
 use crate::PgIngest;
+use crate::authority::Authority;
 use crate::import::{ImportRequest, Stage, run_request};
 
 /// How long a claimed row may go without a heartbeat before it counts as dead.
@@ -270,6 +274,9 @@ pub struct Submission {
     pub payload: Option<Vec<u8>>,
     /// Who submitted it: the job's actor.
     pub actor: String,
+    /// What the submission had less than its actor's account, and the right it was made
+    /// under: the job does no more (09 §9.5).
+    pub authority: Authority,
 }
 
 fn store_err(e: impl std::fmt::Display) -> IngestError {
@@ -347,10 +354,11 @@ async fn enqueue(
             graph: "log".to_string(),
         })?;
     let id = store.next_id(&mut cx, "", &Sequence::Job).await?;
+    let authority = serde_json::to_value(&s.authority).map_err(store_err)?;
     cx.conn()
         .execute(
-            "INSERT INTO ops.job_queue (tenant, job_id, partition, kind, params, payload, actor_key)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            "INSERT INTO ops.job_queue (tenant, job_id, partition, kind, params, payload, actor_key, authority)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
             &[
                 &s.tenant,
                 &i64::try_from(id).map_err(store_err)?,
@@ -359,6 +367,7 @@ async fn enqueue(
                 &s.params,
                 &s.payload.as_deref(),
                 &s.actor,
+                &authority,
             ],
         )
         .await
@@ -460,7 +469,9 @@ pub type ShownJob = (QueuedJob<ShownActor>, bool);
 /// The rows as `viewer` is shown them: each with its submitter as the viewer may see them
 /// in place of the key, and as the reader's own where the key is `own`. The key decides
 /// that here, so that an account whose name is hidden from itself still reads its own job.
-async fn shown<C: PgClient>(
+/// A job that runs has a start in the log, and is told without why it is run where the
+/// comment of that start is hidden, as its record is (0126 A73).
+async fn shown<C: Partitions>(
     client: &C,
     viewer: &Viewer,
     own: Option<&str>,
@@ -470,9 +481,21 @@ async fn shown<C: PgClient>(
     keys.sort();
     keys.dedup();
     let actors = viewer.actors(client, &keys).await?;
+    let ids: Vec<i64> = rows
+        .iter()
+        .filter_map(|q| i64::try_from(q.job_id).ok())
+        .collect();
+    let unexplained =
+        triplespace_projections::queries::jobs::unexplained(client, &viewer.tenant, &ids).await?;
     Ok(rows
         .into_iter()
-        .map(|q| {
+        .map(|mut q| {
+            if i64::try_from(q.job_id).is_ok_and(|id| unexplained.contains(&id)) {
+                triplespace_projections::queries::jobs::withhold_reason(
+                    &mut q.params,
+                    Some(&q.kind),
+                );
+            }
             let is_own = own == Some(q.actor.as_str());
             let actor = actors
                 .get(&q.actor)
@@ -501,7 +524,7 @@ async fn shown<C: PgClient>(
 /// # Errors
 ///
 /// The store's.
-pub async fn queued_shown<C: PgClient>(
+pub async fn queued_shown<C: Partitions>(
     client: &C,
     viewer: &Viewer,
     own: Option<&str>,
@@ -518,7 +541,7 @@ pub async fn queued_shown<C: PgClient>(
 /// # Errors
 ///
 /// The store's.
-pub async fn queued_one_shown<C: PgClient>(
+pub async fn queued_one_shown<C: Partitions>(
     client: &C,
     viewer: &Viewer,
     own: Option<&str>,
@@ -590,11 +613,31 @@ pub struct Claimed {
     pub payload: Option<Vec<u8>>,
     /// The job's actor.
     pub actor: String,
+    /// What the submission had less than the actor's account; `None` where the row says
+    /// nothing that can be read, as one queued before rows said it (09 §9.5).
+    pub authority: Option<Authority>,
     /// The job ID an earlier runner ran it under before it died, if any: marked
     /// interrupted by this claim.
     pub resumes: Option<u64>,
     /// How many passes in a row have failed, for work that goes on (0104 A12).
     pub failures: u32,
+}
+
+/// What a job that acts for its submitter fails with where its row does not say what the
+/// submission was allowed.
+const UNSAID: &str = "it was queued by a version of the server that did not keep what the request's credential allowed: submit it again";
+
+impl Claimed {
+    /// The authority of a job that writes for its submitter. One whose row does not say what
+    /// the submission was allowed does nothing, since a key may have asked for more than it
+    /// could have done itself (0118 §6, A36).
+    ///
+    /// # Errors
+    ///
+    /// Where the row does not say it.
+    pub fn authority(&self) -> Result<&Authority, IngestError> {
+        self.authority.as_ref().ok_or_else(|| store_err(UNSAID))
+    }
 }
 
 /// The header of a job's start record where the runner writes it for the kind: a dump's
@@ -759,7 +802,7 @@ pub async fn file_stands<C: GenericClient>(
 /// What one transaction of [`claim`] came to.
 enum Step {
     /// A job to run.
-    Claimed(Claimed),
+    Claimed(Box<Claimed>),
     /// A job was failed in place of another run; look again.
     GaveUp,
     /// Nothing this runner may claim now.
@@ -783,7 +826,7 @@ pub async fn claim(
 ) -> Result<Option<Claimed>, IngestError> {
     loop {
         match claim_step(store, pipeline, runner, now).await? {
-            Step::Claimed(claimed) => return Ok(Some(claimed)),
+            Step::Claimed(claimed) => return Ok(Some(*claimed)),
             Step::GaveUp => {}
             Step::Nothing => return Ok(None),
         }
@@ -839,7 +882,7 @@ async fn claim_step(
         row = cx
             .conn()
             .query_opt(
-                "SELECT q.tenant, q.job_id, q.kind, q.params, q.payload, q.actor_key, q.claimed_at IS NOT NULL, q.attempts, q.failures
+                "SELECT q.tenant, q.job_id, q.kind, q.params, q.payload, q.actor_key, q.claimed_at IS NOT NULL, q.attempts, q.failures, q.authority
                  FROM ops.job_queue q
                  WHERE q.partition = $3
                    AND (q.claimed_at IS NULL OR q.heartbeat < now() - make_interval(secs => $1::double precision))
@@ -878,6 +921,9 @@ async fn claim_step(
     let was_claimed: bool = row.get(6);
     let attempts = u32::try_from(row.get::<_, i32>(7)).unwrap_or(0);
     let failures = u32::try_from(row.get::<_, i32>(8)).unwrap_or(0);
+    let authority = row
+        .get::<_, Option<serde_json::Value>>(9)
+        .and_then(|v| serde_json::from_value::<Authority>(v).ok());
     let old = u64::try_from(old_id).map_err(store_err)?;
     // An erasure took the file the job was submitted with (03 §9.9; 0126 A38, A48): the
     // job is not run, whether it had been claimed before or not.
@@ -893,16 +939,17 @@ async fn claim_step(
             .await
             .map_err(store_err)?;
         store.commit(cx).await?;
-        return Ok(Step::Claimed(Claimed {
+        return Ok(Step::Claimed(Box::new(Claimed {
             tenant,
             job_id: old,
             kind,
             params,
             payload,
             actor,
+            authority,
             resumes: None,
             failures,
-        }));
+        })));
     }
     // The earlier runner died. Its job is interrupted where it had started, and the
     // work runs again under a new ID (0104 §4), unless it has had its attempts.
@@ -955,16 +1002,17 @@ async fn claim_step(
         .await
         .map_err(store_err)?;
     store.commit(cx).await?;
-    Ok(Step::Claimed(Claimed {
+    Ok(Step::Claimed(Box::new(Claimed {
         tenant,
         job_id: new_id,
         kind,
         params,
         payload,
         actor,
+        authority,
         resumes: Some(old),
         failures,
-    }))
+    })))
 }
 
 /// Writes a claimed row's heartbeat and progress. `Ok(false)` where the row is no longer
@@ -1209,6 +1257,7 @@ async fn run_kind(
             claimed.kind.name()
         ))),
         Kind::Import => {
+            let authority = claimed.authority()?;
             let request: ImportRequest =
                 serde_json::from_value(claimed.params.clone()).map_err(store_err)?;
             let bytes = claimed
@@ -1241,6 +1290,7 @@ async fn run_kind(
                 &**client,
                 &claimed.tenant,
                 &claimed.actor,
+                authority,
                 &request,
                 Some(claimed.job_id),
                 pages,
@@ -1278,6 +1328,7 @@ async fn run_kind(
                 &**client,
                 &claimed.tenant,
                 &claimed.actor,
+                claimed.authority()?,
                 reverts,
                 Some(claimed.job_id),
                 reason.as_deref(),
@@ -1306,6 +1357,7 @@ async fn run_nuke(
     claimed: &Claimed,
     now: fn() -> u64,
 ) -> Result<(), IngestError> {
+    let authority = claimed.authority()?;
     let request: crate::nuke::NukeRequest =
         serde_json::from_value(claimed.params.clone()).map_err(store_err)?;
     let pool = store.backend().pool().clone();
@@ -1320,6 +1372,7 @@ async fn run_nuke(
         &**client,
         &claimed.tenant,
         &claimed.actor,
+        authority,
         &request,
         Some(claimed.job_id),
         &registry,

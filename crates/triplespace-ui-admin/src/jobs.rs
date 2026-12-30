@@ -57,6 +57,7 @@ const COUNTS: &[(&str, &str)] = &[
 const IMPORT_COUNTS: &[(&str, &str)] = &[
     ("revisions", "ts-job-count-revisions"),
     ("present", "ts-job-count-present"),
+    ("erased", "ts-job-count-erased"),
     ("restored", "ts-job-count-restored"),
 ];
 

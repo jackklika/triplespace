@@ -361,3 +361,70 @@ pub async fn on_target<C: PgClient>(
         .map(|r| r.get(0))
         .collect())
 }
+
+/// The threads that have a post of one of these `DiscussionTools` names (0090 §9),
+/// wherever they are homed. An import's read of what it wrote, once it was moved.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn of_comments<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    names: &[String],
+) -> Result<Vec<i64>, Error> {
+    Ok(client
+        .query(
+            "SELECT DISTINCT thread_id FROM view.post WHERE tenant = $1 AND dt_name = ANY($2)",
+            &[&tenant, &names],
+        )
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect())
+}
+
+/// Whether a thread is still read where it is homed: neither it nor the talk page it is on
+/// is deleted. An import's read of what it wrote.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn stands<C: PgClient>(client: &C, tenant: &str, thread: i64) -> Result<bool, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT 1 FROM view.thread t
+               JOIN view.page p ON p.tenant = t.tenant AND p.page_id = t.page_id AND NOT p.deleted
+               LEFT JOIN view.page k ON k.tenant = t.tenant AND k.page_id = t.talk_page_id
+              WHERE t.tenant = $1 AND t.page_id = $2 AND NOT coalesce(k.deleted, false)",
+            &[&tenant, &thread],
+        )
+        .await?
+        .is_some())
+}
+
+/// The threads homed on surrogates whose raw value was erased (07 §1.4), which no name
+/// finds any more; `kind` is an actor target's, as [`crate::threads::target_columns`]
+/// gives it. An import's read of what it wrote, once the user's name was erased.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn on_nameless<C: PgClient>(
+    client: &C,
+    tenant: &str,
+    kind: i16,
+) -> Result<Vec<i64>, Error> {
+    Ok(client
+        .query(
+            "SELECT t.page_id FROM view.actor a
+               JOIN view.thread t ON t.tenant = a.tenant AND t.target_kind = $2
+                AND t.target_id = a.actor_key
+             WHERE a.tenant = $1 AND a.actor_key LIKE 'actor:%' AND a.raw IS NULL",
+            &[&tenant, &kind],
+        )
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect())
+}

@@ -344,6 +344,52 @@ async fn tenants_by_request() {
         .get(0);
     assert!(eta_request.is_some());
     assert!(pending(&db).await.unwrap().is_empty());
+
+    // 0013 A134: a rebuild that begins once the tenant is in the log. The request is done
+    // and not looked at again, so its owner is bound to the login after the rebuild, by the
+    // pass that made the tenant. Before, the pass ended there and the owner had no login.
+    // The views are emptied with the mark, the registry the login is found by among them.
+    let asked = ask("theta", "theta.example", Some(&alpha_owner));
+    file(&database, &alpha_owner, &asked, None).await.unwrap();
+    db.batch_execute(
+        "CREATE FUNCTION log.emptied() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS
+         $$ BEGIN INSERT INTO ops.rebuild DEFAULT VALUES ON CONFLICT DO NOTHING;
+                  DELETE FROM view.registry; RETURN NULL; END $$;
+         CREATE CONSTRAINT TRIGGER emptied AFTER UPDATE ON log.partition
+           DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION log.emptied()",
+    )
+    .await
+    .unwrap();
+    let rebuilt = async {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while db
+            .query_opt("SELECT 1 FROM ops.rebuild", &[])
+            .await
+            .unwrap()
+            .is_none()
+        {
+            assert!(std::time::Instant::now() < end, "the tenant was not made");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        db.batch_execute("DROP TRIGGER emptied ON log.partition")
+            .await
+            .unwrap();
+        triplespace_cli::status::rebuild(triplespace_cli::status::Target {
+            database: database.clone(),
+        })
+        .await
+    };
+    let (done, rebuilt) = tokio::join!(provisioner.pass(), rebuilt);
+    rebuilt.expect("the rebuild");
+    let done = done.expect("the pass");
+    assert!(matches!(&done[0].1, Outcome::Created(_)), "{done:?}");
+    let theta_issuer = common::issuer_of(&db, "theta").await.unwrap();
+    assert_eq!(
+        triplespace_accounts::logins::login_of(&db, "theta", &format!("{theta_issuer}:1"))
+            .await
+            .unwrap(),
+        alpha_login
+    );
 }
 
 /// Files a request for `act` on `slug` as `filer`, with an offer for an acceptance.

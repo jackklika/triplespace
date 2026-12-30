@@ -510,9 +510,14 @@ struct Subscription {
     /// What the caller came with, its session or key: who it is and what it may read are
     /// asked again whenever there are rows to send.
     credentials: HeaderMap,
+    /// The address the subscription came from: the blocks on it hold for the stream as they
+    /// did for the request (09 §3.5), and those set since as well.
+    address: Option<std::net::IpAddr>,
     /// The caller as last resolved.
     caller: Caller,
     holding: Option<Holding>,
+    /// The views as the stream began on them ([`triplespace_projections::tenants::whole`]).
+    views: Option<i64>,
     /// Where the next poll reads from.
     marks: feed::Marks,
     /// The marks as of the last event sent: the next event's ID once its row is added.
@@ -522,7 +527,8 @@ struct Subscription {
 
 /// The next `change` event of a stream: the next row read, or, when none is left, the
 /// rows written since the marks, looked for once a [`POLL`] until there are some. `None`
-/// ends the stream, on a database failure; the consumer resumes from its last event's ID.
+/// ends the stream, on a database failure or once a rebuild has emptied the views (0013
+/// A133); the consumer resumes from its last event's ID.
 async fn next_change(
     mut sub: Subscription,
 ) -> Option<(Result<SseEvent, Infallible>, Subscription)> {
@@ -558,9 +564,10 @@ async fn next_change(
         // is no longer who subscribed, or may no longer read, is sent nothing further:
         // the stream ends, and a new subscription answers it as it now stands.
         if next != sub.marks {
-            let caller = Caller::resolve(&**client, &sub.tenant.slug, &sub.credentials)
-                .await
-                .ok()?;
+            let caller =
+                Caller::resolve_at(&**client, &sub.tenant.slug, &sub.credentials, sub.address)
+                    .await
+                    .ok()?;
             if caller.identity.actor_key != sub.caller.identity.actor_key
                 || caller.require("read").is_err()
             {
@@ -575,11 +582,7 @@ async fn next_change(
             .await
             .ok()?;
             sub.caller = caller;
-            if viewer.groups != sub.viewer.groups
-                || viewer.every != sub.viewer.every
-                || viewer.excluded != sub.viewer.excluded
-                || viewer.hidden != sub.viewer.hidden
-            {
+            if !viewer.reads_alike(&sub.viewer) {
                 sub.viewer = viewer;
                 (rows, next) = feed::since(
                     &**client,
@@ -590,6 +593,15 @@ async fn next_change(
                 )
                 .await
                 .ok()?;
+            }
+            // What a rebuild has made again of the views it emptied may lack what hides
+            // it: the stream ends, and a new subscription is answered when the views are
+            // whole (0013 A133).
+            if !triplespace_projections::tenants::still_whole(&**client, sub.views)
+                .await
+                .ok()?
+            {
+                return None;
             }
         }
         drop(client);
@@ -668,6 +680,10 @@ pub async fn stream(
             Err(e) => return internal(&e),
         },
     };
+    let views = match triplespace_projections::tenants::whole(ctx.db()).await {
+        Ok(v) => v,
+        Err(e) => return internal(&e),
+    };
     let sub = Subscription {
         app,
         tenant: ctx.tenant.clone(),
@@ -675,8 +691,10 @@ pub async fn stream(
         feed,
         viewer,
         credentials: headers.clone(),
+        address: triplespace_api_action::rate::client_address(),
         caller: ctx.caller.clone(),
         holding,
+        views,
         sent: marks.clone(),
         marks,
         queue: VecDeque::new(),

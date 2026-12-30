@@ -30,7 +30,10 @@ pub struct TenantEntry {
 }
 
 impl TenantEntry {
-    fn from_config(slug: String, config: &serde_json::Value) -> Option<Self> {
+    /// The tenant a `tenant:{slug}` record of the instance `config` registers; `None` for one
+    /// without a base or an issuer code.
+    #[must_use]
+    pub fn from_config(slug: String, config: &serde_json::Value) -> Option<Self> {
         let text = |k: &str| {
             config
                 .get(k)
@@ -68,11 +71,61 @@ pub async fn tenants<C: GenericClient>(
             &[],
         )
         .await?;
-    Ok(rows
-        .iter()
+    Ok(registered(&rows))
+}
+
+/// The [`tenants`] requests are answered for: every one, and none while the mark of a
+/// rebuild that has not finished stands (03 §6.1; 0013 A133), read in the same statement,
+/// so that a request finds a tenant only where the views were whole when it looked.
+pub async fn served<C: GenericClient>(
+    client: &C,
+) -> Result<Vec<TenantEntry>, tokio_postgres::Error> {
+    let rows = client
+        .query(
+            "SELECT code, config FROM view.registry
+             WHERE tenant = '' AND kind = 'tenant' AND NOT EXISTS (SELECT 1 FROM ops.rebuild)
+             ORDER BY code",
+            &[],
+        )
+        .await?;
+    Ok(registered(&rows))
+}
+
+/// What refuses to read views that are not [`whole`] says.
+pub const NOT_WHOLE: &str = triplespace_db::rebuild::STANDING;
+
+/// Whether the views are whole (03 §6.1; 0013 A133): `None` while a rebuild has emptied them
+/// and not made them all again, and otherwise how many rebuilds have (the cache epoch, 03
+/// §9.4, which each counts up before it takes its mark away).
+///
+/// [`served`] asks for a request, as the request begins. What goes on reading after that, a
+/// stream or an export, asks when it begins and again once it has read and before it sends:
+/// what was read between two equal answers was read of whole views. A dump asks once, in the
+/// snapshot it reads.
+pub async fn whole<C: GenericClient>(client: &C) -> Result<Option<i64>, tokio_postgres::Error> {
+    client
+        .query_one(
+            "SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM ops.rebuild)
+                         THEN coalesce((SELECT epoch FROM ops.cache_epoch WHERE id), 0) END",
+            &[],
+        )
+        .await
+        .map(|r| r.get(0))
+}
+
+/// Whether the views are still those that `then` said were [`whole`].
+pub async fn still_whole<C: GenericClient>(
+    client: &C,
+    then: Option<i64>,
+) -> Result<bool, tokio_postgres::Error> {
+    Ok(then.is_some() && whole(client).await? == then)
+}
+
+fn registered(rows: &[tokio_postgres::Row]) -> Vec<TenantEntry> {
+    rows.iter()
         .filter_map(|r| TenantEntry::from_config(r.get(0), &r.get::<_, serde_json::Value>(1)))
         .filter(|t| t.status != "erased")
-        .collect())
+        .collect()
 }
 
 /// The slugs of the erased tenants (08 §6.6; 0111 A3), whose blob scopes the blob
@@ -153,6 +206,41 @@ pub async fn primary<C: GenericClient>(
         )
         .await?;
     Ok(row.and_then(|r| r.get(0)))
+}
+
+/// The slugs of the tenants in the order a unit of work that moves the L0 epoch of each takes
+/// their rows (03 §9.10; 0126 A74): the primary wiki's, then the others' by code, which is
+/// the order in which a change of one of its interface messages moves them too
+/// ([`sharing_messages_of`]).
+///
+/// # Errors
+///
+/// The database's.
+pub async fn primary_first<C: GenericClient>(
+    client: &C,
+) -> Result<Vec<String>, tokio_postgres::Error> {
+    let primary = primary(client).await?;
+    let mut all: Vec<String> = tenants(client).await?.into_iter().map(|t| t.slug).collect();
+    // A stable sort: the others stay in their order.
+    all.sort_by_key(|slug| primary.as_ref() != Some(slug));
+    Ok(all)
+}
+
+/// The slugs of the wikis whose interface messages are `tenant`'s under their own (0095
+/// §2): every other one, where `tenant` is the instance's primary wiki, and none otherwise.
+pub async fn sharing_messages_of<C: GenericClient>(
+    client: &C,
+    tenant: &str,
+) -> Result<Vec<String>, tokio_postgres::Error> {
+    if primary(client).await?.is_none_or(|p| p != tenant) {
+        return Ok(Vec::new());
+    }
+    let all = tenants(client).await?;
+    Ok(all
+        .into_iter()
+        .map(|t| t.slug)
+        .filter(|slug| slug != tenant)
+        .collect())
 }
 
 /// The farm (0046 §6; 0079 §4): the instance `config`'s `farm` record.

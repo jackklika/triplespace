@@ -69,7 +69,7 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
     // An action of the accounts service, which runs on that pool's connection
     // (`api::connection_for`): its writes are one transaction on it, not on a second
     // connection from the same pool.
-    if !ctx.client.begin().await? {
+    if !ctx.client.begin_beside().await? {
         return Err(ApiError::internal(
             "a unit of work is already open on the connection",
         ));
