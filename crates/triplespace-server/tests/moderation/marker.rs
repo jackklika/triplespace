@@ -2798,7 +2798,9 @@ pub(super) async fn loaded_source(database: &str) {
             "descriptions": {}, "aliases": {}, "claims": {}, "sitelinks": {}})
         .to_string()
     };
-    let dump = std::env::temp_dir().join(format!("ts-marker-{}.json", std::process::id()));
+    // In the instance's own directory: the tests of this binary run together, and each
+    // removes its dump.
+    let dump = super::key_file(database).with_file_name("marker-dump.json");
     std::fs::write(
         &dump,
         format!(
