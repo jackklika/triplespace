@@ -3087,7 +3087,7 @@ async fn a_move_is_told_from_its_records_bytes() {
     let told = format!("SELECT encode(substring($1::bytea FOR 48), 'hex') ~ ({pattern})");
 
     let client = connect(&admin_config().expect("checked above")).await;
-    let moves = async |op: &PageOp, erased: bool| -> bool {
+    let told_a_move = async |op: &PageOp, erased: bool| -> bool {
         let text = Value::text("bopdmove");
         let mut body = Body::core(&Value::from_json(&op.to_json()), &text, &text).unwrap();
         if erased {
@@ -3126,8 +3126,8 @@ async fn a_move_is_told_from_its_records_bytes() {
                     redirect,
                     displaced,
                 };
-                assert!(moves(&moved, false).await, "{moved:?}");
-                assert!(!moves(&moved, true).await, "{moved:?}, erased");
+                assert!(told_a_move(&moved, false).await, "{moved:?}");
+                assert!(!told_a_move(&moved, true).await, "{moved:?}, erased");
             }
             let created = PageOp::Create {
                 ns,
@@ -3136,7 +3136,7 @@ async fn a_move_is_told_from_its_records_bytes() {
                 minor: true,
                 source: None,
             };
-            assert!(!moves(&created, false).await, "{created:?}");
+            assert!(!told_a_move(&created, false).await, "{created:?}");
         }
     }
     for model in [None, Some("bopdmove".to_string())] {
@@ -3145,6 +3145,6 @@ async fn a_move_is_told_from_its_records_bytes() {
             minor: false,
             source: None,
         };
-        assert!(!moves(&edited, false).await, "{edited:?}");
+        assert!(!told_a_move(&edited, false).await, "{edited:?}");
     }
 }

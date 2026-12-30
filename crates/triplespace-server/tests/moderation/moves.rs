@@ -653,11 +653,14 @@ async fn repaired(name: &str, behind: bool) {
     assert!(left.contains_key("view.entity_revision.state"), "{left:?}");
     assert!(left.contains_key("view.page_text.tsv"), "{left:?}");
     if behind {
-        // The feed stands at the first page's first text.
+        // What is composed after a commit, the feed with it, stands at the first page's
+        // libel (03 §6.2).
+        let partition = scatter_log_postgres::ids::partition_to_db(partition);
         db.batch_execute(&format!(
             "DELETE FROM view.activity WHERE partition = {partition} AND \"offset\" >= {first};
              UPDATE ops.projection_state SET applied_offset = {first}
-              WHERE projection = 'activity' AND partition = {partition};
+              WHERE projection IN ('entity', 'identity', 'activity', 'fetch_queue')
+                AND partition = {partition};
              DELETE FROM view.page_text t USING view.page p
               WHERE p.tenant = t.tenant AND p.page_id = t.page_id AND p.title = 'Two moved'"
         ))
@@ -715,9 +718,12 @@ async fn repaired(name: &str, behind: bool) {
             assert_eq!(shown(&h, r).as_deref(), Some(STANDS), "{when}, r{r}: {h:?}");
         }
     };
-    if !behind {
-        read(&mut anon, "once it is applied").await;
+    if behind {
+        // As a server does, once it starts.
+        let composed = app.compose_behind().await.expect("the feed catches up");
+        assert!(composed > 0, "the feed was behind");
     }
+    read(&mut anon, "once it is applied").await;
     drain(&database).await;
     common::held_only(&database, &[LIBEL, LINK], &[], "after the worker ran").await;
     read(&mut anon, "after the worker ran").await;
