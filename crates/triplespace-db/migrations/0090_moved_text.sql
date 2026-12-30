@@ -21,7 +21,8 @@ ALTER TABLE view.entity_revision ADD CONSTRAINT entity_revision_one_text
 -- whole is, is no revision here and has no row. The operation is read where the record's
 -- canonical CBOR puts it (01 §2.3): the body's first part is its salt and the content's
 -- bytes, whose map begins with `ns`, where there is one, and `op`, so no title or text is
--- taken for it.
+-- taken for it. The log is read partition by partition, from the list of the partitions of
+-- pages: joined whole, it is scanned whole, a mirror's millions of records with it.
 CREATE TEMPORARY TABLE page_revision ON COMMIT DROP AS
 SELECT r.tenant, r.partition, r."offset", r.revid, r.page_id::text AS page_id, r.moves,
        max(r."offset") FILTER (WHERE NOT r.moves)
@@ -35,12 +36,15 @@ SELECT r.tenant, r.partition, r."offset", r.revid, r.page_id::text AS page_id, r
                  '|2.|3[0-7]|38..|39.{4}|3a.{8}))?'                 --   below nought or not
                  '626f70646d6f7665'                                 -- "op": "move"
                ) AS moves
-          FROM log.record r
-          JOIN log.partition p USING (partition)
-          JOIN ops.projection_state s ON s.partition = r.partition AND s.projection = 'page'
-         WHERE p.name = 'pages' AND r.payload_type = 'scatter:v0/page'
-           AND r."offset" < s.applied_offset AND r.erased & 1 = 0
-           AND r.revid IS NOT NULL AND r.page_id IS NOT NULL) r;
+          FROM log.partition p
+          JOIN ops.projection_state s ON s.partition = p.partition AND s.projection = 'page'
+         CROSS JOIN LATERAL (
+               SELECT l.* FROM log.record l
+                WHERE l.partition = p.partition AND l."offset" < s.applied_offset
+                  AND l.payload_type = 'scatter:v0/page' AND l.erased & 1 = 0
+                  AND l.revid IS NOT NULL AND l.page_id IS NOT NULL
+               OFFSET 0) r
+         WHERE p.name = 'pages') r;
 
 -- A revision whose text is not held had no row, so the text before it was read in its
 -- place.
