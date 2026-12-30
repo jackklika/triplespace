@@ -348,11 +348,13 @@ async fn tenants_by_request() {
     // 0013 A134: a rebuild that begins once the tenant is in the log. The request is done
     // and not looked at again, so its owner is bound to the login after the rebuild, by the
     // pass that made the tenant. Before, the pass ended there and the owner had no login.
+    // The views are emptied with the mark, the registry the login is found by among them.
     let asked = ask("theta", "theta.example", Some(&alpha_owner));
     file(&database, &alpha_owner, &asked, None).await.unwrap();
     db.batch_execute(
         "CREATE FUNCTION log.emptied() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS
-         $$ BEGIN INSERT INTO ops.rebuild DEFAULT VALUES ON CONFLICT DO NOTHING; RETURN NULL; END $$;
+         $$ BEGIN INSERT INTO ops.rebuild DEFAULT VALUES ON CONFLICT DO NOTHING;
+                  DELETE FROM view.registry; RETURN NULL; END $$;
          CREATE CONSTRAINT TRIGGER emptied AFTER UPDATE ON log.partition
            DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION log.emptied()",
     )

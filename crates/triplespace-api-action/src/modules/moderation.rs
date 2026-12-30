@@ -582,7 +582,7 @@ pub async fn undelete(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
 
 /// Writes an undeletion in one transaction: a `record` ACL that hides each of `kept` whole,
 /// then the target's ACL `acl` (its remaining restrictions, or `None` to retire it) over the
-/// one it was made from. A revision's ACL is made from the one it has, read under the
+/// one it was made from. Each carries the job of the batch the request names. A revision's ACL is made from the one it has, read under the
 /// partition's lock: what is hidden of it stays hidden for the group it names, so that a
 /// suppression is not undone by the deletion group's (0023 A31), and one hidden whole is
 /// left alone.
@@ -605,6 +605,13 @@ async fn restore(
     let store = ctx.app.store();
     let pipeline = ctx.app.pipeline();
     let mut cx = store.begin().await.map_err(ApiError::internal)?;
+    let job = match crate::batch::join(ctx, &mut cx).await {
+        Ok(j) => j,
+        Err(e) => {
+            let _ = store.rollback(cx).await;
+            return Err(e);
+        }
+    };
     let mut writes: Vec<AclWrite> = Vec::with_capacity(kept.len() + 1);
     for r in kept {
         let record = Target::Record {
@@ -647,7 +654,7 @@ async fn restore(
             suppress_group: suppress_group.to_string(),
             reserve: None,
             enclosing: enclosing.clone(),
-            job: None,
+            job,
         });
     }
     writes.push(AclWrite {
@@ -658,7 +665,7 @@ async fn restore(
         suppress_group: suppress_group.to_string(),
         reserve: None,
         enclosing,
-        job: None,
+        job,
     });
     for w in writes {
         if let Err(e) = write(

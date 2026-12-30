@@ -46,6 +46,7 @@ use triplespace_projections::tenants;
 
 use crate::common::{
     connect, connect_to_log, draft_attested, farm_of, listen, now, past_rebuilds, store,
+    views_whole,
 };
 use crate::tenant::{
     Attester, Created, Spec, check_base, check_free, create, current_key, host_of, project,
@@ -239,8 +240,13 @@ impl Provisioner {
                         &[CONFIG_PARTITION, created.config],
                     )
                     .await?;
-                    if let Some(source) = &request.ask.owner_login_source {
-                        self.bind_owner(client, &farm, &created, source, t).await?;
+                    if let Some(source) = &request.ask.owner_login_source
+                        && let Err(e) = self.bind_owner(client, &farm, &created, source, t).await
+                    {
+                        // It finds the login by the views, which a rebuild that has begun
+                        // since has emptied.
+                        views_whole(client).await?;
+                        return Err(e);
                     }
                     Ok(())
                 })
