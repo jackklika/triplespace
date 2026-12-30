@@ -145,7 +145,9 @@ test.describe( 'the owner', () => {
 		await expect( page.getByRole( 'heading', { level: 1 } ) ).toHaveText( 'librarybase:Movable' );
 		await page.locator( '.ts-tabs__more > summary' ).click();
 		await page.getByRole( 'link', { name: 'Move…' } ).click();
-		await expect( page.getByRole( 'heading', { level: 1 } ) ).toHaveText( 'Move librarybase:Movable' );
+		// The form names the page under the registry's name for its namespace, whatever
+		// name the link gave it by (22 §1.2 rule 14; 0129 A10).
+		await expect( page.getByRole( 'heading', { level: 1 } ) ).toHaveText( 'Move Project:Movable' );
 		// The owner may suppress the redirect; the box is on by default.
 		await expect( page.getByLabel( 'Leave a redirect behind' ) ).toBeChecked();
 		await page.getByLabel( 'New title' ).fill( 'Project:Moved' );
