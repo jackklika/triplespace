@@ -527,43 +527,75 @@ async fn append_erase(
     Ok(at)
 }
 
+/// What an erasure took, which decides what its views are brought to ([`apply`]).
+#[derive(Debug, Clone, Copy)]
+enum Took<'a> {
+    /// Records of a partition of the tenant's; and where they were every record of a page
+    /// or a thread, that one, which is gone with them.
+    Records(Option<Gone>),
+    /// Every record of this entity in a provider's mirror, which every tenant reads.
+    Mirrored(&'a EntityId),
+}
+
 /// Applies the erasure that the `erase` record at `at` of `partition` has just made of
 /// the targets at `offsets`: the one path every entry point of this module takes after
-/// `append_erase` (03 §9.10; 0126 §2). The dispatch of `triplespace-projections` calls
-/// the handlers the registries name for an erasure and brings the views to what a rebuild
-/// would derive, with the bumps, the purges and the VACUUM that follow from what they
-/// changed ([`dispatch`]). The handlers of the crates above it, which it names as due,
-/// are called here, in the same unit of work; the match has no catch-all arm, so a
-/// handler added to the list does not compile until this calls it:
+/// `append_erase`, a takedown's included (03 §9.10; 0126 §2, A65). The dispatch of
+/// `triplespace-projections` calls the handlers the registries name for an erasure and
+/// brings the views to what a rebuild would derive, with the bumps, the purges and the
+/// VACUUM that follow from what they changed ([`dispatch`]), for a takedown in a mirror
+/// on every tenant that reads it ([`rederive_mirror`]). The handlers of the crates above
+/// it, which it names as due, are called here, in the same unit of work; the match has no
+/// catch-all arm, so a handler added to the list does not compile until this calls it:
 ///
 /// - the update stream's ([`triplespace_rdf::updates::erased`]; 02 §6.3) takes the
-///   entities composed again out of the tenant's stream, which stored what was erased;
+///   entities composed again out of the tenant's stream, which stored what was erased; a
+///   mirror's are taken out of the shared stream and of each tenant's that showed them
+///   ([`triplespace_rdf::updates::erased_shared`]), and with them the entities of a
+///   tenant's own that were in a cluster with one (0126 A22);
 /// - the accounts service's ([`triplespace_accounts::bindings::erased`],
 ///   [`triplespace_accounts::logins::erased`]) delete the row of `private.binding` or of
 ///   `private.login` that pointed at an erased record. Each is called for a record of its
 ///   table's kind alone, which is why a binding or a login is erased on a connection
 ///   that may write `private`, and anything else on one that may not.
 ///
-/// `gone` is the page or the thread whose every record the erasure took the content of.
+/// `tenant` is the one whose partition it is, `""` for a mirror's.
 async fn apply(
     cx: &mut PgCx,
     tenant: &str,
     partition: u64,
     offsets: &[u64],
     at: u64,
-    gone: Option<Gone>,
+    took: Took<'_>,
 ) -> Result<Rederived, EraseError> {
     // Boxed: the dispatch's future is large, and this one is held by every future that
     // can remove a link or a binding, which is most of the write path's.
-    let rederived = Box::pin(dispatch(cx, tenant, partition, offsets, at, gone))
-        .await
-        .map_err(EraseError::Store)?;
+    let rederived = match took {
+        Took::Records(gone) => Box::pin(dispatch(cx, tenant, partition, offsets, at, gone)).await,
+        Took::Mirrored(id) => Box::pin(rederive_mirror(cx, partition, id, offsets, at)).await,
+    }
+    .map_err(EraseError::Store)?;
     for handler in &rederived.above {
         match handler {
             Above::Updates => {
-                triplespace_rdf::updates::erased(cx, tenant, &rederived.recomposed)
-                    .await
-                    .map_err(EraseError::Store)?;
+                match took {
+                    Took::Records(_) => {
+                        triplespace_rdf::updates::erased(cx, tenant, &rederived.recomposed)
+                            .await
+                            .map_err(EraseError::Store)?;
+                    }
+                    Took::Mirrored(_) => {
+                        for id in &rederived.recomposed {
+                            triplespace_rdf::updates::erased_shared(cx, id)
+                                .await
+                                .map_err(EraseError::Store)?;
+                        }
+                    }
+                }
+                for (tenant, ids) in &rederived.partners {
+                    triplespace_rdf::updates::erased(cx, tenant, ids)
+                        .await
+                        .map_err(EraseError::Store)?;
+                }
             }
             Above::Bindings => {
                 for (offset, kind) in &rederived.targets {
@@ -641,7 +673,8 @@ pub async fn erase_own_record(
         .await
         .map_err(EraseError::Store)?
         .tenant;
-    let rederived = apply(cx, &tenant, partition, &[target], offset, None).await?;
+    let took = Took::Records(None);
+    let rederived = apply(cx, &tenant, partition, &[target], offset, took).await?;
     Ok(Erased {
         offset,
         parts: erase.part_names(),
@@ -726,7 +759,15 @@ pub async fn erase(
         },
     )
     .await?;
-    let mut rederived = apply(cx, tenant, partition, &erase.offsets(), offset, None).await?;
+    let mut rederived = apply(
+        cx,
+        tenant,
+        partition,
+        &erase.offsets(),
+        offset,
+        Took::Records(None),
+    )
+    .await?;
     // A first upload wrote its comment into the page's creation record too (12 §3.1):
     // that record's comment goes with the version's, and its text where the text is the
     // comment (0126 A29, A36).
@@ -756,7 +797,15 @@ pub async fn erase(
             },
         )
         .await?;
-        let more = apply(cx, tenant, with.partition, &[with.offset], at, None).await?;
+        let more = apply(
+            cx,
+            tenant,
+            with.partition,
+            &[with.offset],
+            at,
+            Took::Records(None),
+        )
+        .await?;
         rederived.tags.extend(more.tags);
         rederived.recomposed.extend(more.recomposed);
         rederived.partners.extend(more.partners);
@@ -1168,7 +1217,8 @@ pub async fn erase_subject(
     let gone = page_id
         .filter(|_| indices.contains(&CONTENT))
         .map(Gone::Page);
-    let rederived = apply(cx, tenant, partition, &offsets, offset, gone).await?;
+    let took = Took::Records(gone);
+    let rederived = apply(cx, tenant, partition, &offsets, offset, took).await?;
     Ok(Erased {
         offset,
         parts: names,
@@ -1317,45 +1367,8 @@ pub async fn erase_mirror(
         )
         .await?;
         let offsets: Vec<u64> = targets.iter().map(|(o, _)| *o).collect();
-        let rederived = rederive_mirror(cx, partition, id, &offsets, offset)
-            .await
-            .map_err(EraseError::Store)?;
-        // The handlers of the crates above the projections that the dispatch names as
-        // due, as `apply` calls them for a tenant's partition (03 §9.10).
-        for handler in &rederived.above {
-            match handler {
-                Above::Updates => {
-                    // The shared stream and each tenant's that showed the entity (02
-                    // §6.3), and so for every shared entity the takedown composed again:
-                    // a partner of its cluster and a target of its rules held its
-                    // content (0126 A22).
-                    let mut shared = vec![id.as_str().to_string()];
-                    for other in &rederived.recomposed {
-                        if !shared.contains(other) {
-                            shared.push(other.clone());
-                        }
-                    }
-                    for sid in &shared {
-                        triplespace_rdf::updates::erased_shared(cx, sid)
-                            .await
-                            .map_err(EraseError::Store)?;
-                    }
-                    // And a tenant's own entities that were in a cluster of the tenant's
-                    // with it.
-                    for (tenant, ids) in &rederived.partners {
-                        triplespace_rdf::updates::erased(cx, tenant, ids)
-                            .await
-                            .map_err(EraseError::Store)?;
-                    }
-                }
-                // A mirror partition holds change sets and holds alone: no binding's
-                // record and no login's is among a takedown's targets.
-                Above::Bindings | Above::Logins => {}
-            }
-        }
-        triplespace_projections::erasure::vacuum(cx)
-            .await
-            .map_err(EraseError::Store)?;
+        let took = Took::Mirrored(id);
+        let rederived = apply(cx, "", partition, &offsets, offset, took).await?;
         Some(Erased {
             offset,
             parts: erase.part_names(),
@@ -1554,8 +1567,8 @@ async fn erase_thread(
         },
     )
     .await?;
-    let gone = whole.then_some(Gone::Thread(page));
-    let rederived = apply(cx, tenant, partition, &offsets, offset, gone).await?;
+    let took = Took::Records(whole.then_some(Gone::Thread(page)));
+    let rederived = apply(cx, tenant, partition, &offsets, offset, took).await?;
     Ok(Erased {
         offset,
         parts: names,

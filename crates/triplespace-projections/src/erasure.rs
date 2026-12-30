@@ -1308,6 +1308,7 @@ pub async fn rederive_mirror(
             out.tags.push(tag);
         }
     }
+    out.recomposed = shared;
     Ok(out)
 }
 
