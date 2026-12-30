@@ -17,6 +17,10 @@
 //!   only those keys ([`recompute_title`], [`recompute_category`]), in no write's
 //!   transaction; a `tenant` key is a rebuild. A read never applies queued work: the
 //!   report's state says how much is waiting.
+//! - **While a restriction's work waits, a report is read as a build would make it**
+//!   (`restriction_waits`; 0047 §4.5; 0126 A51): the stored entries may name what the
+//!   restriction hides, so [`read`] runs the report's one query over `view` under the
+//!   restrictions as they stand, and [`state`] gives no count of the entries.
 //! - **An erasure recomputes its keys itself** (`recompute`; 03 §9.6; 0126 A7), in the
 //!   unit of work that takes the rows, so no report lists a title or a category that only
 //!   an erased text named once the erasure answers.
@@ -341,6 +345,24 @@ pub async fn queue(
     .await
     .map_err(|e| sql(&e))?;
     Ok(())
+}
+
+/// Whether work that a `read` restriction queued for a tenant's reports waits for the
+/// worker: a page's key or the tenant's, which only a hiding queues
+/// ([`crate::hiding::dispatch`]). The stored entries may then name what the restriction
+/// hides, a wanted title or a category of a page made confidential among it. The
+/// worker takes the keys off the queue as it commits the entries, so a reader who finds
+/// none reads entries that hold nothing hidden (0126 A51).
+async fn restriction_waits<C: PgClient>(c: &C, tenant: &str) -> Result<bool, String> {
+    Ok(c.query_opt(
+        "SELECT 1 FROM ops.projection_work
+          WHERE projection = $1 AND tenant = $2 AND (key = 'tenant' OR key LIKE 'page:%')
+          LIMIT 1",
+        &[&PROJECTION, &tenant],
+    )
+    .await
+    .map_err(|e| sql(&e))?
+    .is_some())
 }
 
 /// The work keys a page reaches, for an erasure that is about to take its rows
@@ -785,6 +807,14 @@ const BUILD: &[(&str, &str)] = &[
     ),
 ];
 
+/// The query of [`BUILD`] that makes `report`'s entries.
+fn build_of(report: &Report) -> Option<&'static str> {
+    BUILD
+        .iter()
+        .find(|(name, _)| *name == report.name)
+        .map(|(_, select)| *select)
+}
+
 /// The common tables of a build's queries.
 const BUILD_WITH: &str = concat!(
     "WITH
@@ -983,7 +1013,8 @@ pub struct State {
     pub mode: String,
     /// When its last full build finished.
     pub computed_at: Option<String>,
-    /// How many entries it has.
+    /// How many entries it has. `None` for a report with no stored entries, and while a
+    /// restriction's work waits, when the count would still tell of what is hidden.
     pub row_count: Option<i64>,
     /// Work queued for the tenant's reports and not yet applied.
     pub waiting: i64,
@@ -1011,6 +1042,9 @@ pub async fn state<C: PgClient>(c: &C, tenant: &str, report: &Report) -> Result<
             waiting: 0,
         });
     }
+    // Asked before the entries are counted, as [`read`] asks: a worker that ends between
+    // the two leaves a count of what is public.
+    let uncounted = restriction_waits(c, tenant).await?;
     let row = c
         .query_opt(
             "SELECT mode, to_char(computed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
@@ -1025,7 +1059,7 @@ pub async fn state<C: PgClient>(c: &C, tenant: &str, report: &Report) -> Result<
         Some(r) => State {
             mode: r.get(0),
             computed_at: r.get(1),
-            row_count: Some(r.get(2)),
+            row_count: (!uncounted).then(|| r.get(2)),
             waiting,
         },
         None => State {
@@ -1038,6 +1072,12 @@ pub async fn state<C: PgClient>(c: &C, tenant: &str, report: &Report) -> Result<
 }
 
 /// A page of a report: up to `limit` rows from `offset`, and whether there are more.
+///
+/// A projection report's are its stored entries, unless a restriction's work waits
+/// ([`restriction_waits`]): then they are what its build selects now, under the
+/// restrictions as they stand, in the same order. So the rows, their counts and the
+/// paging are those the worker is about to store, and no read answers with what the
+/// restriction hides for the worker's lag (0047 §4.5; 0126 A51).
 ///
 /// # Errors
 ///
@@ -1052,23 +1092,55 @@ pub async fn read<C: crate::common::Partitions>(
 ) -> Result<(Vec<Row>, bool), String> {
     let public = Public::of(c, tenant).await?;
     let mut rows = match report.backing {
-        Backing::Projection => c
-            .query(
-                "SELECT (detail->>'ns')::int, detail->>'title', COALESCE(sort_value::text, '')
-                 FROM view.report_entry WHERE tenant = $1 AND report = $2 AND scope = $3
-                 ORDER BY sort_value DESC, key OFFSET $4 LIMIT $5",
-                &[&tenant, &report.name, &LOCAL, &offset, &(limit + 1)],
-            )
-            .await
-            .map_err(|e| sql(&e))?
-            .iter()
-            .map(|r| Row {
-                ns: r.get(0),
-                title: r.get(1),
-                value: r.get(2),
-                extra: Value::Null,
-            })
-            .collect::<Vec<_>>(),
+        Backing::Projection => {
+            let built = if restriction_waits(c, tenant).await? {
+                build_of(report)
+            } else {
+                None
+            };
+            let found = match built {
+                Some(select) => {
+                    c.query(
+                        &format!(
+                            "{BUILD_WITH}
+                             SELECT split_part(q.key, ':', 1)::int,
+                                    substr(q.key, strpos(q.key, ':') + 1),
+                                    COALESCE(q.sort::text, '')
+                             FROM ({select}) AS q(key, sort)
+                             ORDER BY q.sort DESC, q.key OFFSET $4 LIMIT $5"
+                        ),
+                        &[
+                            &tenant,
+                            &public.namespaces,
+                            &public.pages,
+                            &offset,
+                            &(limit + 1),
+                        ],
+                    )
+                    .await
+                }
+                None => {
+                    c.query(
+                        "SELECT (detail->>'ns')::int, detail->>'title',
+                                COALESCE(sort_value::text, '')
+                         FROM view.report_entry WHERE tenant = $1 AND report = $2 AND scope = $3
+                         ORDER BY sort_value DESC, key OFFSET $4 LIMIT $5",
+                        &[&tenant, &report.name, &LOCAL, &offset, &(limit + 1)],
+                    )
+                    .await
+                }
+            };
+            found
+                .map_err(|e| sql(&e))?
+                .iter()
+                .map(|r| Row {
+                    ns: r.get(0),
+                    title: r.get(1),
+                    value: r.get(2),
+                    extra: Value::Null,
+                })
+                .collect::<Vec<_>>()
+        }
         Backing::Index => read_index(c, tenant, &public, report, offset, limit + 1, lang).await?,
     };
     let more = rows.len() > usize::try_from(limit).unwrap_or(usize::MAX);

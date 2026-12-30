@@ -424,7 +424,9 @@ pub enum Rederive {
 
 /// A queue a hiding fills for a handler that a worker of its own crate runs. The dispatch
 /// of a hiding matches on this with no catch-all arm ([`crate::hiding::dispatch`]), so a
-/// queue added here does not compile until the dispatch fills it.
+/// queue added here does not compile until the dispatch fills it and says how the output
+/// is held to what is public until the worker has run, since no hiding waits for it (03
+/// §9.10; 0126 A51).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Queue {
     /// The update stream's work ([`crate::rdf_work`]): each entity whose public form
@@ -1131,7 +1133,7 @@ async fn names_entity(cx: &PgCx, tenant: &str, id: &str) -> Result<bool, String>
 }
 
 /// The other members of the cluster `id` is in on `tenant`, as the tables have it now.
-async fn partners_of(cx: &PgCx, tenant: &str, id: &str) -> Result<Vec<String>, String> {
+pub(crate) async fn partners_of(cx: &PgCx, tenant: &str, id: &str) -> Result<Vec<String>, String> {
     Ok(crate::identity::membership(cx, tenant, id)
         .await?
         .map(|m| m.members)

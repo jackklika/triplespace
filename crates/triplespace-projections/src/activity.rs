@@ -961,8 +961,9 @@ fn acl_params(
 /// is new, or it newly takes the talk page, or a set under one gained a member. A
 /// restriction that had lapsed by `at` was hiding nothing, so one written over it is new.
 /// A deleted confidential target keeps its restriction (`confidential`), so deleting and
-/// restoring it is neither.
-fn newly_confidential(
+/// restoring it is neither. The purge of a hiding asks it too: what it answers yes to is
+/// what a tenant's kept public answers are dropped for ([`crate::moderation`]; 0126 A53).
+pub(crate) fn newly_confidential(
     acl: Option<&scatter_actors::acl::Acl>,
     previous: Option<&scatter_actors::acl::Acl>,
     at: scatter_actors::Timestamp,

@@ -237,11 +237,14 @@ Reports about templates are listed on every tenant, since the Template namespace
 
 ### 2.5 Who sees what
 
-*Sources: [0047](../decisions/0047-special-pages.md) §4.5, A47, A48.*
+*Sources: [0047](../decisions/0047-special-pages.md) §4.5, A47, A48, A49; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A51.*
 
 **Report entries are stored in their public form** ([0014](../decisions/0014-caches-and-search.md) §1, principle 3). Nothing behind a `read` ACL becomes an entry: deleted pages and entities, hidden names, and pages in a namespace with a read ACL.
 
 A report never lists what an anonymous reader could not see. Every viewer sees the same report, as on MediaWiki. When a restriction is written on a page or lifted, the entries recomputed are those of the page, of its subpages, of their talk pages (0047 A48) and of the threads homed on any of them, each one's title, link targets and categories: a thread is a page of its own that is hidden and shown with its home ([09](09-security-and-moderation.md) §4.4), and a title that only its posts link to leaves the reports with it ([0047](../decisions/0047-special-pages.md) A47). On a tenant whose graphs are private, the report page itself is behind the graph ACL ([0016](../decisions/0016-permissions-and-access-control.md) §4).
+
+**A restriction reaches a report at once** ([0047](../decisions/0047-special-pages.md) A49). The entries are recomputed by the worker, from the work the restriction queues. While that work waits, a report is not read from its entries, which may still name what was hidden: the query that builds the report's entries is run instead, under the restrictions as they stand, in the entries' order. So the rows, their counts and the paging are those the worker is about to store. `GET /reports` and `GET /reports/{name}` then give no `row_count`, since a count of the entries would tell of what is hidden. Restrictions are rare beside edits and the worker follows within seconds, so few reads pay for the query; an edit's work, which hides nothing, leaves a report on its entries.
+
 
 ### 2.6 Reports that are not special pages: template-mapping runs
 

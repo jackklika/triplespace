@@ -20,9 +20,11 @@
 //!
 //! **An entity that is hidden** (deleted, or behind a read restriction) leaves the stream
 //! without its content (0032 A20): its delta holds patterns, not triples, and the deltas
-//! the stream already stored for it are rewritten the same way. **An entity whose content
-//! is erased** leaves the same way, in the erasure's unit of work ([`erased`]), and the
-//! consumer then inserts what is left of it.
+//! the stream already stored for it are rewritten the same way, in the restriction's unit
+//! of work ([`erased`]; 0126 A51). **An entity whose content is erased** leaves the same
+//! way, in the erasure's. So does each entity whose public form held something of the
+//! hidden or the erased one, the target of an inverse rule or a member of its cluster, and
+//! the consumer then inserts what is left of each.
 //!
 //! **Not yet:** the `metadata` graph and so `graphs=full`; mirror source graphs; the batch
 //! files under `/dumps/updates/`; a tenant's own provider list, every
@@ -985,15 +987,16 @@ async fn finish_fill(cx: &PgCx, tenant: &str, start: i64) -> Result<(), String> 
     Ok(())
 }
 
-/// Takes entities whose content an erasure has just taken out of a tenant's stream, in
-/// the erasure's unit of work (02 §6.3; 0032 A23; 03 §9.10): for each, every delta the
-/// stream stored for it loses its two sides and holds patterns, what the stream last
-/// showed of it is forgotten, and a delta of patterns is stored, so that no row of the
-/// stream holds an erased triple once the erasure commits and a consumer that had read
-/// one is told to drop the entity. Nothing of what was erased is written, on either side
-/// of any delta. The composition the erasure made has queued the entity for the
-/// consumer, which then finds that the stream shows nothing of it and inserts its whole
-/// public form, as for an entity restored. `tenant` is `""` for the shared stream.
+/// Takes entities whose content an erasure has just taken, or a `read` restriction has
+/// just hidden, out of a tenant's stream, in the unit of work of the one or the other (02
+/// §6.3; 0032 A23; 03 §9.10; 0126 A51): for each, every delta the stream stored for it
+/// loses its two sides and holds patterns, what the stream last showed of it is
+/// forgotten, and a delta of patterns is stored, so that no row of the stream holds an
+/// erased or hidden triple once that commits and a consumer that had read one is told to
+/// drop the entity. Nothing of what was taken is written, on either side of any delta. The composition an erasure made, or the dispatch of a hiding, has queued
+/// the entity for the consumer, which then finds that the stream shows nothing of it and
+/// inserts its whole public form, as for an entity restored: nothing for an entity that
+/// is itself hidden. `tenant` is `""` for the shared stream.
 ///
 /// Returns the deltas written; none for a tenant with no stream, one that is loading or
 /// filling (the fill records what every entity shows afterwards and keeps no delta from

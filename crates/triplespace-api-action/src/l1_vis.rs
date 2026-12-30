@@ -19,7 +19,8 @@
 //! - **A list across many targets** ([`of_index`]), `sug:`, has no one visibility set: what
 //!   it leaves out is what the reader's index hides ([`Hidden`]), so the segment is `-{epoch}`
 //!   for a reader from whom nothing is hidden and otherwise `h` and a short hash of the
-//!   index with the epoch; readers with one index share one entry (0119 A9).
+//!   index with the epoch; readers with one index share one entry (0119 A9). The epoch is
+//!   the tenant's L0 epoch, since a deletion is in no index (0126 A52).
 
 use scatter_actors::acl::Visibility;
 use scatter_actors::evaluate::Effective;
@@ -63,13 +64,13 @@ pub fn reader(v: &Visibility) -> Option<Effective> {
 }
 
 /// The `{vis}` segment of a list across many targets for a reader whose index is `hidden`,
-/// under the tenant's visibility epoch.
+/// under the tenant's L0 epoch, which moves with every ACL.
 #[must_use]
-pub fn of_index(hidden: &Hidden, visibility_epoch: i64) -> Vis {
+pub fn of_index(hidden: &Hidden, l0_epoch: i64) -> Vis {
     if *hidden == Hidden::default() {
-        Vis::public(visibility_epoch)
+        Vis::public(l0_epoch)
     } else {
-        Vis::index(&format!("{hidden:?}"), visibility_epoch)
+        Vis::index(&format!("{hidden:?}"), l0_epoch)
     }
 }
 

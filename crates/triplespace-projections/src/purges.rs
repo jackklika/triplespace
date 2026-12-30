@@ -234,9 +234,8 @@ pub(crate) async fn subjects_of_record<C: PgClient>(
 
 /// Adds to `subjects` the pages whose answers show what the subjects among them hold,
 /// under a tag of their own, so each is bumped and tagged as its subject is. Its callers
-/// are an erasure ([`crate::erasure`]), what a restriction makes stale
-/// (`crate::moderation`), for a restriction on a record, on an entity and on a set, and
-/// the members a set took or gave up ([`crate::hiding::dispatch`]):
+/// are the dispatch of an erasure ([`crate::erasure`]) and that of a hiding
+/// ([`crate::hiding::dispatch`]), each for every subject its handlers reported:
 ///
 /// - the talk pages that list each thread among them, or ever did: a record of a thread
 ///   is written to the thread, and the talk pages draw its posts in their own answers,

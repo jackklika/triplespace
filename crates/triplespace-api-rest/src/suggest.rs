@@ -48,6 +48,7 @@ use triplespace_api_action::pages::Site;
 use triplespace_api_action::response::ApiError;
 use triplespace_api_action::{App, entity_json, tenant};
 use triplespace_projections::acl_read::Hidden;
+use triplespace_projections::common::Partitions as _;
 
 use crate::entity_route::{error, internal};
 use scatter_wikibase_ids::TriplespaceId as _;
@@ -192,7 +193,10 @@ const TTL: std::time::Duration = std::time::Duration::from_mins(1);
 /// chain joined with `|`, `{kinds}` every kind at the route's limit (`all.{limit}`), and
 /// `{vis}` the reader's index, since a list across many targets leaves out what the index
 /// hides and has no one visibility set ([`triplespace_api_action::l1_vis::of_index`];
-/// 0119 A9).
+/// 0119 A9). Its epoch is the tenant's L0 epoch, as a thread's is, and not its visibility
+/// epoch: the deletion of one page or entity is in no index (it is the row's own flag), so
+/// a list kept before it would answer with the title or the terms until L1's consumer
+/// deleted it, and the L0 epoch moves with every ACL (03 §9.4; 0126 A52).
 #[allow(clippy::too_many_arguments)]
 async fn kept_suggestions<F, Fut>(
     app: &App,
@@ -212,7 +216,10 @@ where
     if !l1.configured() {
         return compute().await;
     }
-    let vis = triplespace_api_action::entity_cache::visibility_epoch(client, tenant)
+    let epoch = app
+        .l0()
+        .reader(client)
+        .l0_epoch(tenant)
         .await
         .map_err(|e| internal(&e))?;
     let key = Key::suggestions(
@@ -220,7 +227,7 @@ where
         tenant,
         &Segment::new(&chain.join("|")),
         &Segment::new(&format!("all.{limit}")),
-        &triplespace_api_action::l1_vis::of_index(hidden, vis),
+        &triplespace_api_action::l1_vis::of_index(hidden, epoch),
         &Segment::new(q),
     );
     triplespace_api_action::l1_entry::through(l1, app.json_flights(), &key, TTL, compute).await

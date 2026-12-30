@@ -95,11 +95,13 @@ pub async fn load_begins<C: PgClient>(client: &C, tenant: &str) -> Result<u64, S
 
 /// Begins a new epoch of the stream of `tenant`, if it is on and no load has it off: what
 /// a `read` restriction on a namespace or on a graph does, in its unit of work, in place
-/// of queueing every entity under it (09 §9.7; 0118 A11). The stream stops being served
-/// when this commits, since it is no longer filled; the fill queued here then empties
-/// what the stream stored for the tenant, records what each of its entities shows now,
-/// without deltas, and begins the epoch, as the end of a load does ([`load_ends`]). A
-/// fill that was under way starts over. Returns whether a fill was queued.
+/// of queueing every entity under it (09 §9.7; 0118 A11), and what one that reaches more
+/// entities than a fill records at once does in place of withdrawing each (0126 A51). The
+/// stream stops being served when this commits, since it is no longer filled; the fill
+/// queued here then empties what the stream stored for the tenant, records what each of
+/// its entities shows now, without deltas, and begins the epoch, as the end of a load
+/// does ([`load_ends`]). A fill that was under way starts over. Returns whether a fill
+/// was queued.
 ///
 /// # Errors
 ///

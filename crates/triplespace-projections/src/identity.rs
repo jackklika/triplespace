@@ -1513,6 +1513,11 @@ pub(crate) async fn component(
 /// the tenant's links names. The tenant's own ACL moves nothing: a private tenant's
 /// entities are as private as each other.
 ///
+/// Answers with the entities whose cluster lost or gained a member beside the rows
+/// written: each holds the fused body, so its public form changed with the member's
+/// (0126 A49). A namespace's and a graph's name none, since such a restriction makes
+/// everything under the tenant stale (03 §9.6).
+///
 /// This is the `identity` handler of a hiding (03 §9.10).
 ///
 /// 0118 A7, A10.
@@ -1520,20 +1525,21 @@ pub(crate) async fn acl_written(
     cx: &PgCx,
     tenant: &str,
     record: &Record,
-) -> Result<Applied, String> {
+) -> Result<(Applied, Vec<String>), String> {
     use scatter_actors::acl::{Acl, READ, SetMember, Target};
+    let nothing = || Ok((Applied::rows(0), Vec::new()));
     let h = record.header();
     let Some(key) = h.key.as_deref() else {
-        return Ok(Applied::rows(0));
+        return nothing();
     };
     let Ok(target) = Target::parse(key) else {
-        return Ok(Applied::rows(0));
+        return nothing();
     };
     if !matches!(
         target,
         Target::Entity(_) | Target::Set(_) | Target::Namespace(_) | Target::Graph(_)
     ) {
-        return Ok(Applied::rows(0));
+        return nothing();
     }
     let decode = |r: &Record| -> Result<Option<Acl>, String> {
         match crate::common::content(r)? {
@@ -1558,7 +1564,7 @@ pub(crate) async fn acl_written(
         a.as_ref()
             .is_some_and(|a| a.restrictions.contains_key(READ))
     }) {
-        return Ok(Applied::rows(0));
+        return nothing();
     }
     // `None` is every entity a link of the tenant's names.
     let covered: Option<Vec<String>> = match &target {
@@ -1593,14 +1599,53 @@ pub(crate) async fn acl_written(
     // One component at a time: a namespace's ACL covers more IDs than a component may hold.
     let mut applied = Applied::rows(0);
     let mut done: BTreeSet<String> = BTreeSet::new();
+    let mut regrouped = Vec::new();
     for id in linked {
         if done.contains(&id) {
             continue;
         }
-        done.extend(component(cx, tenant, vec![id.clone()]).await?);
+        let around = component(cx, tenant, vec![id.clone()]).await?;
+        let ids: Vec<String> = around.iter().cloned().collect();
+        done.extend(around);
+        if covered.is_none() {
+            applied.rows += changed(cx, tenant, vec![id]).await?.rows;
+            continue;
+        }
+        let was = clusters_of(cx, tenant, &ids).await?;
         applied.rows += changed(cx, tenant, vec![id]).await?.rows;
+        let is = clusters_of(cx, tenant, &ids).await?;
+        regrouped.extend(ids.into_iter().filter(|id| was.get(id) != is.get(id)));
     }
-    Ok(applied)
+    Ok((applied, regrouped))
+}
+
+/// The members of the cluster each of `ids` is in on `tenant`, as the view that decides
+/// it has them ([`membership`]); an ID in no cluster has no entry.
+async fn clusters_of(
+    cx: &PgCx,
+    tenant: &str,
+    ids: &[String],
+) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (view, ids) in by_view(cx, tenant, ids).await? {
+        if ids.is_empty() {
+            continue;
+        }
+        let rows = cx
+            .query(
+                "SELECT m1.entity_id, m2.entity_id FROM view.cluster_member m1
+                   JOIN view.cluster_member m2
+                     ON m2.tenant = m1.tenant AND m2.cluster_id = m1.cluster_id
+                  WHERE m1.tenant = $1 AND m1.entity_id = ANY($2)",
+                &[&view, &ids],
+            )
+            .await
+            .map_err(|e| sql(&e))?;
+        for r in rows {
+            out.entry(r.get(0)).or_default().insert(r.get(1));
+        }
+    }
+    Ok(out)
 }
 
 /// Which of `ids` some readers may not read on `tenant` (09 §9.7; 0118 A7): those with a

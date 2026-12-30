@@ -228,7 +228,7 @@ owner = "triplespace-projections::reports"
 holds = ["content"]
 erase = { rederive = "reports" }
 hide = { flag = "reports" }
-why = "A stored report's rows: a title or a category that pages' latest texts name, with a count. An erasure that takes a page's rows or a thread's links recomputes the entries of every title and category they named, in its own unit of work (`reports::recompute`; 0126 A7). The rows are kept for a reader with no account and shown to every reader: a page under a read restriction is left out once the report projection has applied the key the ACL projection queued, which is the worker's doing and not the restriction's."
+why = "A stored report's rows: a title or a category that pages' latest texts name, with a count. An erasure that takes a page's rows or a thread's links recomputes the entries of every title and category they named, in its own unit of work (`reports::recompute`; 0126 A7). The rows are kept for a reader with no account and shown to every reader: a page under a read restriction is left out once the report projection has applied the key the ACL projection queued, which is the worker's doing and not the restriction's, and while such a key waits no read answers from the rows (`reports::read`; 0126 A51)."
 
 [[table]]
 name = "report_state"
@@ -250,7 +250,7 @@ owner = "triplespace-rdf::updates"
 holds = ["content"]
 erase = { rederive = "updates" }
 hide = { flag = "updates" }
-why = "The update stream's deltas: the triples an entity's public form gained and lost, as text. An erasure rewrites every delta stored for the entity to patterns and stores one of patterns, in its unit of work (`triplespace_rdf::updates::erased`); the consumer does the same when the entity is deleted or put behind a read restriction (`retract`), and the stream exists only for a tenant an anonymous reader may read (02 §6.3)."
+why = "The update stream's deltas: the triples an entity's public form gained and lost, as text. An erasure rewrites every delta stored for the entity to patterns and stores one of patterns, in its unit of work (`triplespace_rdf::updates::erased`); so does the record that deletes the entity or puts it behind a read restriction, before it is answered, for the entity and for each whose public form held something of it (0126 A49, A51), and the stream exists only for a tenant an anonymous reader may read (02 §6.3)."
 
 [[table]]
 name = "rdf_shown"
@@ -258,7 +258,7 @@ owner = "triplespace-rdf::updates"
 holds = ["content"]
 erase = { rederive = "updates" }
 hide = { flag = "updates" }
-why = "What the stream last showed of an entity: its public form's triples, the old side of its next delta. An erasure forgets it in its unit of work (`triplespace_rdf::updates::erased`), and the consumer writes it again from what is left; a hidden entity's row holds nothing. Only the consumer reads it."
+why = "What the stream last showed of an entity: its public form's triples, the old side of its next delta. An erasure and a read restriction forget it as they rewrite the deltas (`triplespace_rdf::updates::erased`), and the consumer writes it again from what is left; a hidden entity's row holds nothing. Only the consumer reads it."
 
 [[table]]
 name = "rdf_node"
@@ -302,7 +302,7 @@ owner = "triplespace-projections::identity"
 holds = ["content"]
 erase = { rederive = "identity" }
 hide = { flag = "identity" }
-why = "An identity cluster and its canonical member, worked out from the links. An erasure that takes a link works the clusters around its ends out again and resolves their members, in its unit of work (`identity::erased`); a member that is deleted or behind a read restriction leaves its cluster when that is recorded (`identity::recompute`)."
+why = "An identity cluster and its canonical member, worked out from the links. An erasure that takes a link works the clusters around its ends out again and resolves their members, in its unit of work (`identity::erased`); a member that is deleted or behind a read restriction leaves its cluster when that is recorded (`identity::recompute`), and the members it leaves are bumped and tagged with it, since they shared its body (0126 A49)."
 
 [[table]]
 name = "cluster_member"
@@ -318,7 +318,7 @@ owner = "triplespace-projections::inverse"
 holds = ["content"]
 erase = { rederive = "entities" }
 hide = { flag = "inverse" }
-why = "A statement an inverse rule projects from one entity onto another, in the storage form. An erasure composes the source again, which replaces its rows from the states that are left, and then composes each entity the rows were projected onto, in its unit of work (`erasure::rederive`). A source behind a read restriction projects nothing (`inverse::acl_changed`)."
+why = "A statement an inverse rule projects from one entity onto another, in the storage form. An erasure composes the source again, which replaces its rows from the states that are left, and then composes each entity the rows were projected onto, in its unit of work (`erasure::rederive`). A source behind a read restriction projects nothing: the record that restricts it deletes its rows and has each entity they were projected onto bumped, tagged and withdrawn from the update stream (`inverse::acl_changed`; 0126 A49)."
 
 [[table]]
 name = "projection_rule"

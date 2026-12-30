@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-30
-- **Updated:** 2026-12-29 (A48)
+- **Updated:** 2026-12-29 (A49)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0019](0019-discussions.md), [0021](0021-notifications.md), [0028](0028-tenancy-policy.md), [0034](0034-frontend-stack.md), [0038](0038-page-metadata-and-categories.md), [0039](0039-files-and-media.md), [0040](0040-instance-prerogatives.md)
 
@@ -550,3 +550,10 @@ Replaced text: 21 §2.3.
 - **Source:** Direct: Claude, while fixing a finding of the daily review of 2026-12-29, 2026-12-29; unconfirmed
 - **Change:** extends §4.5
 - **Summary:** When a restriction is written on a page or lifted, the entries recomputed include those of the talk pages of the page and of its subpages, and of the threads homed on them. A restriction may take the talk page with its page (09 §4.4), and A47 reached only the threads homed on the page itself or its subpages, so a title that only a thread on the taken talk page links to stayed listed. A talk page the restriction left alone is recomputed to what it was. Found by the daily review of 2026-12-29, by reading; no test of a report covers it. Changed: 21 §2.5.
+
+### A49. A report lists nothing hidden while its work waits
+
+- **Date:** 2026-12-29
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-29; unconfirmed
+- **Change:** extends §4.5
+- **Summary:** While the work a restriction queued for a tenant's reports waits for the worker, a projection report is read by the query that builds it, under the restrictions as they stand, in place of its stored entries, and `row_count` is null. §4.5 says that a report never lists what an anonymous reader could not see, and between a restriction's answer and the worker's next pass one did: a title that only a page made confidential links to, a category of it. The work an edit queues hides nothing, and leaves a report on its entries. Decided in 0126 A51, which says why the stored entries are not filtered instead. Chapter text: 21 §2.5; 09 §9.7.

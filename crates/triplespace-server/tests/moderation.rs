@@ -1970,7 +1970,8 @@ async fn a_page_response_and_its_purge_share_a_tag() {
         .collect();
     assert_eq!(purged, [carried.as_str(); 2], "{}", q.body);
 
-    // The queue: a read ACL on the page.
+    // The queue: a read ACL on the page. One confidential to a group queues the tenant's
+    // tag and that of its suggestion lists with the page's own (0126 A52, A53).
     let r = alice
         .rest(
             "PUT",
@@ -1981,14 +1982,21 @@ async fn a_page_response_and_its_purge_share_a_tag() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let q = alice.rest("GET", "/purges", None).await;
     assert_eq!(q.status, StatusCode::OK, "{}", q.body);
-    let queued: Vec<&str> = q.body["purges"]
+    let mut queued: Vec<&str> = q.body["purges"]
         .as_array()
         .unwrap()
         .iter()
         .filter(|p| p["reason"] == "acl")
         .filter_map(|p| p["tag"].as_str())
         .collect();
-    assert_eq!(queued, [carried.as_str()], "{}", q.body);
+    queued.sort_unstable();
+    let suggest = format!("suggest:{TENANT}");
+    assert_eq!(
+        queued,
+        [carried.as_str(), suggest.as_str(), tenant_tag.as_str()],
+        "{}",
+        q.body
+    );
 
     // 0057 §14: a target the caller may not read answers as missing, exactly as a title
     // that names nothing does, and queues nothing; who may read it still purges it.

@@ -26,7 +26,7 @@
 //!   ([`scatter_log_postgres::Frontiers`]), so an append writes the nodes it completes
 //!   without reading siblings or the root back.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Mutex;
 
 use deadpool_postgres::{ClientWrapper, Pool};
@@ -95,6 +95,10 @@ pub struct PgCx {
     /// The partitions with records whose composition waits for this unit of work to
     /// commit (03 §6.2), where the store composes after commit.
     deferred: Vec<u64>,
+    /// The entities a restriction took out of each tenant's public form in this unit of
+    /// work, which leave its update stream before it commits. Behind a mutex as
+    /// `partitions` is.
+    leaving: Mutex<BTreeMap<String, BTreeSet<String>>>,
     /// The instance act this unit of work writes as part of, where one is open.
     attester: Option<AttesterSlot>,
 }
@@ -126,6 +130,26 @@ impl PgCx {
     /// The partitions noted with [`Self::defer`], which are then forgotten.
     pub fn take_deferred(&mut self) -> Vec<u64> {
         std::mem::take(&mut self.deferred)
+    }
+
+    /// Notes that `ids`, or something they showed, are hidden from now on, and so leave the
+    /// update stream of `tenant` in this unit of work (02 §6.3; 0126 A51). A crate above
+    /// this one holds the stream, and takes them from it ([`Self::take_leaving`]).
+    pub fn leaves_stream(&self, tenant: &str, ids: &[String]) {
+        if ids.is_empty() {
+            return;
+        }
+        self.leaving
+            .lock()
+            .expect("the note")
+            .entry(tenant.to_string())
+            .or_default()
+            .extend(ids.iter().cloned());
+    }
+
+    /// What [`Self::leaves_stream`] noted, by tenant, which is then forgotten.
+    pub fn take_leaving(&mut self) -> BTreeMap<String, BTreeSet<String>> {
+        std::mem::take(self.leaving.get_mut().expect("the note"))
     }
 
     /// The driver's own client, for SQL outside the store's functions. Statements sent
@@ -282,6 +306,7 @@ impl Backend for PgBackend {
             partitions: Mutex::new(PartitionCache::default()),
             frontiers: Frontiers::new(),
             deferred: Vec::new(),
+            leaving: Mutex::default(),
             attester: None,
         })
     }

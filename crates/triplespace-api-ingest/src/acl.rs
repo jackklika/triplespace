@@ -6,7 +6,9 @@
 //! the comment part, to the partition the target belongs in (the tenant `log`, its
 //! `config` for graphs and the tenant, the instance `log` for blobs), with a log ID, since
 //! every ACL record projects as a log event, and runs the inline projections in the
-//! caller's unit of work. `None` retires the target's ACL.
+//! caller's unit of work. `None` retires the target's ACL. What a `read` restriction hides
+//! leaves the update stream there too (`withdraw`), and does not wait for the stream's
+//! worker.
 //!
 //! **Who may write it.** The right [`Acl::required_right`] names for the new ACL, and for
 //! the ACL it replaces or retires, so that undoing a suppression needs what doing it
@@ -214,7 +216,36 @@ pub async fn write(
     let (record, _) = append_projected(store, pipeline, cx, partition, draft, Budget::NONE)
         .await
         .map_err(store_err)?;
+    withdraw(cx).await.map_err(AclWriteError::Store)?;
     Ok(record)
+}
+
+/// Takes what the `read` restrictions applied in this unit of work have hidden out of the
+/// update stream ([`PgCx::leaves_stream`]), in the same unit of work (02 §6.3; 03 §9.10;
+/// 0126 A51), as an erasure takes what it erased. [`write`] calls it for what a restriction
+/// changes in the appending transaction, and the commit of a composition for what the
+/// restriction changes there: a cluster, and so the body its members share (03 §6.2). Both
+/// are over before the writer is answered.
+///
+/// The work the hiding's dispatch queued stays: the worker then brings the stream to what
+/// is public, a target of an inverse rule or a member of a cluster that is not hidden
+/// itself among it.
+///
+/// # Errors
+///
+/// The database's, as text; the caller rolls back.
+pub(crate) async fn withdraw(cx: &mut PgCx) -> Result<(), String> {
+    for (tenant, ids) in cx.take_leaving() {
+        // More entities than a fill records in one unit of work, a large set's members: a
+        // new epoch in place of a delta for each.
+        if ids.len() > usize::try_from(triplespace_rdf::updates::FILL_BATCH).unwrap_or(0) {
+            triplespace_projections::rdf_work::refill(cx, &tenant).await?;
+        } else {
+            let ids: Vec<String> = ids.into_iter().collect();
+            triplespace_rdf::updates::erased(cx, &tenant, &ids).await?;
+        }
+    }
+    Ok(())
 }
 
 /// The rules for a confidential restriction (09 §4.5; 0056 §11, A18): only its group's

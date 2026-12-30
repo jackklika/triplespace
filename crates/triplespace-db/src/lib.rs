@@ -407,6 +407,10 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0091_signing_key_one_owner",
         sql: include_str!("../migrations/0091_signing_key_one_owner.sql"),
     },
+    Migration {
+        name: "0092_stream_hidden",
+        sql: include_str!("../migrations/0092_stream_hidden.sql"),
+    },
 ];
 
 /// The crate name migrations are recorded under.

@@ -350,6 +350,17 @@ impl Backend for PgIngest {
 
     async fn commit(&self, mut cx: PgCx) -> Result<(), ProjectionError> {
         let deferred = cx.take_deferred();
+        // What a restriction hid when it was composed leaves the update stream with that
+        // composition, as what it hid in the appending transaction left it there (0126
+        // A51). A store that composes nothing after commit is a command's or a job's,
+        // whose restrictions are composed where they are written, or a rebuild's, which
+        // replays restrictions the stream has long followed.
+        if self.composer.get().is_some()
+            && let Err(e) = crate::acl::withdraw(&mut cx).await
+        {
+            self.backend.rollback(cx).await?;
+            return Err(ProjectionError::Backend(e));
+        }
         self.backend.commit(cx).await?;
         // Tier 2, after commit and with no lock on the partition held: the written
         // records are composed before the writer is answered. The composition's own

@@ -11,7 +11,9 @@
 //! display order of 16 §4.1, with a keyset [`Cursor`] for the next page. The actor's name
 //! and status come from `view.actor`, the target's title from `view.page` or its entity
 //! type from `view.entity`, and the target's label from `view.term` in the languages
-//! asked for; each is one `LATERAL` lookup per row, bounded by the page size.
+//! asked for; each is one `LATERAL` lookup per row, bounded by the page size. A deleted
+//! entity's label is given to nobody: the events about it that stay name it by its ID
+//! (09 §6.2; 0126 A50).
 //!
 //! The *watched* set is [`TargetSet::Watched`], expanded by [`crate::watched`].
 //!
@@ -675,7 +677,7 @@ fn build_in(tenant: &str, feed: &Feed, viewer: &Viewer, window: Option<&Window>)
            WHERE x.actor_key = a.actor_key AND x.tenant IN (a.tenant, '')
            ORDER BY (x.tenant = a.tenant) DESC LIMIT 1) ac ON true
          LEFT JOIN LATERAL (
-           SELECT x.type, x.page_id, x.local_offset FROM view.entity x
+           SELECT x.type, x.page_id, x.local_offset, x.deleted FROM view.entity x
            WHERE a.target_kind = 1 AND x.id = a.target_id AND x.tenant IN (a.tenant, '')
            ORDER BY (x.tenant = a.tenant) DESC LIMIT 1) e ON true
          LEFT JOIN LATERAL (
@@ -686,7 +688,7 @@ fn build_in(tenant: &str, feed: &Feed, viewer: &Viewer, window: Option<&Window>)
          LEFT JOIN LATERAL (
            SELECT x.lang, x.text FROM view.term x
            WHERE a.target_kind = 1 AND x.entity_id = a.target_id AND x.tenant IN (a.tenant, '')
-             AND x.kind = 1 AND x.lang = ANY($2)
+             AND x.kind = 1 AND x.lang = ANY($2) AND NOT coalesce(e.deleted, false)
            ORDER BY array_position($2, x.lang), (x.tenant = a.tenant) DESC LIMIT 1) t ON true",
     );
     params.push(Box::new(feed.languages.clone()));

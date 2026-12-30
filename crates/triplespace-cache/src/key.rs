@@ -308,7 +308,8 @@ impl Vis {
     }
 
     /// A reader's index's, for a list across many targets: `h` and the hash of the index
-    /// with the tenant's visibility epoch.
+    /// with an epoch of the tenant's that moves when a target under it is hidden: its L0
+    /// epoch, for a suggestion list (0119 A16).
     #[must_use]
     pub fn index(index: &str, epoch: i64) -> Self {
         Self(format!("h{}", Hashed::of(&format!("{index}|{epoch}")).0))
@@ -548,9 +549,10 @@ pub fn matches(pattern: &str, key: &str) -> bool {
 /// - a page's, every key that begins with the page's ID;
 /// - a record's, its `d:` keys;
 /// - a file's, its `fi:` keys;
-/// - `suggest:{tenant}`, the tenant's `sug:` keys, which name no entity or page and are
-///   queued by an erasure that reaches one, since no generation or epoch in them moves
-///   with it.
+/// - `suggest:{tenant}`, the tenant's `sug:` keys, which name no entity or page. An
+///   erasure that reaches one queues it, since no generation or epoch in the keys moves
+///   with it, and so does a restriction on one, whose lists it left under keys that no
+///   read asks for (0119 A16).
 ///
 /// A tenant's, a namespace's, a graph's or a set's tag deletes nothing here, since its
 /// visibility epoch or the generations it bumped have already made every entry under it

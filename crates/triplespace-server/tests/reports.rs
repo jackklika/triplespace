@@ -208,6 +208,73 @@ async fn incremental_matches_rebuild(app: &App, database: &str, after: &str) {
     );
 }
 
+/// Every projection report as `GET /reports/{name}` pages it, two rows at a time: its rows
+/// in order, and the count its state gives.
+async fn paged(api: &mut Client) -> Vec<(&'static str, Vec<Value>, Value)> {
+    let mut out = Vec::new();
+    for r in reports::REPORTS
+        .iter()
+        .filter(|r| r.backing == reports::Backing::Projection)
+    {
+        let (mut rows, mut at) = (Vec::new(), "0".to_string());
+        loop {
+            let uri = format!(
+                "/w/rest.php/triplespace/v0/reports/{}?limit=2&continue={at}",
+                r.name
+            );
+            let (status, page) = api.call("GET", &uri, None).await;
+            assert_eq!(status, StatusCode::OK, "{page}");
+            let got = page["rows"].as_array().unwrap();
+            rows.extend(got.iter().cloned());
+            match page["continue"].as_str() {
+                Some(next) => {
+                    assert_eq!(got.len(), 2, "a page with more after it is full: {page}");
+                    at = next.to_string();
+                }
+                None => {
+                    out.push((r.name, rows, page["report"]["row_count"].clone()));
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 0047 §4.5 (A51); 0126 §2 (A51): while the work a restriction queued waits, a report is
+/// answered as the worker will leave it, page by page and in order; and its count, which
+/// is of the stored entries, is left out until then.
+async fn nothing_waits_for_the_worker(api: &mut Client, app: &App, database: &str, after: &str) {
+    let stored = entries(database).await;
+    assert!(queued(database).await > 0, "{after} queued no work");
+    let at_once = paged(api).await;
+    let (status, all) = api
+        .call("GET", "/w/rest.php/triplespace/v0/reports", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{all}");
+    assert_eq!(entries(database).await, stored, "a read applies no work");
+    for (name, _, count) in &at_once {
+        assert!(count.is_null(), "{after}: {name} counts {count} entries");
+        let listed = all["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == *name)
+            .unwrap();
+        assert!(listed["row_count"].is_null(), "{after}: {listed}");
+    }
+    app.work_until_idle(100_000).await.unwrap();
+    assert_ne!(
+        entries(database).await,
+        stored,
+        "{after} changed no report, so nothing is shown here"
+    );
+    for ((name, rows, _), (_, kept, count)) in at_once.iter().zip(paged(api).await) {
+        assert_eq!(*rows, kept, "{after}: {name} before the worker and after");
+        assert_eq!(count, Value::from(kept.len()), "{after}: {name}");
+    }
+}
+
 fn listed(entries: &[(String, String, Option<i64>)], report: &str, key: &str) -> bool {
     entries.iter().any(|(r, k, _)| r == report && k == key)
 }
@@ -413,7 +480,7 @@ async fn reports_are_built_kept_and_served() {
         )
         .await;
     assert!(r["delete"].is_object(), "{r}");
-    app.work_until_idle(100_000).await.unwrap();
+    nothing_waits_for_the_worker(&mut api, &app, &database, "the deletion").await;
     let e = entries(&database).await;
     // A linker's links and memberships no longer count.
     assert!(!listed(&e, "MostCategories", "0:A linker"));
@@ -434,7 +501,7 @@ async fn reports_are_built_kept_and_served() {
         )
         .await;
     assert!(r["protect"].is_object(), "{r}");
-    app.work_until_idle(100_000).await.unwrap();
+    nothing_waits_for_the_worker(&mut api, &app, &database, "the read restriction").await;
     let e = entries(&database).await;
     // A confidential page is not listed and is not wanted: it exists, for some.
     assert!(!listed(&e, "MostLinkedPages", "0:A nowhere"));

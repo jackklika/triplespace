@@ -161,9 +161,9 @@ pub(super) const SEALED: &[&str] = &[
 /// loaded source: numbers of eight digits, which nothing else in an answer is.
 const ITEM_FLOOR: u64 = 71_000_000;
 const PAGE_FLOOR: u64 = 72_000_000;
-const LOADED: &str = "lb:Q73000001";
+pub(super) const LOADED: &str = "lb:Q73000001";
 /// The source's other item, which every reader may read.
-const LOADED_OPEN: &str = "lb:Q73000002";
+pub(super) const LOADED_OPEN: &str = "lb:Q73000002";
 
 /// Tokens of ordinary content, which an outsider of a private tenant is not sent either.
 const OPEN_BODY: &str = "openbody8861";
@@ -472,7 +472,7 @@ fn unescaped(text: &str) -> String {
 }
 
 /// Whether `text` holds `id` whole: with no letter or digit on either side of it.
-fn holds_id(text: &str, id: &str) -> bool {
+pub(super) fn holds_id(text: &str, id: &str) -> bool {
     let b = text.as_bytes();
     text.match_indices(id).any(|(at, m)| {
         let edge = |c: Option<&u8>| !c.is_some_and(u8::is_ascii_alphanumeric);
@@ -2254,10 +2254,12 @@ pub(super) async fn plant_open(
         .await;
     assert!(paired.get("error").is_none(), "{paired}");
     bind(database, "inverse-property", &inverse).await;
+    // The same thing as an open item of the loaded source, whose fused body therefore says
+    // what is projected onto this one.
     let whole = id_of(
         &alice
             .api_post(&format!(
-                "action=wbeditentity&new=item&data={}&token={t}",
+                "action=wbeditentity&new=item&data={}&ts-sameas={LOADED_OPEN}&token={t}",
                 enc(&json!({"labels": {"en": {"language": "en", "value": "A whole"}}}).to_string())
             ))
             .await,

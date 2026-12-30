@@ -15353,7 +15353,8 @@
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "description": "How many entries a projection report has; null for an index report, and while the work a restriction queued waits, when the rows are read without the stored entries."
           },
           "waiting": {
             "type": "integer",

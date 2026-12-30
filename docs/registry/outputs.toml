@@ -52,7 +52,7 @@ stored = "view.rdf_delta, view.rdf_shown, view.rdf_node, view.rdf_overlay; serve
 holds = ["content"]
 erase = { rederive = "updates" }
 hide = { flag = "updates" }
-why = "The triples each entity's public form gained and lost. An erasure rewrites the entity's stored deltas to patterns in its unit of work (`triplespace_rdf::updates::erased`); a deletion or a read restriction on an entity or on a set queues the entity, and the consumer retracts it; a read restriction on a namespace or on a graph begins a new epoch, which empties what the stream stored for the tenant (09 §9.7; 0118 A11). Its tables are declared in `view-tables.toml`."
+why = "The triples each entity's public form gained and lost. An erasure rewrites the entity's stored deltas to patterns in its unit of work (`triplespace_rdf::updates::erased`); a deletion or a read restriction on an entity or on a set does the same before it is answered, for the entity, for what an inverse rule projected its statements onto and for the members of their clusters, and the consumer inserts again what is public of each (0126 A49, A51); a read restriction on a namespace or on a graph begins a new epoch, which empties what the stream stored for the tenant (09 §9.7; 0118 A11). Its tables are declared in `view-tables.toml`."
 
 [[output]]
 name = "query-store"
@@ -97,7 +97,7 @@ stored = "view.report_entry"
 holds = ["content"]
 erase = { rederive = "reports" }
 hide = { flag = "reports" }
-why = "The stored reports' rows: titles and categories with counts. An erasure recomputes them in its unit of work; a page put behind a read restriction leaves once the worker has applied the key the ACL queued."
+why = "The stored reports' rows: titles and categories with counts. An erasure recomputes them in its unit of work. A page put behind a read restriction leaves the rows once the worker has applied the key the ACL queued, and until then a report is read from the query that builds its rows, under the restriction, and gives no count of them (`reports::read`; 0126 A51)."
 
 [[output]]
 name = "statistics"
@@ -154,7 +154,7 @@ stored = "Valkey, under the instance's cache epoch: the families e:, t:, prov:, 
 holds = ["content", "comment", "name"]
 erase = "purge"
 hide = "purge"
-why = "Composed entities, terms, provenance, diffs, threads and suggestions, each keyed as the public form, with what a viewer may not see taken out on every read. An erasure and a restriction move the generation, so the keys are unreachable at once, and queue the tags by which the purge pass deletes the bytes; every family has a ceiling of 24 hours or less (03 §12.1)."
+why = "Composed entities, terms, provenance, diffs, threads and suggestions, each keyed as the public form, with what a viewer may not see taken out on every read. An erasure and a restriction move the generation, or for a restriction the L0 epoch that a suggestion list's key names, so the keys are unreachable at once, and queue the tags by which the purge pass deletes the bytes, the suggestion lists' own among them (0126 A52); a suggestion list after an erasure is the exception, since its key names nothing an erasure moves, and answers until that pass (0126 Q17). A restriction on a namespace, a graph, the tenant or an account leaves what is unreachable, but for the suggestion lists, to the ceilings; every family has a ceiling of 24 hours or less (03 §12.1)."
 
 [[output]]
 name = "cache-l2"
@@ -163,7 +163,7 @@ stored = "the reverse proxy or CDN in front of the instance, and readers' browse
 holds = ["content", "comment", "name"]
 erase = "purge"
 hide = "purge"
-why = "Whole anonymous responses, kept by `Cache-Control` and named by `Cache-Tag`. The purge hook sends the queued tags to the proxy; one that cannot purge is given a short `s-maxage` instead (03 §9.6 step 3), which media bytes and a named dump file then have too, their long life being given only where a purge address is set (0127 A10). A browser keeps those two a day, which no purge reaches and is accepted (0126 A20)."
+why = "Whole anonymous responses, kept by `Cache-Control` and named by `Cache-Tag`. The purge hook sends the queued tags to the proxy; one that cannot purge is given a short `s-maxage` instead (03 §9.6 step 3), which media bytes and a named dump file then have too, their long life being given only where a purge address is set (0127 A10). A browser keeps those two a day, which no purge reaches and is accepted (0126 A20). A confidential read restriction and a suppression queue the tenant's tag beside the target's, since an answer about one subject may hold another's label and a list carries the tenant's tag alone (0126 A53). An ordinary deletion or hiding of a part queues its subjects' tags and not the tenant's, being routine and reversible: an answer about another subject may show the hidden title or label until its `s-maxage` ends, and a list for six minutes at most, its `s-maxage` of 60 seconds and the 300 of `stale-while-revalidate`."
 
 [[output]]
 name = "web-cache"

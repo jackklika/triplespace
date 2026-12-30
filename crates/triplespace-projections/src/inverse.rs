@@ -664,14 +664,19 @@ pub async fn role_changed(cx: &PgCx, tenant: &str, role: &str) -> Result<u64, St
     .map_err(|e| sql(&e))
 }
 
-/// An ACL was written, changed or retired on `tenant` (06 §7.2): the entities whose statements it may hide or show again are queued, so that
-/// what a hidden entity projects is withdrawn when the restriction is applied and comes
-/// back when it is lifted, and not only when the entity is next composed. An entity's own
-/// ACL queues the entity; a set's, its members, both those the record leaves it and
-/// `former`, the entities it had before the record replaced them; a namespace's or a
-/// graph's, every entity that projects a statement or uses a property with a rule. The
-/// tenant's own ACL queues nothing: a private tenant's entities are as private as their
-/// targets ([`compose`]).
+/// An ACL was written, changed or retired on `tenant` (06 §7.2): the entities whose
+/// statements it may hide or show again are queued, so that what a hidden entity projects
+/// is withdrawn when the restriction is applied and comes back when it is lifted, and not
+/// only when the entity is next composed. An entity's own ACL queues the entity; a set's,
+/// its members, both those the record leaves it and `former`, the entities it had before
+/// the record replaced them; a namespace's or a graph's, every entity that projects a
+/// statement or uses a property with a rule. The tenant's own ACL queues nothing: a
+/// private tenant's entities are as private as their targets ([`compose`]).
+///
+/// Answers with the entities a statement was withdrawn from, whose answers named what the
+/// restriction hides: the dispatch of the hiding makes them stale (0126 A49). A
+/// namespace's and a graph's name none, since the restriction itself makes everything
+/// under the tenant stale.
 ///
 /// This is the `inverse` handler of a hiding (03 §9.10), which the projection that
 /// writes `view.acl` and a set's members calls once it has written them.
@@ -687,10 +692,10 @@ pub async fn acl_changed(
     target: &scatter_actors::acl::Target,
     restricts_read: bool,
     former: &[String],
-) -> Result<u64, String> {
+) -> Result<Vec<String>, String> {
     use scatter_actors::acl::Target;
     if tenant.is_empty() || !in_use(cx, tenant).await? {
-        return Ok(0);
+        return Ok(Vec::new());
     }
     // A set's members as they were: one the record took out of the set is no longer
     // among its rows, and what it projects is shown again.
@@ -700,8 +705,9 @@ pub async fn acl_changed(
     // (0116 A6). An entity's own ACL is tested as composition tests it; a wider one that
     // restricts `read` takes the rows of everything it could enclose, and composition
     // writes back those that still project.
+    let mut withdrawn = Vec::new();
     if restricts_read {
-        let withdrawn = match target {
+        withdrawn = match target {
             Target::Entity(id) => {
                 let hidden = match EntityId::parse(id) {
                     Ok(id) => !public(cx, tenant, &id).await?,
@@ -710,7 +716,7 @@ pub async fn acl_changed(
                 if hidden {
                     withdraw(cx, tenant, "p.source_id = $2", &id).await?
                 } else {
-                    0
+                    Vec::new()
                 }
             }
             Target::Set(set) => {
@@ -724,13 +730,19 @@ pub async fn acl_changed(
                 )
                 .await?
             }
-            Target::Namespace(_) | Target::Graph(_) => withdraw(cx, tenant, "$2", &true).await?,
-            _ => 0,
+            // Every row of the tenant, whose targets are not named: the tenant's visibility
+            // epoch and its tag reach every one of them (03 §9.6; `crate::moderation`).
+            Target::Namespace(_) | Target::Graph(_) => {
+                withdraw(cx, tenant, "$2", &true).await?;
+                Vec::new()
+            }
+            _ => Vec::new(),
         };
-        let _ = withdrawn;
     }
     match target {
-        Target::Entity(id) => queue(cx, tenant, std::slice::from_ref(id)).await,
+        Target::Entity(id) => {
+            queue(cx, tenant, std::slice::from_ref(id)).await?;
+        }
         Target::Set(set) => {
             let set = i64::try_from(*set).map_err(|e| e.to_string())?;
             cx.execute(
@@ -740,10 +752,10 @@ pub async fn acl_changed(
                 &[&ENTITY_PROJECTION, &tenant, &set],
             )
             .await
-            .map_err(|e| sql(&e))
+            .map_err(|e| sql(&e))?;
         }
-        Target::Namespace(_) | Target::Graph(_) => cx
-            .execute(
+        Target::Namespace(_) | Target::Graph(_) => {
+            cx.execute(
                 "INSERT INTO ops.projection_work (projection, tenant, partition, \"offset\", key)
                  SELECT $1, $2, 0, 0, u.source_id FROM (
                      SELECT e.source_id FROM view.entity_ref e
@@ -756,20 +768,23 @@ pub async fn acl_changed(
                 &[&ENTITY_PROJECTION, &tenant],
             )
             .await
-            .map_err(|e| sql(&e)),
-        _ => Ok(0),
+            .map_err(|e| sql(&e))?;
+        }
+        _ => {}
     }
+    Ok(withdrawn)
 }
 
 /// Deletes the rows of `view.projected_statement` on `tenant` whose source matches
 /// `filter` (over `p`, with `$2` bound to `param`), and queues the composition of each
-/// entity they were projected onto, whose derived rows still hold them.
+/// entity they were projected onto, whose derived rows still hold them. Answers with
+/// those entities.
 async fn withdraw(
     cx: &PgCx,
     tenant: &str,
     filter: &str,
     param: &(dyn tokio_postgres::types::ToSql + Sync),
-) -> Result<u64, String> {
+) -> Result<Vec<String>, String> {
     let rows = cx
         .query(
             &format!(
@@ -783,7 +798,7 @@ async fn withdraw(
         .map_err(|e| sql(&e))?;
     let targets: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
     queue(cx, tenant, &targets).await?;
-    Ok(u64::try_from(targets.len()).unwrap_or(u64::MAX))
+    Ok(targets)
 }
 
 /// Whether composing `id` on `tenant` may have changed the rules: the tenant projects
