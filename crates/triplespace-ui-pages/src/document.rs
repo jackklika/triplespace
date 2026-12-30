@@ -150,7 +150,7 @@ pub(crate) fn links_here_tab(m: &Messages, title: &str) -> Tab {
 /// lists its threads or offers to start one. `None` where the namespace has no talk pages.
 pub(crate) fn talk_tab(m: &Messages, site: &SiteInfo, title: &str) -> Option<Tab> {
     let talk = triplespace_ui_kit::titles::talk_of_with(
-        &pages::canonical(title, &site.sitename),
+        &pages::canonical(title, site),
         &site.own_namespaces,
     )?;
     Some(Tab::new(
@@ -916,20 +916,12 @@ fn form_edits(model: &str) -> bool {
 /// The models the Format selector offers for a new page at a title, the namespace's
 /// default first: those of its namespace's models the form edits, or none where there is
 /// only one (19 §3.2).
-fn formats(sitename: &str, title: &str) -> Vec<String> {
-    let t = pages::canonical(title, sitename);
+fn formats(site: &SiteInfo, title: &str) -> Vec<String> {
+    // The registry's row of the title's namespace, read by the wiki's names for it; a
+    // namespace of the wiki's own offers what the main namespace does.
     let namespaces = Namespaces::embedded();
-    let ns = t
-        .split_once(':')
-        .and_then(|(p, _)| {
-            namespaces.iter().find(|n| {
-                !n.canonical.is_empty()
-                    && (n.canonical.eq_ignore_ascii_case(p.trim())
-                        || n.name
-                            .as_deref()
-                            .is_some_and(|l| l.eq_ignore_ascii_case(p.trim())))
-            })
-        })
+    let ns = triplespace_ui_kit::titles::prefix_of(title, &triplespace_ui_kit::titles::table(site))
+        .and_then(|(ns, _)| namespaces.get(ns.id))
         .or_else(|| namespaces.get(0));
     let Some(ns) = ns else {
         return Vec::new();
@@ -969,7 +961,7 @@ fn missing_with(
         }
         return pages::respond(cx, headers, StatusCode::OK, |_| home::page(cx));
     }
-    if cx.site.mainpage != "Main Page" && title.eq_ignore_ascii_case("Main Page") {
+    if pages::is_stock_mainpage(&title, &cx.site) {
         return pages::redirect_to(cx, &cx.site.mainpage.clone());
     }
     if render {
@@ -1062,8 +1054,8 @@ impl Draft {
 
     /// A page to create at a title: the model asked for (`model=`) where the selector
     /// offers it, else the namespace's default.
-    fn new_at(sitename: &str, title: String, asked: Option<&str>) -> Self {
-        let formats = formats(sitename, &title);
+    fn new_at(site: &SiteInfo, title: String, asked: Option<&str>) -> Self {
+        let formats = formats(site, &title);
         let model = asked
             .filter(|a| formats.iter().any(|f| f == a))
             .map(str::to_string)
@@ -1077,14 +1069,14 @@ impl Draft {
         }
     }
 
-    fn of_form(sitename: &str, title: &str, form: &Params) -> Self {
+    fn of_form(site: &SiteInfo, title: &str, form: &Params) -> Self {
         let get = |k: &str| form.map.get(k).cloned().unwrap_or_default();
         // A textarea's value comes back with CRLF line ends; the page's are LF.
         let text = get("wpTextbox1").replace("\r\n", "\n");
         let exists = !form.map.contains_key("wpCreateonly");
         let new = (!exists).then(|| {
             Self::new_at(
-                sitename,
+                site,
                 title.to_string(),
                 form.map.get("model").map(String::as_str),
             )
@@ -1321,7 +1313,7 @@ async fn edit(
             }
             Draft::of_source(&s)
         }
-        Lookup::Missing { title, .. } => Draft::new_at(&cx.site.sitename, title, asked_model),
+        Lookup::Missing { title, .. } => Draft::new_at(&cx.site, title, asked_model),
         Lookup::Invalid => return bad_title(&cx, headers, &title),
     };
     let (token, cookies) = match token(site, &mut cx, incoming).await {
@@ -1363,7 +1355,7 @@ pub async fn post(
     if cx.user.is_none() {
         return login_needed(&cx, headers, title);
     }
-    let mut draft = Draft::of_form(&cx.site.sitename, title, form);
+    let mut draft = Draft::of_form(&cx.site, title, form);
     let posted = form.map.get("wpEditToken").cloned().unwrap_or_default();
     // The page is the viewer's alone: it holds their token and their text.
     cx.inputs.push(CacheInfo::default());
@@ -2215,15 +2207,19 @@ mod tests {
     // the default first, and only where there is more than one.
     #[test]
     fn a_new_page_offers_the_formats_its_namespace_allows() {
-        let main = formats("Librarybase", "Sandbox");
+        let site = SiteInfo {
+            sitename: "Librarybase".into(),
+            ..SiteInfo::default()
+        };
+        let main = formats(&site, "Sandbox");
         assert_eq!(main.first().map(String::as_str), Some("wikitext"));
         assert!(main.iter().any(|f| f == "markdown"));
         assert!(!main.iter().any(|f| f == "triplespace-talk"));
-        assert!(formats("Librarybase", "Librarybase:Sandbox").len() > 1);
-        assert!(formats("Librarybase", "Thread:2026-11-05/Scope").is_empty());
-        let d = Draft::new_at("Librarybase", "Sandbox".into(), Some("markdown"));
+        assert!(formats(&site, "Librarybase:Sandbox").len() > 1);
+        assert!(formats(&site, "Thread:2026-11-05/Scope").is_empty());
+        let d = Draft::new_at(&site, "Sandbox".into(), Some("markdown"));
         assert_eq!(d.model, "markdown");
-        let d = Draft::new_at("Librarybase", "Sandbox".into(), Some("triplespace-talk"));
+        let d = Draft::new_at(&site, "Sandbox".into(), Some("triplespace-talk"));
         assert_eq!(d.model, "wikitext");
         let m = Messages::for_language("en");
         let f = edit_form_model(&m, "t", &d).format.expect("a selector");
@@ -2289,7 +2285,10 @@ mod tests {
         assert!(!f.create);
         assert_eq!(f.save.label, m.get("ts-pageedit-save"));
         let back = Draft::of_form(
-            "Librarybase",
+            &SiteInfo {
+                sitename: "Librarybase".into(),
+                ..SiteInfo::default()
+            },
             "Project:Sandbox",
             &params(&[
                 ("wpTextbox1", "line\r\nline"),
@@ -2303,7 +2302,10 @@ mod tests {
         assert!(back.exists);
         assert!(!back.minor);
         let new = Draft::of_form(
-            "Librarybase",
+            &SiteInfo {
+                sitename: "Librarybase".into(),
+                ..SiteInfo::default()
+            },
             "Project:X",
             &params(&[("wpCreateonly", "1")]),
         );

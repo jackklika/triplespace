@@ -92,7 +92,7 @@ pub async fn serve(
     if ns != 2 || rest.is_empty() || rest.contains('/') {
         return Err(cx);
     }
-    let profile = match site.client().actor(incoming, &rest.replace('_', " ")).await {
+    let profile = match site.client().actor(incoming, rest).await {
         Ok(Some(p)) if p.registry.is_some() => p,
         // No profile, or an API that does not serve the route: the title is a page's.
         Ok(_) | Err(_) => return Err(cx),
@@ -100,7 +100,7 @@ pub async fn serve(
     // What it shows changes with no edit to the page: it is not cached as one.
     cx.inputs.push(CacheInfo::default());
     let body = cx.draw("special/profile.html", model(&cx.m, &profile));
-    let shown = title.replace('_', " ");
+    let shown = triplespace_ui_kit::titles::spaced(title);
     Ok(pages::respond(&cx, headers, StatusCode::OK, |_| Page {
         title: profile.name.clone().unwrap_or_else(|| shown.clone()),
         returnto: Some(shown.clone()),

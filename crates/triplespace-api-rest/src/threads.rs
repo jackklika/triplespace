@@ -743,9 +743,13 @@ async fn actor_by_name(
     let client = triplespace_api_action::lease::get(app.pool())
         .await
         .map_err(|e| internal(&e))?;
-    let key = queries::actors::key_of_account(&**client, tenant, &name)
-        .await
-        .map_err(|e| internal(&e))?;
+    let key = queries::actors::key_of_account(
+        &**client,
+        tenant,
+        &queries::actors::UserName::normalize(&name),
+    )
+    .await
+    .map_err(|e| internal(&e))?;
     let key = match key {
         Some(k) => triplespace_api_action::pages::viewer_of(app, &**client, tenant, who)
             .await

@@ -117,7 +117,7 @@ impl Typed {
     fn titles(&self) -> Vec<String> {
         self.pages
             .lines()
-            .map(|l| l.trim().replace('_', " "))
+            .map(|l| triplespace_ui_kit::titles::spaced(l.trim()))
             .filter(|l| !l.is_empty())
             .collect()
     }
@@ -142,14 +142,14 @@ fn prefill(title: &str, params: &Params) -> String {
     let from_title = title
         .strip_prefix("Special:")
         .and_then(|t| t.split_once('/'))
-        .map(|(_, rest)| rest.replace('_', " ").trim().to_string())
+        .map(|(_, rest)| triplespace_ui_kit::titles::spaced(rest).trim().to_string())
         .filter(|s| !s.is_empty());
     match from_title {
         Some(t) => format!("{t}\n"),
         None => params
             .map
             .get("pages")
-            .map(|p| p.replace('_', " "))
+            .map(|p| triplespace_ui_kit::titles::spaced(p))
             .unwrap_or_default(),
     }
 }

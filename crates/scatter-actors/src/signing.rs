@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use ed25519_dalek::{Signature, VerifyingKey};
+pub use scatter_zbase32::{KeyId, NotAKeyId};
 use serde::{Deserialize, Serialize};
 
 use crate::time::Timestamp;
@@ -75,7 +76,9 @@ impl<'de> Deserialize<'de> for PublicKey {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KeyRecord {
-    /// The key ID: Base32z of SHA-256 of the public key.
+    /// The key ID: Base32z of SHA-256 of the public key. Text as the record gives it
+    /// (the encoding is unchanged, 22 §1.2 rule 4); [`KeyRecord::validate`] compares it
+    /// with [`key_id`] of the public key, and a lookup takes a [`KeyId`] (0129 §2).
     pub key_id: String,
     /// `ed25519`.
     pub alg: String,
@@ -129,7 +132,7 @@ impl KeyRecord {
     ) -> Result<Self, SigningError> {
         VerifyingKey::from_bytes(&public_key.0).map_err(|_| SigningError::PublicKey)?;
         Ok(Self {
-            key_id: key_id(&public_key),
+            key_id: key_id(&public_key).to_string(),
             alg: ED25519.to_string(),
             public_key,
             valid_from,
@@ -154,8 +157,11 @@ impl KeyRecord {
         }
         VerifyingKey::from_bytes(&self.public_key.0).map_err(|_| SigningError::PublicKey)?;
         let expected = key_id(&self.public_key);
-        if self.key_id != expected {
-            return Err(SigningError::KeyId(self.key_id.clone(), expected));
+        if self.key_id != expected.as_str() {
+            return Err(SigningError::KeyId(
+                self.key_id.clone(),
+                expected.to_string(),
+            ));
         }
         Ok(())
     }
@@ -184,10 +190,10 @@ impl KeyRecord {
     }
 }
 
-/// The key ID of a public key: `scatter_zbase32::key_id` of its bytes (0121 §1).
+/// The key ID of a public key: [`KeyId::of`] its bytes (0121 §1; 0129 §2).
 #[must_use]
-pub fn key_id(public_key: &PublicKey) -> String {
-    scatter_zbase32::key_id(&public_key.0)
+pub fn key_id(public_key: &PublicKey) -> KeyId {
+    KeyId::of(&public_key.0)
 }
 
 /// The current key records of an actor, from its `scatter:v0/key` records in log order:
@@ -208,14 +214,14 @@ pub fn current_keys(records: &[KeyRecord]) -> Vec<&KeyRecord> {
 /// `message`, which is `scatter_log::hash::signature_preimage` of the record's parts.
 pub fn verify_submitted(
     records: &[KeyRecord],
-    key_id: &str,
+    key_id: &KeyId,
     message: &[u8],
     signature: &[u8; 64],
     at: Timestamp,
 ) -> Result<(), SigningError> {
     let key = current_keys(records)
         .into_iter()
-        .find(|k| k.key_id == key_id)
+        .find(|k| k.key_id == key_id.as_str())
         .ok_or_else(|| SigningError::NoKey(key_id.to_string()))?;
     key.verify(message, signature, at)
 }
@@ -228,7 +234,7 @@ pub fn verify_submitted(
 /// it from the time that record was appended, not before.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KeyHistory {
-    keys: BTreeMap<String, Held>,
+    keys: BTreeMap<KeyId, Held>,
 }
 
 /// One key: the actor it signs for, and that actor's records of it with when each was
@@ -260,9 +266,10 @@ impl KeyHistory {
         record: KeyRecord,
     ) -> Result<(), SigningError> {
         record.validate()?;
+        // Validated, so the record's own `key_id` is this one.
         let held = self
             .keys
-            .entry(record.key_id.clone())
+            .entry(key_id(&record.public_key))
             .or_insert_with(|| Held {
                 actor: actor.to_string(),
                 records: Vec::new(),
@@ -284,7 +291,7 @@ impl KeyHistory {
     pub fn key_at(
         &self,
         actor: &str,
-        key_id: &str,
+        key_id: &KeyId,
         at: Timestamp,
     ) -> Result<PublicKey, SigningError> {
         let held = self
@@ -320,29 +327,17 @@ mod tests {
     fn register_rotate_revoke_and_verify() {
         let (sk, pk) = keypair(1);
         let reg = KeyRecord::register(pk, Timestamp(100), None).unwrap();
-        assert_eq!(reg.key_id, key_id(&pk));
+        assert_eq!(reg.key_id, key_id(&pk).as_str());
         assert_eq!(reg.key_id.len(), 52, "256 bits in z-base-32");
         reg.validate().unwrap();
+        let id = key_id(&pk);
         let msg = [5; 32];
         let sig = sk.sign(&msg).to_bytes();
         assert!(
-            verify_submitted(
-                std::slice::from_ref(&reg),
-                &reg.key_id,
-                &msg,
-                &sig,
-                Timestamp(150)
-            )
-            .is_ok()
+            verify_submitted(std::slice::from_ref(&reg), &id, &msg, &sig, Timestamp(150)).is_ok()
         );
         assert!(matches!(
-            verify_submitted(
-                std::slice::from_ref(&reg),
-                &reg.key_id,
-                &msg,
-                &sig,
-                Timestamp(50)
-            ),
+            verify_submitted(std::slice::from_ref(&reg), &id, &msg, &sig, Timestamp(50)),
             Err(SigningError::NotValid(..))
         ));
         let mut tampered = msg;
@@ -350,7 +345,7 @@ mod tests {
         assert!(matches!(
             verify_submitted(
                 std::slice::from_ref(&reg),
-                &reg.key_id,
+                &id,
                 &tampered,
                 &sig,
                 Timestamp(150)
@@ -363,10 +358,11 @@ mod tests {
         let records = vec![reg.clone(), reg2.clone()];
         assert_eq!(current_keys(&records).len(), 2);
         let sig2 = sk2.sign(&msg).to_bytes();
-        assert!(verify_submitted(&records, &reg2.key_id, &msg, &sig2, Timestamp(250)).is_ok());
+        let id2 = key_id(&pk2);
+        assert!(verify_submitted(&records, &id2, &msg, &sig2, Timestamp(250)).is_ok());
         assert!(
             matches!(
-                verify_submitted(&records, &reg2.key_id, &msg, &sig2, Timestamp(300)),
+                verify_submitted(&records, &id2, &msg, &sig2, Timestamp(300)),
                 Err(SigningError::NotValid(..))
             ),
             "expired at valid_until"
@@ -374,12 +370,52 @@ mod tests {
         let records = vec![reg.clone(), reg2, reg.revoke()];
         assert_eq!(current_keys(&records).len(), 1);
         assert!(matches!(
-            verify_submitted(&records, &reg.key_id, &msg, &sig, Timestamp(150)),
+            verify_submitted(&records, &id, &msg, &sig, Timestamp(150)),
             Err(SigningError::NoKey(_))
         ));
         // A key signed with another key's ID does not verify.
+        let (_, pk3) = keypair(3);
         assert!(matches!(
-            verify_submitted(&records, "nope", &msg, &sig, Timestamp(150)),
+            verify_submitted(&records, &key_id(&pk3), &msg, &sig2, Timestamp(250)),
+            Err(SigningError::NoKey(_))
+        ));
+    }
+
+    // 0129 §2; 22 §1.2 rule 14: a submitted key ID is text until it is parsed. The text as
+    // registered parses to the ID the public key derives, and verifies. Another spelling
+    // never reaches `verify_submitted`, which takes a `&KeyId`: `parse` refuses it (its
+    // refusals are tested in `scatter-zbase32`; one stands here for them), and a record
+    // that carries it is refused by this crate's own comparison in `validate`.
+    #[test]
+    fn a_submitted_key_in_another_spelling_is_refused_at_parse() {
+        let (sk, pk) = keypair(1);
+        let reg = KeyRecord::register(pk, Timestamp(100), None).unwrap();
+        let msg = [5; 32];
+        let sig = sk.sign(&msg).to_bytes();
+        let records = std::slice::from_ref(&reg);
+        let submitted = KeyId::parse(&reg.key_id).expect("as registered");
+        assert_eq!(submitted, key_id(&pk));
+        verify_submitted(records, &submitted, &msg, &sig, Timestamp(150)).unwrap();
+
+        let upper = reg.key_id.to_uppercase();
+        assert_ne!(upper, reg.key_id);
+        assert_eq!(KeyId::parse(&upper), Err(NotAKeyId));
+        // The record's own text is compared as written with `KeyId::of` of its key.
+        let mut respelled = reg.clone();
+        respelled.key_id = upper.clone();
+        assert!(matches!(
+            respelled.validate(),
+            Err(SigningError::KeyId(given, expected)) if given == upper && expected == reg.key_id
+        ));
+        // And such a record does not answer for the key: the lookup compares as written.
+        assert!(matches!(
+            verify_submitted(
+                std::slice::from_ref(&respelled),
+                &submitted,
+                &msg,
+                &sig,
+                Timestamp(150)
+            ),
             Err(SigningError::NoKey(_))
         ));
     }
@@ -408,7 +444,8 @@ mod tests {
     fn a_history_answers_for_the_time_asked() {
         let (_, pk) = keypair(1);
         let reg = KeyRecord::register(pk, Timestamp(100), Some(Timestamp(200))).unwrap();
-        let id = reg.key_id.clone();
+        let id = key_id(&pk);
+        let text = reg.key_id.clone();
         let mut keys = KeyHistory::new();
         keys.push("w:1", Timestamp(100), reg.clone()).unwrap();
         let longer = KeyRecord {
@@ -422,29 +459,30 @@ mod tests {
         let at = |t| keys.key_at("w:1", &id, Timestamp(t));
         assert_eq!(
             at(99),
-            Err(SigningError::NotValid(id.clone(), Timestamp(99)))
+            Err(SigningError::NotValid(text.clone(), Timestamp(99)))
         );
         assert_eq!(at(100), Ok(pk));
         assert_eq!(at(250), Ok(pk), "the expiry was moved before it passed");
         assert_eq!(at(299), Ok(pk));
         assert_eq!(
             at(300),
-            Err(SigningError::NotValid(id.clone(), Timestamp(300)))
+            Err(SigningError::NotValid(text.clone(), Timestamp(300)))
         );
+        let other = key_id(&keypair(9).1);
         assert_eq!(
             keys.key_at("w:2", &id, Timestamp(170)),
-            Err(SigningError::OtherActor(id.clone()))
+            Err(SigningError::OtherActor(text.clone()))
         );
         assert_eq!(
-            keys.key_at("w:1", "other", Timestamp(170)),
-            Err(SigningError::NoKey("other".into()))
+            keys.key_at("w:1", &other, Timestamp(170)),
+            Err(SigningError::NoKey(other.to_string()))
         );
         // Before the expiry was moved, it stood as registered.
         let mut first = KeyHistory::new();
         first.push("w:1", Timestamp(100), reg.clone()).unwrap();
         assert_eq!(
             first.key_at("w:1", &id, Timestamp(200)),
-            Err(SigningError::NotValid(id, Timestamp(200)))
+            Err(SigningError::NotValid(text, Timestamp(200)))
         );
         let forged = KeyRecord {
             key_id: "forged".into(),

@@ -525,7 +525,10 @@ fn page_url(tenant: &Tenant, title: &str) -> String {
     let base = tenant.public_base.trim_end_matches('/');
     format!(
         "{base}/wiki/{}",
-        percent_encoding::utf8_percent_encode(&title.replace(' ', "_"), crate::TITLE_SEGMENT)
+        percent_encoding::utf8_percent_encode(
+            &scatter_titles::underscored(title),
+            crate::TITLE_SEGMENT
+        )
     )
 }
 
@@ -669,8 +672,11 @@ pub fn ts_row(tenant: &Tenant, namespaces: &scatter_titles::Namespaces, row: &Ro
     let mut links = Map::new();
     if let Some((_, title)) = &title {
         let base = tenant.public_base.trim_end_matches('/');
-        let t = percent_encoding::utf8_percent_encode(&title.replace(' ', "_"), crate::QUERY)
-            .to_string();
+        let t = percent_encoding::utf8_percent_encode(
+            &scatter_titles::underscored(title),
+            crate::QUERY,
+        )
+        .to_string();
         links.insert(
             "history".into(),
             json!(format!("{base}/w/index.php?title={t}&action=history")),

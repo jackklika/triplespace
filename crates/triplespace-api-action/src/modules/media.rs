@@ -49,13 +49,22 @@ pub struct Asset {
     pub version: Version,
 }
 
-/// The title of a site-asset value as the File namespace holds it.
-fn asset_title(title: &str) -> String {
-    title
-        .strip_prefix("File:")
-        .unwrap_or(title)
-        .replace('_', " ")
+/// The title of a site-asset value as the File namespace holds it: the value's title,
+/// with its `File:` prefix or without, in its normal form (0129 §2, A9). `None` where the
+/// value is no title.
+fn asset_title(title: &str) -> Option<crate::pages::PageTitle> {
+    use crate::pages::PageTitle;
+    use scatter_titles::{FirstLetterOnly, Namespaces};
+    let table = Namespaces::embedded();
+    let name = match title.split_once(':') {
+        Some((prefix, rest)) if table.by_any_name(prefix).is_some_and(|n| n.id == NS_FILE) => rest,
+        _ => title,
+    };
+    PageTitle::in_namespace(NS_FILE, name, table, &FirstLetterOnly)
 }
+
+/// The File namespace.
+const NS_FILE: i32 = 6;
 
 /// The tenant's site assets: every `site-asset` setting that names a version which
 /// stands. A setting whose version is hidden or deleted resolves as unset (12 §4.5).
@@ -74,11 +83,14 @@ pub async fn assets(ctx: &Ctx) -> Result<Vec<Asset>, ApiError> {
             continue;
         };
         let Ok(a) = site_asset(&value) else { continue };
-        let title = asset_title(a.title);
-        if let Some(version) = queries::files::named(ctx.db(), tenant, &title, a.sha1).await? {
+        let Some(title) = asset_title(a.title) else {
+            continue;
+        };
+        if let Some(version) = queries::files::named(ctx.db(), tenant, title.text(), a.sha1).await?
+        {
             out.push(Asset {
                 key,
-                title,
+                title: title.text().to_string(),
                 version,
             });
         }
@@ -120,8 +132,10 @@ pub async fn asset_refusals(
             );
             continue;
         }
-        let title = asset_title(a.title);
-        let version = queries::files::named(ctx.db(), tenant, &title, a.sha1).await?;
+        let version = match asset_title(a.title) {
+            Some(title) => queries::files::named(ctx.db(), tenant, title.text(), a.sha1).await?,
+            None => None,
+        };
         let readable = match &version {
             Some(v) => triplespace_projections::acl_read::page_readable(
                 &ctx.reader(),
@@ -363,6 +377,21 @@ async fn serve_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 0129 §2: a site asset's title is a File title in its normal form.
+    #[test]
+    fn a_site_assets_title_is_a_file_title() {
+        let text = |s: &str| asset_title(s).map(|t| t.text().to_string());
+        assert_eq!(text("File:Site_logo.png").as_deref(), Some("Site logo.png"));
+        assert_eq!(text("Site logo.png").as_deref(), Some("Site logo.png"));
+        assert_eq!(
+            text("file:site  logo.png").as_deref(),
+            Some("Site logo.png")
+        );
+        assert_eq!(text("Help:Logo.png").as_deref(), Some("Help:Logo.png"));
+        assert_eq!(text("File:"), None);
+        assert_eq!(asset_title("x.png").map(|t| t.namespace()), Some(NS_FILE));
+    }
 
     // 12 §4.4 (0039 A24): a version is tagged by its record, its page and its tenant,
     // beside its bytes and its file.

@@ -30,6 +30,7 @@ use scatter_log::record::Record;
 use scatter_log::store::Slot;
 use scatter_log_postgres::PgClient;
 use scatter_log_postgres::log;
+use scatter_normalize::ValueKey;
 use scatter_projection::{Applied, Backend, BoxFuture, Projection, Step, Target};
 use scatter_providers::Registry;
 use scatter_wikibase_changeset::apply::{Correction as LocalCorrection, LocalState};
@@ -1301,8 +1302,9 @@ struct LocalRows {
     size: i32,
     /// `(kind, lang, ordinal, text)`.
     terms: Vec<(i16, String, i16, String)>,
-    /// `(property, value key, graph, statement ID)`.
-    identifiers: Vec<(String, String, String, String)>,
+    /// `(property, value key, graph, statement ID)`; the key is text only in the
+    /// insert's array (0129 §2).
+    identifiers: Vec<(String, ValueKey, String, String)>,
     /// `(target, roles)`: its `view.entity_ref` rows ([`crate::refs::rows`]).
     refs: Vec<(String, i16)>,
 }
@@ -1454,8 +1456,9 @@ pub(crate) struct RowCore {
     size: i32,
     /// `(kind, lang, ordinal, text)`.
     terms: Vec<(i16, String, i16, String)>,
-    /// `(property, value key, graph, statement ID)`.
-    identifiers: Vec<(String, String, String, String)>,
+    /// `(property, value key, graph, statement ID)`; the key is text only in the
+    /// insert's array (0129 §2).
+    identifiers: Vec<(String, ValueKey, String, String)>,
     /// `(target, roles)`: its `view.entity_ref` rows ([`crate::refs::rows`]).
     refs: Vec<(String, i16)>,
 }
@@ -1697,7 +1700,7 @@ fn term_rows(e: &Entity) -> Vec<(i16, &str, i16, &str)> {
 /// statement ID, the value keyed by the resolver bound to its property where one is
 /// ([`crate::resolvers::bound`]; 06 §3.1). The same `(property, value, graph)` asserted twice keeps the
 /// later statement's ID.
-fn identifier_rows(resolved: &Resolved) -> BTreeMap<(&str, String, &str), &str> {
+fn identifier_rows(resolved: &Resolved) -> BTreeMap<(&str, ValueKey, &str), &str> {
     let mut rows = BTreeMap::new();
     for (s, prov) in resolved.entity.all_statements().zip(&resolved.statements) {
         let (Some(DataType::ExternalId), SnakKind::Value(v @ DataValue::String(_)), Some(sid)) =
@@ -1713,11 +1716,7 @@ fn identifier_rows(resolved: &Resolved) -> BTreeMap<(&str, String, &str), &str> 
         );
         for graph in &prov.graphs {
             rows.insert(
-                (
-                    s.mainsnak.property.as_str(),
-                    key.as_str().to_string(),
-                    graph.as_str(),
-                ),
+                (s.mainsnak.property.as_str(), key.clone(), graph.as_str()),
                 sid.as_str(),
             );
         }

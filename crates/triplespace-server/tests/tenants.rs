@@ -365,7 +365,7 @@ async fn two_tenants_on_one_instance() {
     let key = triplespace_cli::common::signing_key(&key_file).unwrap();
     let public = key.verifying_key().to_bytes();
     let key_id = scatter_log::registry::key_id(&public);
-    let lookup = |k: &str| (k == key_id).then_some(public);
+    let lookup = |k: &scatter_log::registry::KeyId| (*k == key_id).then_some(public);
     let att = Attestation::of(&instance_founding).unwrap();
     assert!(
         matches!(
@@ -693,7 +693,8 @@ async fn operator_act_on_a_tenant(
     let att = Attestation::of(&written).unwrap();
     assert!(matches!(att, Attestation::Instance { .. }), "{att:?}");
     assert_eq!(
-        att.verify(&written, |k: &str| (k == key_id).then_some(public)),
+        att.verify(&written, |k: &scatter_log::registry::KeyId| (*k == key_id)
+            .then_some(public)),
         Ok(true)
     );
     let fields = attestation(&written).unwrap();

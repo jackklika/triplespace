@@ -1522,7 +1522,7 @@ mod tests {
                 needs,
                 Needs {
                     authorities: BTreeMap::from([(3, BTreeSet::from([1, 2]))]),
-                    keys: BTreeSet::from([actor_id.clone()]),
+                    keys: BTreeSet::from([actor_id.to_string()]),
                 }
             );
 

@@ -271,7 +271,12 @@ fn text_area(id: &str, name: &str, label: String, value: &str) -> FieldRow {
 
 /// The attachments a select offers: pinned or not for Pin and Unpin, the listings for
 /// Remove a listing; `on` chosen where it is one of them.
-fn attachment_options(op: Op, t: &ThreadView, on: Option<&str>) -> Vec<OptionModel> {
+fn attachment_options(
+    op: Op,
+    t: &ThreadView,
+    on: Option<&str>,
+    site: &triplespace_client::SiteInfo,
+) -> Vec<OptionModel> {
     let all: Vec<&Attached> = match op {
         Op::Detach => t.listings.iter().collect(),
         Op::Pin => std::iter::once(&t.home)
@@ -289,13 +294,9 @@ fn attachment_options(op: Op, t: &ThreadView, on: Option<&str>) -> Vec<OptionMod
         .map(|title| OptionModel {
             value: title.to_string(),
             label: title.to_string(),
-            selected: on.is_some_and(|o| same_title(o, title)),
+            selected: on.is_some_and(|o| triplespace_ui_kit::titles::same(o, title, site)),
         })
         .collect()
-}
-
-fn same_title(a: &str, b: &str) -> bool {
-    a.replace('_', " ") == b.replace('_', " ")
 }
 
 #[allow(clippy::too_many_lines)]
@@ -306,6 +307,7 @@ fn page_model(
     tok: &str,
     on: Option<&str>,
     kept: &Kept<'_>,
+    site: &triplespace_client::SiteInfo,
 ) -> ActionPage {
     let mut fields = Vec::new();
     let mut checks = Vec::new();
@@ -368,7 +370,7 @@ fn page_model(
                 "ts-thread-action-target",
                 "target",
                 m.get("ts-thread-action-where"),
-                attachment_options(op, t, chosen),
+                attachment_options(op, t, chosen, site),
             ));
             fields.push(summary());
         }
@@ -520,7 +522,7 @@ async fn draw(
     let r = pages::respond(&cx, headers, status, |m| {
         let body = cx.draw(
             "discussion/action.html",
-            page_model(m, t, op, &tok, on, kept),
+            page_model(m, t, op, &tok, on, kept, &cx.site),
         );
         Page {
             title: m.get(&format!("{}-title", op.key())),
@@ -553,10 +555,8 @@ async fn target_of(
             let Some(subject) = subject_of(&prefixed, names) else {
                 return Ok(None);
             };
-            if let Some((p, name)) = subject.split_once(':')
-                && p.eq_ignore_ascii_case("user")
-            {
-                return Ok(Some(Target::User(name.to_string())));
+            if let Some(name) = triplespace_ui_kit::titles::rest_in(&subject, 2, names) {
+                return Ok(Some(Target::User(name)));
             }
             Ok(
                 match site.client().page_info(incoming, &subject).await?.value {
@@ -778,21 +778,41 @@ mod tests {
     #[test]
     fn the_attachment_choices_follow_the_operation() {
         let t = thread();
+        let site = triplespace_client::SiteInfo::default();
         let labels = |o: Vec<OptionModel>| o.into_iter().map(|x| x.label).collect::<Vec<_>>();
         assert_eq!(
-            labels(attachment_options(Op::Pin, &t, None)),
+            labels(attachment_options(Op::Pin, &t, None, &site)),
             ["Item talk:Q5"]
         );
         assert_eq!(
-            labels(attachment_options(Op::Unpin, &t, None)),
+            labels(attachment_options(Op::Unpin, &t, None, &site)),
             ["Board:Ontology"]
         );
         assert_eq!(
-            labels(attachment_options(Op::Detach, &t, None)),
+            labels(attachment_options(Op::Detach, &t, None, &site)),
             ["Board:Ontology"]
         );
-        let chosen = attachment_options(Op::Pin, &t, Some("Item_talk:Q5"));
+        let chosen = attachment_options(Op::Pin, &t, Some("Item_talk:Q5"), &site);
         assert!(chosen[0].selected);
+        // 0129 §2: the page named is matched as a title of this wiki, by the wiki's
+        // names for its namespaces, not as text.
+        let named = triplespace_client::SiteInfo {
+            sitename: "Librarybase".into(),
+            namespace_names: vec![triplespace_client::NamespaceName {
+                id: 121,
+                name: "Datenobjekt Diskussion".into(),
+                aliases: Vec::new(),
+            }],
+            ..triplespace_client::SiteInfo::default()
+        };
+        for on in ["datenobjekt_diskussion:q5", " item talk : q5 "] {
+            let chosen = attachment_options(Op::Pin, &t, Some(on), &named);
+            assert!(chosen[0].selected, "{on:?}");
+        }
+        let chosen = attachment_options(Op::Pin, &t, Some("datenobjekt_diskussion:q5"), &site);
+        assert!(!chosen[0].selected);
+        let chosen = attachment_options(Op::Pin, &t, Some("Item talk:Q6"), &named);
+        assert!(!chosen[0].selected);
     }
 
     #[test]

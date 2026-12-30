@@ -113,7 +113,7 @@ pub async fn check_available(
     secret: &Secret,
     tenant: &str,
     name: &str,
-) -> Result<String, CreateError> {
+) -> Result<UserName, CreateError> {
     available(cx, secret, tenant, name, false).await
 }
 
@@ -129,7 +129,7 @@ pub async fn check_derived(
     secret: &Secret,
     tenant: &str,
     name: &str,
-) -> Result<String, CreateError> {
+) -> Result<UserName, CreateError> {
     available(cx, secret, tenant, name, true).await
 }
 
@@ -148,7 +148,7 @@ pub async fn draw_name(
     cx: &mut PgCx,
     secret: &Secret,
     tenant: &str,
-) -> Result<String, CreateError> {
+) -> Result<UserName, CreateError> {
     for _ in 0..DRAWS {
         let candidate = logins::random_name().map_err(store_error)?;
         match available(cx, secret, tenant, &candidate, true).await {
@@ -173,13 +173,12 @@ pub(crate) async fn available(
     tenant: &str,
     name: &str,
     derived: bool,
-) -> Result<String, CreateError> {
+) -> Result<UserName, CreateError> {
     let name = UserName::normalize(name);
     name.check().map_err(CreateError::InvalidName)?;
-    let name = name.into_string();
     // Every OAuth issuer's `{label}-` is reserved for the names its usernames derive
     // (0102 §2): a subsidiary, a name the CLI makes or a chosen name never has one.
-    if !derived && let Some(i) = registry().reserving(&name) {
+    if !derived && let Some(i) = registry().reserving(name.as_str()) {
         return Err(CreateError::Reserved(
             i.oauth
                 .as_ref()
@@ -187,7 +186,7 @@ pub(crate) async fn available(
         ));
     }
     // `Account-` is reserved the same way, for the names an instance draws (0122 §5).
-    if !derived && logins::has_random_prefix(&name) {
+    if !derived && logins::has_random_prefix(name.as_str()) {
         return Err(CreateError::Reserved(
             logins::RANDOM_PREFIX.trim_end_matches('-').to_string(),
         ));
@@ -207,7 +206,7 @@ pub(crate) async fn available(
     {
         let yields = derived
             && t.issuer.is_some()
-            && t.issuer.as_deref() == registry().reserving(&name).map(|i| i.code.as_str());
+            && t.issuer.as_deref() == registry().reserving(name.as_str()).map(|i| i.code.as_str());
         if !yields {
             return Err(CreateError::Tombstoned);
         }
@@ -317,7 +316,7 @@ async fn create_named(
     pipeline: &Pipeline<PgIngest>,
     cx: &mut PgCx,
     tenant: &str,
-    name: String,
+    name: UserName,
     credential: Credential<'_>,
     performer: Option<&str>,
     comment: &str,
@@ -340,7 +339,7 @@ async fn create_named(
         .await
         .map_err(store_error)?;
     let key = ActorKey::numeric(&issuer, id);
-    let record = ActorRecord::registered(&name);
+    let record = ActorRecord::registered(name.as_str());
     record
         .validate(&key)
         .map_err(|e| CreateError::Store(format!("actor record: {e}")))?;
@@ -387,7 +386,8 @@ async fn create_named(
                 }
                 login
             } else {
-                let login = create_login(store, pipeline, cx, tenant, &name, attested, now).await?;
+                let login =
+                    create_login(store, pipeline, cx, tenant, name.as_str(), attested, now).await?;
                 bind_external(
                     store, pipeline, cx, login, issuer, subject, username, attested, now,
                 )
@@ -404,7 +404,7 @@ async fn create_named(
             {
                 return Err(CreateError::ExternalRequired);
             }
-            create_login(store, pipeline, cx, tenant, &name, attested, now).await?
+            create_login(store, pipeline, cx, tenant, name.as_str(), attested, now).await?
         }
     };
     match credential {
@@ -646,7 +646,7 @@ pub async fn rename(
     secret: &Secret,
     tenant: &str,
     actor_key: &str,
-    new_name: &str,
+    new_name: &UserName,
     attested_by: &str,
     comment: &str,
     now: u64,
@@ -664,7 +664,7 @@ pub async fn rename(
     let status: ActorStatus =
         serde_json::from_value(serde_json::Value::String(status)).map_err(store_error)?;
     let key = ActorKey::parse(actor_key).map_err(|e| CreateError::Store(e.to_string()))?;
-    let mut record = ActorRecord::registered(new_name);
+    let mut record = ActorRecord::registered(new_name.as_str());
     record.status = status;
     record
         .validate(&key)
@@ -692,7 +692,8 @@ pub async fn rename(
         .await
         .map_err(store_error)?;
     if let Some(old) = old_name
-        && requests::name_key(&old) != requests::name_key(new_name)
+        && let old = UserName::normalize(&old)
+        && old.key() != new_name.key()
     {
         release(cx, secret, tenant, actor_key, &old).await?;
     }
@@ -712,10 +713,10 @@ pub async fn release(
     secret: &Secret,
     tenant: &str,
     actor_key: &str,
-    name: &str,
+    name: &UserName,
 ) -> Result<(), CreateError> {
     let mut origin = None;
-    if let Some(i) = registry().reserving(name)
+    if let Some(i) = registry().reserving(name.as_str())
         && let Some(login) = logins::login_of(cx.conn(), tenant, actor_key)
             .await
             .map_err(store_error)?
@@ -778,11 +779,11 @@ pub async fn rename_to_derived(
         if from == derived {
             continue;
         }
-        match available(cx, secret, &tenant, derived, true).await {
-            Ok(_) => {}
+        let to = match available(cx, secret, &tenant, derived, true).await {
+            Ok(to) => to,
             Err(CreateError::Taken | CreateError::Tombstoned) => continue,
             Err(e) => return Err(e),
-        }
+        };
         rename(
             store,
             pipeline,
@@ -790,7 +791,7 @@ pub async fn rename_to_derived(
             secret,
             &tenant,
             &actor_key,
-            derived,
+            &to,
             attested_by,
             "renameuser: renamed by the provider",
             now,

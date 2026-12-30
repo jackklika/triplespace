@@ -1395,7 +1395,7 @@ fn group_patch(
 async fn asset_patch(
     site: &Site,
     incoming: &Incoming,
-    m: &Messages,
+    cx: &Context,
     f: &BTreeMap<String, String>,
     loaded: &Loaded,
     errors: &mut Errors,
@@ -1424,9 +1424,7 @@ async fn asset_patch(
         if !newest && current.and_then(|v| v["title"].as_str()) == Some(typed) {
             continue;
         }
-        let has_prefix = typed
-            .split_once(':')
-            .is_some_and(|(ns, _)| ns.trim().eq_ignore_ascii_case("file"));
+        let has_prefix = triplespace_ui_kit::titles::rest_in(typed, 6, &cx.site).is_some();
         let title = if has_prefix {
             typed.to_string()
         } else {
@@ -1436,7 +1434,7 @@ async fn asset_patch(
             None => errors
                 .entry(key.to_string())
                 .or_default()
-                .push(m.with("ts-settings-asset-missing", &[&title])),
+                .push(cx.m.with("ts-settings-asset-missing", &[&title])),
             Some((title, sha1)) => {
                 let value = json!({"title": title, "sha1": sha1});
                 if current != Some(&value) {
@@ -1521,7 +1519,7 @@ pub async fn post(
     };
     let (mut body, mut errors) = patch_of(form, &loaded, &defs);
     if ![TENANCY, DEFAULTS].contains(&section.as_str()) && !form.map.contains_key("reset") {
-        match asset_patch(site, &incoming, &cx.m, &form.map, &loaded, &mut errors).await {
+        match asset_patch(site, &incoming, &cx, &form.map, &loaded, &mut errors).await {
             Ok(assets) if assets.is_empty() => {}
             Ok(mut assets) => {
                 let set = body.entry("set").or_insert_with(|| json!({}));

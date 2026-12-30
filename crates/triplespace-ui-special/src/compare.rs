@@ -23,7 +23,7 @@ const TITLE: &str = "Special:ComparePages";
 fn end(q: &BTreeMap<String, String>, n: u8) -> Result<Option<DiffEnd>, String> {
     let get = |k: &str| {
         q.get(&format!("{k}{n}"))
-            .map(|v| v.replace('_', " ").trim().to_string())
+            .map(|v| triplespace_ui_kit::titles::spaced(v).trim().to_string())
             .filter(|v| !v.is_empty())
     };
     if let Some(rev) = get("rev") {

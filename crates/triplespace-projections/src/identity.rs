@@ -715,11 +715,16 @@ async fn reinfer(cx: &PgCx, record: &Record) -> Result<Vec<String>, String> {
         .map_err(|e| sql(&e))?
     {
         let source: String = r.get(0);
-        if let Some((property, value)) = source.split_once('=') {
+        // A link's source is its value as `relink` wrote it, the property and the key;
+        // the key is read back into its type (0129 §2; 22 §1.2 rule 14).
+        if let Some((property, value)) = source
+            .split_once('=')
+            .and_then(|(p, v)| Some((p, crate::resolvers::stored_key(v)?)))
+        {
             values
                 .entry(key.to_string())
                 .or_default()
-                .insert((property.to_string(), value.to_string()));
+                .insert((property.to_string(), value));
         }
     }
     // What it holds now, and the record that says so, whose position the rows take.

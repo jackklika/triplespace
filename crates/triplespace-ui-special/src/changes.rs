@@ -134,7 +134,7 @@ impl Ask {
                 .filter(|n| choices.contains(n))
                 .unwrap_or(default)
         };
-        let clean = |u: &str| u.replace('_', " ").trim().to_string();
+        let clean = |u: &str| triplespace_ui_kit::titles::spaced(u).trim().to_string();
         // `Special:Log/delete` names a type, `Special:Log/Alice` a user, as MediaWiki's.
         let sub_is_type =
             which == Which::Log && subpage.is_some_and(|t| LOG_TYPES.iter().any(|(k, _)| *k == t));
@@ -242,7 +242,10 @@ impl Ask {
             (Which::Log, _) => "/w/index.php?title=Special:Log".to_string(),
             (Which::Contributions, Some(u)) => format!(
                 "/w/index.php?title=Special:Contributions/{}",
-                utf8_percent_encode(&u.replace(' ', "_"), NON_ALPHANUMERIC)
+                utf8_percent_encode(
+                    &triplespace_ui_kit::titles::underscored(u),
+                    NON_ALPHANUMERIC
+                )
             ),
             (Which::Contributions, None) => "/w/index.php?title=Special:Contributions".to_string(),
             (Which::NewPages, _) => "/w/index.php?title=Special:NewPages".to_string(),

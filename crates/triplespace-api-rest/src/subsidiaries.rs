@@ -570,7 +570,7 @@ pub async fn keys_revoke(
 fn signing_key_json(k: &SigningKey) -> Value {
     use base64::Engine as _;
     json!({
-        "key_id": k.key_id,
+        "key_id": k.key_id.as_str(),
         "alg": k.alg,
         "public_key": base64::engine::general_purpose::STANDARD.encode(&k.public_key),
         "valid_from": k.valid_from / 1_000_000,
@@ -753,6 +753,10 @@ pub async fn signing_keys_revoke(
     let Some(key_id) = q.get("key_id") else {
         return error(StatusCode::BAD_REQUEST, "badbody", "`key_id` is required");
     };
+    // Text that is no key ID is no key the subsidiary holds (22 §1.2 rule 14; 0129 §2).
+    let Ok(key_id) = scatter_actors::KeyId::parse(key_id) else {
+        return key_refused(signing_keys::KeyError::NotFound(key_id.clone()));
+    };
     let store = app.accounts_store();
     let mut cx = match scatter_projection::Backend::begin(store).await {
         Ok(cx) => cx,
@@ -765,7 +769,7 @@ pub async fn signing_keys_revoke(
         &tenant.slug,
         &actor,
         &sub,
-        key_id,
+        &key_id,
         triplespace_api_action::edit::now_micros(),
     )
     .await;
@@ -774,7 +778,7 @@ pub async fn signing_keys_revoke(
             Ok(()) => private_json(
                 &headers,
                 StatusCode::OK,
-                &json!({"revoked": {"key_id": key_id}}),
+                &json!({"revoked": {"key_id": key_id.as_str()}}),
             ),
             Err(e) => internal(&e),
         },

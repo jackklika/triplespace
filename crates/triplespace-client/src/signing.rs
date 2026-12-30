@@ -34,7 +34,7 @@ pub const ED25519: &str = "ed25519";
 /// A subsidiary's signing key.
 pub struct Signer {
     key: SigningKey,
-    key_id: String,
+    key_id: scatter_zbase32::KeyId,
 }
 
 impl std::fmt::Debug for Signer {
@@ -98,13 +98,13 @@ impl Signer {
     #[must_use]
     pub fn from_seed(seed: &[u8; 32]) -> Self {
         let key = SigningKey::from_bytes(seed);
-        let key_id = scatter_zbase32::key_id(&key.verifying_key().to_bytes());
+        let key_id = scatter_zbase32::KeyId::of(&key.verifying_key().to_bytes());
         Self { key, key_id }
     }
 
     /// The key ID: z-base-32 of the SHA-256 of the public key.
     #[must_use]
-    pub fn key_id(&self) -> &str {
+    pub fn key_id(&self) -> &scatter_zbase32::KeyId {
         &self.key_id
     }
 
@@ -118,7 +118,7 @@ impl Signer {
     #[must_use]
     pub fn sign_parts(&self, content: &[u8], comment: &[u8]) -> WriteSignature {
         WriteSignature {
-            key: self.key_id.clone(),
+            key: self.key_id.to_string(),
             sig: self
                 .key
                 .sign(&signature_preimage(content, comment))
@@ -344,7 +344,7 @@ mod tests {
     fn a_signature_is_over_the_preimage_of_the_canonical_parts() {
         use ed25519_dalek::Verifier as _;
         let signer = Signer::from_seed(&[9; 32]);
-        assert_eq!(signer.key_id().len(), 52);
+        assert_eq!(signer.key_id().as_str().len(), 52);
         let content = json!({"op": "add", "id": "Q1", "labels": {"en": "x"}});
         let signature = signer.sign(&content, Some("why")).unwrap();
         let (c, m) = parts(&content, Some("why")).unwrap();
@@ -357,7 +357,7 @@ mod tests {
         let sig = ed25519_dalek::Signature::from_bytes(&signature.sig);
         key.verify(&signature_preimage(&c, &m), &sig).unwrap();
         assert!(key.verify(&signature_preimage(&c, b"\xf6"), &sig).is_err());
-        assert_eq!(signature.key, signer.key_id());
+        assert_eq!(signature.key, signer.key_id().as_str());
         assert!(!format!("{signer:?}").contains("key:"));
     }
 
@@ -369,7 +369,7 @@ mod tests {
         let one: Value =
             serde_json::from_str(&WriteSignature::param(std::slice::from_ref(&s))).unwrap();
         assert_eq!(one["alg"], "ed25519");
-        assert_eq!(one["key"], signer.key_id());
+        assert_eq!(one["key"], signer.key_id().as_str());
         assert_eq!(B64.decode(one["sig"].as_str().unwrap()).unwrap().len(), 64);
         let two: Value = serde_json::from_str(&WriteSignature::param(&[s.clone(), s])).unwrap();
         assert_eq!(two.as_array().unwrap().len(), 2);

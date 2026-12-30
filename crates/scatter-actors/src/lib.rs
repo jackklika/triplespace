@@ -58,7 +58,9 @@ pub use acl::{
     TargetError, Visibility, check_lock_out_change, check_on, current_acl, may_include,
     read_decision, visibility,
 };
-pub use actor::{ActorKind, ActorRecord, ActorRecordError, ActorStatus, UserName, check_name};
+pub use actor::{
+    ActorKind, ActorRecord, ActorRecordError, ActorStatus, NameKey, UserName, check_name,
+};
 pub use autoconfirm::AutoconfirmThreshold;
 pub use enclosure::{Enclosure, chain};
 pub use evaluate::{
@@ -84,7 +86,8 @@ pub use membership::{
 };
 pub use ratelimit::{Limit, RateLimitPolicy};
 pub use signing::{
-    KeyHistory, KeyRecord, PublicKey, SigningError, current_keys, key_id, verify_submitted,
+    KeyHistory, KeyId, KeyRecord, NotAKeyId, PublicKey, SigningError, current_keys, key_id,
+    verify_submitted,
 };
 pub use surrogate::{ActorSurrogates, InMemoryActorSurrogates};
 pub use tenancy::{Preset, TenancyError, TenancyPolicy, TenancyRegistry, observe_policy_reads};

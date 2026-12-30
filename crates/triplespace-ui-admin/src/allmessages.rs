@@ -82,20 +82,15 @@ impl Ask {
 /// The Interface page that overrides a message in a language: `Interface:{Key}`, with
 /// `/{lang}` unless the language is the wiki's own (0095 §2).
 fn interface_title(key: &str, lang: &str, wiki_lang: &str) -> String {
-    let ns = Namespaces::embedded()
-        .get(INTERFACE)
-        .and_then(|n| n.name.clone().or_else(|| Some(n.canonical.clone())))
-        .unwrap_or_else(|| "Interface".to_string());
-    let mut chars = key.chars();
-    let key: String = chars
-        .next()
-        .map(|c| c.to_uppercase().chain(chars).collect())
-        .unwrap_or_default();
-    if lang == wiki_lang {
-        format!("{ns}:{key}")
+    let text = if lang == wiki_lang {
+        key.to_string()
     } else {
-        format!("{ns}:{key}/{lang}")
-    }
+        format!("{key}/{lang}")
+    };
+    // The key's page is a title of the Interface namespace, in its normal form (0129 §2).
+    let table = Namespaces::embedded();
+    scatter_titles::Title::in_namespace(INTERFACE, &text, table, &scatter_titles::FirstLetterOnly)
+        .map_or_else(|| format!("Interface:{text}"), |t| t.prefixed(table))
 }
 
 /// `GET Special:AllMessages`.
@@ -259,6 +254,11 @@ mod tests {
     fn interface_titles_follow_0095() {
         assert_eq!(interface_title("ts-new", "en", "en"), "Interface:Ts-new");
         assert_eq!(interface_title("ts-new", "de", "en"), "Interface:Ts-new/de");
+        // 0129 §2: the page is a title of the Interface namespace in its normal form.
+        assert_eq!(
+            interface_title("ts_new__x", "en", "en"),
+            "Interface:Ts new x"
+        );
     }
 
     #[test]

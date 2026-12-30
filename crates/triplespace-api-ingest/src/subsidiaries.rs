@@ -10,12 +10,12 @@
 //! every key and every session opened with one (07 §4.4); reactivating only clears the
 //! status, and the operator then issues a key.
 
-use scatter_actors::actor::{ActorRecord, ActorStatus};
+use scatter_actors::actor::{ActorRecord, ActorStatus, UserName};
 use scatter_actors::key::ActorKey;
 use scatter_ingest::store::{IngestStore as _, Sequence};
 use scatter_ingest::write::append_projected;
 use scatter_projection::{Budget, Pipeline};
-use triplespace_accounts::{Secret, keys, requests};
+use triplespace_accounts::{Secret, keys};
 use triplespace_projections::PgCx;
 use triplespace_projections::actors::payload;
 
@@ -91,11 +91,12 @@ pub async fn find<C: tokio_postgres::GenericClient>(
     operator: &str,
     name: &str,
 ) -> Result<Subsidiary, SubsidiaryError> {
-    let key = requests::name_key(name);
+    // The name asked for and each bot's name as recorded, in one key (0129 §2, A8).
+    let key = UserName::normalize(name).key();
     list(client, tenant, operator)
         .await?
         .into_iter()
-        .find(|s| requests::name_key(&s.name) == key)
+        .find(|s| UserName::normalize(&s.name).key() == key)
         .ok_or(SubsidiaryError::NotFound)
 }
 
@@ -181,7 +182,7 @@ pub async fn create(
         .await
         .map_err(store_error)?;
     let key = ActorKey::numeric(&issuer, id);
-    let record = ActorRecord::subsidiary(&name, operator_key);
+    let record = ActorRecord::subsidiary(name.as_str(), operator_key);
     append(
         store,
         pipeline,
@@ -235,13 +236,13 @@ pub async fn change(
         "retired" => ActorStatus::Retired,
         _ => ActorStatus::Active,
     };
-    let (new_name, status, comment) = match what {
+    let (renamed, status, comment) = match what {
         Change::Rename(to) => {
             if retired {
                 return Err(SubsidiaryError::Retired);
             }
             let to = available(cx, secret, tenant, to, false).await?;
-            (to, status, "subsidiary renamed")
+            (Some(to), status, "subsidiary renamed")
         }
         Change::Retire => {
             if retired {
@@ -257,29 +258,31 @@ pub async fn change(
                         .map_err(store_error)?;
                 }
             }
-            (sub.name.clone(), ActorStatus::Retired, "subsidiary retired")
+            (None, ActorStatus::Retired, "subsidiary retired")
         }
         Change::Reactivate => {
             if !retired {
                 return Err(SubsidiaryError::NotRetired);
             }
-            (
-                sub.name.clone(),
-                ActorStatus::Active,
-                "subsidiary reactivated",
-            )
+            (None, ActorStatus::Active, "subsidiary reactivated")
         }
     };
-    let mut record = ActorRecord::subsidiary(&new_name, operator_key);
+    // A rename writes the new name in its normal form; any other change keeps the name
+    // as the row has it.
+    let new_name = renamed.as_ref().map_or(sub.name.as_str(), UserName::as_str);
+    let mut record = ActorRecord::subsidiary(new_name, operator_key);
     record.status = status;
     append(
         store, pipeline, cx, tenant, &key, &record, operator, comment, now,
     )
     .await?;
-    if requests::name_key(&new_name) != requests::name_key(&sub.name) {
-        release(cx, secret, tenant, &sub.actor_key, &sub.name).await?;
+    if let Some(to) = renamed {
+        let old = UserName::normalize(&sub.name);
+        if to.key() != old.key() {
+            release(cx, secret, tenant, &sub.actor_key, &old).await?;
+        }
+        sub.name = to.into_string();
     }
-    sub.name = new_name;
     sub.status = status.name().to_string();
     Ok(sub)
 }

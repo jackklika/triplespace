@@ -413,7 +413,7 @@ pub fn verify_with(
 ) -> Result<Vec<PartitionReport>, String> {
     let own = KeyChain::from_records(&export.keys).map_err(|e| e.to_string())?;
     for k in own.keys() {
-        if chain.get(&k.entry.key_id).map(|c| &c.entry) != Some(&k.entry) {
+        if chain.get(&k.id()).map(|c| &c.entry) != Some(&k.entry) {
             return Err(format!(
                 "the file carries key {}, which the supplied key chain does not hold",
                 k.entry.key_id

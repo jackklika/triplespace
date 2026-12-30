@@ -140,8 +140,8 @@ pub struct FileTitle {
     pub written: String,
     /// The normalized name.
     pub name: FileName,
-    /// The title's text in the File namespace.
-    pub title: String,
+    /// The title in the File namespace.
+    pub title: pages::PageTitle,
     /// The prefixed title.
     pub prefixed: String,
     /// The page, where one holds the title.
@@ -158,7 +158,7 @@ pub async fn file_title(ctx: &Ctx, site: &Site, given: &str) -> Result<FileTitle
     };
     let written = match given.split_once(':') {
         Some((prefix, rest))
-            if pages::resolve_title(site, given).is_some_and(|t| t.namespace == NS_FILE)
+            if pages::resolve_title(site, given).is_some_and(|t| t.namespace() == NS_FILE)
                 && !prefix.is_empty() =>
         {
             rest.trim().to_owned()
@@ -167,21 +167,13 @@ pub async fn file_title(ctx: &Ctx, site: &Site, given: &str) -> Result<FileTitle
     };
     let name = FileName::normalize(&written).map_err(|_| illegal())?;
     let title = pages::resolve_title(site, &format!("File:{}", name.as_str()))
-        .filter(|t| t.namespace == NS_FILE)
-        .ok_or_else(illegal)?
-        .text;
-    let page = pages::by_title(
-        ctx.db(),
-        &ctx.tenant.slug,
-        &pages::Hidden::NONE,
-        NS_FILE,
-        &title,
-    )
-    .await?;
+        .filter(|t| t.namespace() == NS_FILE)
+        .ok_or_else(illegal)?;
+    let page = pages::by_title(ctx.db(), &ctx.tenant.slug, &pages::Hidden::NONE, &title).await?;
     Ok(FileTitle {
         written,
         name,
-        prefixed: site.prefixed(NS_FILE, &title),
+        prefixed: site.prefixed_title(&title),
         title,
         page,
     })
@@ -196,9 +188,15 @@ async fn authorize(ctx: &Ctx, t: &FileTitle, rights: &[&str]) -> Result<Option<u
     let scope = if ctx.caller.effective.scoped.is_empty() {
         Vec::new()
     } else {
-        triplespace_projections::acl_read::title_scope(ctx.db(), tenant, NS_FILE, &t.title, page_id)
-            .await
-            .map_err(ApiError::internal)?
+        triplespace_projections::acl_read::title_scope(
+            ctx.db(),
+            tenant,
+            NS_FILE,
+            t.title.text(),
+            page_id,
+        )
+        .await
+        .map_err(ApiError::internal)?
     };
     let held = |permission: &str| {
         if ctx.caller.effective.holds_on(permission, &scope) {
@@ -210,9 +208,14 @@ async fn authorize(ctx: &Ctx, t: &FileTitle, rights: &[&str]) -> Result<Option<u
     let at = scatter_actors::Timestamp(now_micros());
     let reserved = match page_id {
         Some(_) => None,
-        None => triplespace_projections::acl_read::reservation(ctx.db(), tenant, NS_FILE, &t.title)
-            .await
-            .map_err(ApiError::internal)?,
+        None => triplespace_projections::acl_read::reservation(
+            ctx.db(),
+            tenant,
+            NS_FILE,
+            t.title.text(),
+        )
+        .await
+        .map_err(ApiError::internal)?,
     };
     let chain = if let Some(p) = page_id {
         triplespace_projections::acl_read::page_chain(ctx.db(), tenant, p).await
@@ -221,7 +224,7 @@ async fn authorize(ctx: &Ctx, t: &FileTitle, rights: &[&str]) -> Result<Option<u
             ctx.db(),
             tenant,
             NS_FILE,
-            &t.title,
+            t.title.text(),
             reserved,
         )
         .await
@@ -253,14 +256,18 @@ fn warnings_json(warnings: &[Warning], t: &FileTitle) -> Value {
     let mut m = Map::new();
     for w in warnings {
         let v = match w {
-            Warning::BadFilename(n) | Warning::DuplicateArchive(n) => json!(n.replace(' ', "_")),
-            Warning::Exists | Warning::WasDeleted => json!(t.name.as_str().replace(' ', "_")),
+            Warning::BadFilename(n) | Warning::DuplicateArchive(n) => {
+                json!(scatter_titles::underscored(n))
+            }
+            Warning::Exists | Warning::WasDeleted => {
+                json!(scatter_titles::underscored(t.name.as_str()))
+            }
             Warning::NoChange => json!({}),
             Warning::Duplicate(titles) => {
                 json!(
                     titles
                         .iter()
-                        .map(|x| x.replace(' ', "_"))
+                        .map(|x| scatter_titles::underscored(x))
                         .collect::<Vec<_>>()
                 )
             }
@@ -367,7 +374,10 @@ async fn written(
 ) -> Result<Map<String, Value>, ApiError> {
     let mut out = Map::new();
     out.insert("result".into(), json!("Success"));
-    out.insert("filename".into(), json!(t.name.as_str().replace(' ', "_")));
+    out.insert(
+        "filename".into(),
+        json!(scatter_titles::underscored(t.name.as_str())),
+    );
     let signed = i64::try_from(page_id).unwrap_or(0);
     if let Some(v) = queries::files::current(ctx.db(), &ctx.tenant.slug, signed).await? {
         let all = super::imageinfo::ALL_PROPS.map(str::to_owned);
@@ -375,7 +385,12 @@ async fn written(
         out.insert(
             "imageinfo".into(),
             Value::Object(super::imageinfo::info(
-                ctx, &t.title, &v, &all, &names, false,
+                ctx,
+                t.title.text(),
+                &v,
+                &all,
+                &names,
+                false,
             )),
         );
     }
@@ -483,7 +498,7 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
     let target = Target {
         page_id: t.page.as_ref().and_then(|p| i64::try_from(p.page_id).ok()),
         was_deleted: t.page.is_none()
-            && !queries::pages::deleted_by_title(ctx.db(), &tenant, NS_FILE, &t.title)
+            && !queries::pages::deleted_by_title(ctx.db(), &tenant, &t.title)
                 .await?
                 .is_empty(),
     };
@@ -541,7 +556,7 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
             .to_owned();
         let op = PageOp::Create {
             ns: NS_FILE,
-            title: t.title.clone(),
+            title: t.title.text().to_string(),
             model: "wikitext".into(),
             minor: false,
             source: None,

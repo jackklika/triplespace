@@ -224,7 +224,7 @@ pub async fn wbsearchentities(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
             "title": title,
             "pageid": h.page_id,
             "repository": "",
-            "url": format!("{public}/wiki/{}", title.replace(' ', "_")),
+            "url": format!("{public}/wiki/{}", scatter_titles::underscored(&title)),
             "concepturi": format!("{base}/entity/{}", h.id),
             "display": {},
             "match": {

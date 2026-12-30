@@ -1139,6 +1139,51 @@ async fn api(database: &str, key_file: &std::path::Path) {
         site_ns["query"]["triplespace"]["own_namespaces"][0]["id"], 3000,
         "{site_ns}"
     );
+    // 0129 §2; 22 §1.2 rule 14: the site is told the namespace's case, so that its title
+    // of a page there is the server's.
+    let own = &site_ns["query"]["triplespace"]["own_namespaces"][0];
+    assert!(own.as_object().unwrap().contains_key("case"), "{site_ns}");
+    assert_eq!(
+        own["case"].as_str().unwrap_or("first-letter"),
+        site_ns["query"]["namespaces"]["3000"]["case"],
+        "{site_ns}"
+    );
+    // A namespace of the wiki's own whose titles keep their first letter: the site's
+    // table, made from what `siprop=triplespace` reports, gives each spelling the title
+    // the server gives it.
+    namespace_record(
+        database,
+        3002,
+        &serde_json::json!({"kind": "namespace", "id": 3002, "canonical": "Card",
+                            "namespace_kind": "pages", "case": "case-sensitive"}),
+    )
+    .await;
+    let told = c.get("action=query&meta=siteinfo&siprop=triplespace").await;
+    let own: Vec<triplespace_client::OwnNamespace> =
+        serde_json::from_value(told["query"]["triplespace"]["own_namespaces"].clone())
+            .unwrap_or_else(|e| panic!("{e}: {told}"));
+    let card = own.iter().find(|n| n.id == 3002).expect("3002 is reported");
+    assert_eq!(card.case.as_deref(), Some("case-sensitive"), "{told}");
+    let as_site = triplespace_client::SiteInfo {
+        own_namespaces: own,
+        ..triplespace_client::SiteInfo::default()
+    };
+    for (typed, title) in [
+        ("card:soup_of the day", "Card:soup of the day"),
+        ("Card:Soup", "Card:Soup"),
+        ("recipe:soup", "Recipe:Soup"),
+        ("r:soup", "Recipe:Soup"),
+    ] {
+        let info = c
+            .get(&format!("action=query&titles={}&prop=info", enc(typed)))
+            .await;
+        assert_eq!(info["query"]["pages"][0]["title"], title, "{typed}: {info}");
+        assert_eq!(
+            triplespace_ui::pages::canonical(typed, &as_site),
+            title,
+            "{typed}"
+        );
+    }
     let all = c.get("action=query&list=allpages&apnamespace=3000").await;
     assert_eq!(all["query"]["allpages"][0]["title"], "Recipe:Soup", "{all}");
     let back = c
@@ -2795,4 +2840,83 @@ async fn an_xml_export_of_librarybase_items_round_trips() {
     let titles: Vec<&str> = current.iter().map(|p| p.header.title.as_str()).collect();
     assert_eq!(titles, ["Property:P1", "Item:Q1"]);
     assert_eq!(current[1].revisions[0].id, q1.latest().unwrap().id);
+}
+
+/// Every spelling of a title names one page (0129 §2; 22 §1.2 rule 14; 10 §2.1): through
+/// the Action API and through REST, a title as written is made a `Title` before it is
+/// compared with a row, so the namespace's name in any case or by the site's own name,
+/// underscores, runs of spaces and a lower-case first letter all reach the page, and a
+/// spelling that is another title does not.
+#[tokio::test]
+async fn every_spelling_of_a_title_reaches_one_page() {
+    let Some((database, key_file)) = setup("tspages_title_test").await else {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    };
+    let api = router(&database, &key_file).await;
+    let mut c = Client {
+        router: api.clone(),
+        cookie: None,
+    };
+    let canonical = c
+        .get(&format!(
+            "action=parse&page={}",
+            enc("Project:Bulk imports")
+        ))
+        .await;
+    let page_id = canonical["parse"]["pageid"].as_u64().expect("the page");
+    let title = canonical["parse"]["title"].as_str().unwrap().to_string();
+    let spellings = [
+        "Project:Bulk_imports",
+        "project:bulk imports",
+        "PROJECT:Bulk  imports",
+        " Project : bulk_ imports ",
+        "librarybase:Bulk_imports",
+        ":Project:Bulk imports",
+        "Project:Bulk imports#Section",
+    ];
+    for s in spellings {
+        // The Action API: a parse of the page, and the page set of a query.
+        let parsed = c.get(&format!("action=parse&page={}", enc(s))).await;
+        assert_eq!(parsed["parse"]["pageid"], page_id, "{s:?}: {parsed}");
+        assert_eq!(parsed["parse"]["title"], title.as_str(), "{s:?}");
+        let set = c
+            .get(&format!("action=query&prop=info&titles={}", enc(s)))
+            .await;
+        let pages = set["query"]["pages"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{set}"));
+        assert_eq!(pages.len(), 1, "{s:?}: {set}");
+        assert_eq!(pages[0]["pageid"], page_id, "{s:?}: {set}");
+        assert_eq!(pages[0]["title"], title.as_str(), "{s:?}");
+        // REST: the export of the page.
+        let (status, headers, bytes) = export_from(
+            api.clone(),
+            serde_json::json!({"format": "xml", "pages": [s]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{s:?}");
+        assert_eq!(headers["x-export-missing"], "0", "{s:?}");
+        let (_, exported) = read_xml(&bytes);
+        assert_eq!(exported.len(), 1, "{s:?}");
+        assert_eq!(exported[0].header.id, page_id, "{s:?}");
+    }
+    // Only the first letter is folded: another title is another page, here none.
+    for other in [
+        "Project:Bulk Imports",
+        "Project:BulkImports",
+        "Bulk imports",
+    ] {
+        let set = c
+            .get(&format!("action=query&prop=info&titles={}", enc(other)))
+            .await;
+        let pages = set["query"]["pages"].as_array().unwrap();
+        assert_eq!(pages[0]["missing"], true, "{other:?}: {set}");
+        let (_, headers, _) = export_from(
+            api.clone(),
+            serde_json::json!({"format": "xml", "pages": [other]}),
+        )
+        .await;
+        assert_eq!(headers["x-export-missing"], "1", "{other:?}");
+    }
 }

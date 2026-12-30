@@ -62,8 +62,8 @@ async fn source(ctx: &Ctx, site: &Site, hidden: &pages::Hidden) -> Result<Source
         let title = pages::resolve_title(site, name)
             .ok_or_else(|| ApiError::new("invalidtitle", format!("Bad title \"{name}\".")))?;
         return Ok(Source {
-            page: pages::by_title(ctx.db(), tenant, hidden, title.namespace, &title.text).await?,
-            title,
+            page: pages::by_title(ctx.db(), tenant, hidden, &title).await?,
+            title: pages::link_title(&title),
             revid: None,
             text: text.to_string(),
             redirected_from: None,
@@ -97,7 +97,7 @@ async fn source(ctx: &Ctx, site: &Site, hidden: &pages::Hidden) -> Result<Source
         }
         let title = pages::resolve_title(site, name)
             .ok_or_else(|| ApiError::new("invalidtitle", format!("Bad title \"{name}\".")))?;
-        let page = pages::by_title(ctx.db(), tenant, hidden, title.namespace, &title.text)
+        let page = pages::by_title(ctx.db(), tenant, hidden, &title)
             .await?
             .ok_or_else(missing_title)?;
         (page, None)
@@ -387,9 +387,9 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
             .map(|c| {
                 let key = c.sort_key.clone().unwrap_or_default();
                 if v2 {
-                    json!({"sortkey": key, "category": c.name.replace(' ', "_")})
+                    json!({"sortkey": key, "category": scatter_titles::underscored(&c.name)})
                 } else {
-                    json!({"sortkey": key, "*": c.name.replace(' ', "_")})
+                    json!({"sortkey": key, "*": scatter_titles::underscored(&c.name)})
                 }
             })
             .collect();
@@ -444,10 +444,10 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
                 && !call.name.starts_with('#')
                 && !call.name.contains(':')
             {
-                let exists = pages::by_title(ctx.db(), &tenant, &hidden, t.namespace, &t.text)
+                let exists = pages::by_title(ctx.db(), &tenant, &hidden, &t)
                     .await?
                     .is_some();
-                push(t.namespace, &t.text, exists);
+                push(t.namespace(), t.text(), exists);
             }
         }
         out.insert("templates".into(), Value::Array(templates));
@@ -466,7 +466,7 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
         out.insert("externallinks".into(), Value::Array(urls));
     }
     if want("sections") {
-        let from = prefixed.replace(' ', "_");
+        let from = scatter_titles::underscored(&prefixed);
         let sections: Vec<Value> = ex
             .sections
             .iter()

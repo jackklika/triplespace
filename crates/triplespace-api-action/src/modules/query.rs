@@ -961,7 +961,7 @@ async fn siteinfo(ctx: &mut Ctx, query: &mut Map<String, Value>) -> Result<(), A
             "general" => {
                 query.insert("general".into(), json!({
                     "mainpage": MAIN_PAGE,
-                    "base": format!("{base}/wiki/{}", MAIN_PAGE.replace(' ', "_")),
+                    "base": format!("{base}/wiki/{}", scatter_titles::underscored(MAIN_PAGE)),
                     "sitename": sitename,
                     "generator": ctx.app.config().generator,
                     "phpversion": "0",
@@ -1232,6 +1232,7 @@ async fn siteinfo(ctx: &mut Ctx, query: &mut Map<String, Value>) -> Result<(), A
                             "id": n.id,
                             "canonical": n.canonical,
                             "aliases": n.aliases,
+                            "case": n.case,
                             "kind": match n.kind {
                                 scatter_titles::Kind::Pages => "pages",
                                 scatter_titles::Kind::Resolver => "resolver",

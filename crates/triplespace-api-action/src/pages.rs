@@ -16,6 +16,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use scatter_titles::Namespaces;
+pub use scatter_titles::Title as PageTitle;
+pub use scatter_titles::underscored;
 use scatter_wikitext::html::url_encode_title;
 use scatter_wikitext::{Config, PageInfo, Rendered, Resolver, Title, parse_target};
 use scatter_wikitext_expand::{ExpandHost, Expansion, Transcluded};
@@ -86,11 +88,72 @@ impl Site {
             .is_some_and(|n| n.holds_pages(|_| false))
     }
 
-    /// A title as `Project:Scope`, with the site's local names.
+    /// A title as `Project:Scope`, with the site's local names, from a namespace number
+    /// and a text as a row gives them.
     #[must_use]
     pub fn prefixed(&self, ns: i32, title: &str) -> String {
         Title::new(ns, title).prefixed(&self.config)
     }
+
+    /// [`Self::prefixed`] of a title in its normal form.
+    #[must_use]
+    pub fn prefixed_title(&self, title: &PageTitle) -> String {
+        self.prefixed(title.namespace(), title.text())
+    }
+
+    /// The title a namespace number and a text name on this tenant, in its normal form
+    /// (0129 §2): the text of a row, a parsed link or a record, through the one
+    /// normalizer of a title with the server's [`Normalizers`]. `None` where the tenant
+    /// has no such namespace or the text is no title of it.
+    #[must_use]
+    pub fn title(&self, ns: i32, text: &str) -> Option<PageTitle> {
+        PageTitle::in_namespace(ns, text, &self.namespaces, &Normalizers(self.registry))
+    }
+}
+
+/// The server's normalizers of the namespaces whose rule is not `first-letter` (10 §2.1;
+/// 0129 A9), over the types that own them: `entity-id` is the entity ID grammar's
+/// canonical form for an ID the tenant's table of names serves, tenant-relative IDs
+/// included (`q42` and `QQQ42` are `Q42`), and a keyed
+/// type's is its key's (`Wikipedia.ORG` is `wikipedia.org` under `domain`). A resolver's
+/// own normalizer (`doi`, `url`) is not among them: it is applied by the resolver's lookup
+/// (10 §2.1 step 3), and the title of a resolver's namespace is here in the `first-letter`
+/// form by the namespace's `case`, which is the form the parser gives it and the one the
+/// page lookups have always been asked with (`DOI:10.1000/x` is namespace 220,
+/// `10.1000/x`). A namespace that names no normalizer (a talk namespace, an entity
+/// source's) never reaches this: [`PageTitle`] applies `first-letter` to it itself. Any
+/// other normalizer is unknown, and a title of its namespace is no [`PageTitle`].
+#[derive(Clone, Copy)]
+pub struct Normalizers<'a>(pub &'a scatter_providers::Registry);
+
+impl scatter_titles::Normalizers for Normalizers<'_> {
+    fn normalize(&self, namespace: &scatter_titles::Namespace, text: &str) -> Option<String> {
+        use scatter_wikibase_ids::TriplespaceId as _;
+        let normalizer = namespace.normalizer.as_deref()?;
+        if namespace.kind == scatter_titles::Kind::Resolver {
+            return Some(scatter_titles::first_letter(namespace, text));
+        }
+        if normalizer == "entity-id" {
+            // An ID of these namespaces has no colon; `parse_id` would read one as a
+            // title's prefix or a keyed type's.
+            if text.contains(':') {
+                return None;
+            }
+            let id = crate::modules::entities::parse_id(text).ok()?;
+            crate::modules::entities::check_form(&id, self.0).ok()?;
+            return Some(id.as_str().to_string());
+        }
+        scatter_keyed::keyed::KeyedRegistry::default_registry().by_name(normalizer)?;
+        let id = crate::modules::entities::parse_id(&format!("{normalizer}:{text}")).ok()?;
+        id.keyed_parts().map(|(_, key)| key.to_string())
+    }
+}
+
+/// The parser's title of a title in its normal form, for the renderer and the link
+/// resolver, which take the parser's own type (0129 A9).
+#[must_use]
+pub fn link_title(title: &PageTitle) -> Title {
+    Title::new(title.namespace(), title.text())
 }
 
 /// A site named Librarybase with no namespace records of its own: for tests.
@@ -150,18 +213,17 @@ pub async fn by_title(
     db: &Client,
     tenant: &str,
     hidden: &Hidden,
-    ns: i32,
-    title: &str,
+    title: &PageTitle,
 ) -> Result<Option<Page>, ApiError> {
-    Ok(queries::pages::by_title(db, tenant, hidden, ns, title).await?)
+    Ok(queries::pages::by_title(db, tenant, hidden, title).await?)
 }
 
 /// The deleted pages that had a title, newest first, for a member of their deletion
 /// group: those whose chain the caller passes as `Removed` with the deletion's group among
 /// its own (09 §6.2); an absent one is left out (09 §5.3). Threads and talk pages included.
-pub async fn deleted_by_title(ctx: &Ctx, ns: i32, title: &str) -> Result<Vec<Page>, ApiError> {
+pub async fn deleted_by_title(ctx: &Ctx, title: &PageTitle) -> Result<Vec<Page>, ApiError> {
     let tenant = &ctx.tenant.slug;
-    let rows = queries::pages::deleted_by_title(ctx.db(), tenant, ns, title).await?;
+    let rows = queries::pages::deleted_by_title(ctx.db(), tenant, title).await?;
     let mut out = Vec::new();
     let at = scatter_actors::Timestamp(crate::edit::now_micros());
     for page in rows {
@@ -245,9 +307,11 @@ pub async fn latest_text(
 }
 
 /// A title as the API names one, resolved for the page namespaces: `None` when it is not a
-/// valid title or names an entity namespace.
+/// valid title or names an entity namespace. The parser splits the prefix, with the
+/// tenant's names for its namespaces, and the title is made from the namespace and text it
+/// found by [`Site::title`], so it is in the one normal form of a title (0129 §2, A9).
 #[must_use]
-pub fn resolve_title(site: &Site, title: &str) -> Option<Title> {
+pub fn resolve_title(site: &Site, title: &str) -> Option<PageTitle> {
     let t = parse_target(title, &site.config, &Title::new(0, ""))?.title;
     if t.interwiki.is_some() || t.text.is_empty() {
         return None;
@@ -256,7 +320,7 @@ pub fn resolve_title(site: &Site, title: &str) -> Option<Title> {
     if ns.is_entity_namespace() {
         return None;
     }
-    Some(t.without_fragment())
+    site.title(t.namespace, &t.text)
 }
 
 /// Whether a title names an entity page rather than a document page: a title in a
@@ -386,9 +450,12 @@ pub async fn page_visibility(
 pub async fn container_visibility(
     db: &Client,
     tenant: &str,
+    site: &Site,
     title: &Title,
 ) -> Result<scatter_actors::acl::Visibility, ApiError> {
-    if let Some(p) = by_title(db, tenant, &Hidden::NONE, title.namespace, &title.text).await? {
+    if let Some(t) = site.title(title.namespace, &title.text)
+        && let Some(p) = by_title(db, tenant, &Hidden::NONE, &t).await?
+    {
         return page_visibility(db, tenant, p.page_id).await;
     }
     let chain = triplespace_projections::acl_read::title_chain(
@@ -444,8 +511,11 @@ pub async fn expand(
                 continue;
             }
             // A page of a namespace that holds no pages here transcludes as missing.
-            let text = if site.holds_pages(ns) || ns == scatter_titles::TEMPLATE {
-                match by_title(db, tenant, hidden, ns, &title).await? {
+            let held = (site.holds_pages(ns) || ns == scatter_titles::TEMPLATE)
+                .then(|| site.title(ns, &title))
+                .flatten();
+            let text = if let Some(held) = held {
+                match by_title(db, tenant, hidden, &held).await? {
                     Some(p)
                         if scatter_actors::may_include(
                             container,
@@ -543,8 +613,9 @@ impl Links {
     ) -> Result<Self, ApiError> {
         let ex = scatter_wikitext::extract(text, &site.config, page);
         let namespaces = &*site.namespaces;
-        let mut nss: Vec<i32> = Vec::new();
-        let mut titles: Vec<String> = Vec::new();
+        // A parsed link's target is made a title in its normal form before it is compared
+        // with a row (0129 §2, A9).
+        let mut titles: Vec<PageTitle> = Vec::new();
         let mut ids: Vec<String> = Vec::new();
         for t in ex
             .links
@@ -560,13 +631,13 @@ impl Links {
                 .and_then(|n| n.entity_id(&t.text))
             {
                 ids.push(id);
-            } else {
-                nss.push(t.namespace);
-                titles.push(t.text.clone());
+            } else if let Some(title) = site.title(t.namespace, &t.text) {
+                // What is no title names no page, and is a red link.
+                titles.push(title);
             }
         }
         let mut pages = HashMap::new();
-        for l in queries::pages::linked(db, tenant, hidden, &nss, &titles).await? {
+        for l in queries::pages::linked(db, tenant, hidden, &titles).await? {
             // Where a redirect goes, for its links' `title` (19 §5.10).
             let to = l.target.map(|(ns, title)| site.prefixed(ns, &title));
             pages.insert((l.ns, l.title), (l.is_redirect, to));
@@ -618,7 +689,7 @@ pub async fn render(
     templates: bool,
 ) -> Result<Render, ApiError> {
     // What `page` itself may be read by: an include may not widen it (0056 §6, Rule 2).
-    let container = container_visibility(db, tenant, page).await?;
+    let container = container_visibility(db, tenant, site, page).await?;
     let (expansion, transcluded) = expand(db, tenant, site, hidden, &container, text).await?;
     let text = expansion.text;
     let mut links = Links::read(db, tenant, site, hidden, &text, page).await?;
@@ -784,26 +855,375 @@ mod tests {
         }
     }
 
+    fn title(ns: i32, text: &str) -> Option<PageTitle> {
+        site().title(ns, text)
+    }
+
     #[test]
     fn titles_resolve_into_page_namespaces() {
         let s = site();
+        assert_eq!(resolve_title(&s, "project:scope"), title(4, "Scope"));
+        assert_eq!(resolve_title(&s, "Librarybase:Scope"), title(4, "Scope"));
+        assert_eq!(resolve_title(&s, "User_talk:Harej#x"), title(3, "Harej"));
         assert_eq!(
-            resolve_title(&s, "project:scope"),
-            Some(Title::new(4, "Scope"))
-        );
-        assert_eq!(
-            resolve_title(&s, "Librarybase:Scope"),
-            Some(Title::new(4, "Scope"))
-        );
-        assert_eq!(
-            resolve_title(&s, "User_talk:Harej#x"),
-            Some(Title::new(3, "Harej"))
+            resolve_title(&s, "project:scope").map(|t| (t.namespace(), t.text().to_string())),
+            Some((4, "Scope".to_string()))
         );
         assert_eq!(resolve_title(&s, "Item:Q5"), None);
         assert_eq!(resolve_title(&s, "a|b"), None);
+        // A resolver's namespace (0029): the title is the namespace's number and the text
+        // in `first-letter` form by its `case`, as the parser gives it; the resolver's own
+        // normalizer is its lookup's (0129 §2, A9; 10 §2.1).
+        let pair = |t: &str| resolve_title(&s, t).map(|t| (t.namespace(), t.text().to_string()));
+        assert_eq!(pair("DOI:10.1000/x"), Some((220, "10.1000/x".into())));
+        assert_eq!(pair("doi:10.1000/X_y"), Some((220, "10.1000/X y".into())));
+        assert_eq!(
+            pair("URL:https://example.org/a_b"),
+            Some((222, "https://example.org/a b".into()))
+        );
+        // The prefix's own underscores and spaces are read as the text's are.
+        assert_eq!(pair("User__talk:x"), Some((3, "X".into())));
+        assert_eq!(pair("user  talk:x"), Some((3, "X".into())));
         assert_eq!(s.prefixed(4, "Scope"), "Librarybase:Scope");
+        assert_eq!(
+            s.prefixed_title(&title(4, "scope").unwrap()),
+            "Librarybase:Scope"
+        );
         assert!(s.holds_pages(10), "Template holds pages");
         assert!(s.holds_pages(4));
         assert!(!s.holds_pages(828), "Module waits for Lua");
+    }
+
+    /// The tenant's namespace table with the names the parser's configuration reads a
+    /// prefix by (the site's name for Project, `Image` for File), so that
+    /// [`PageTitle::normalize`] and [`parse_target`] describe the same tenant.
+    fn named(site_name: &str) -> Namespaces {
+        named_by(&triplespace_projections::pages::TenantNames {
+            site_name: Some(site_name.to_string()),
+            ..Default::default()
+        })
+    }
+
+    fn named_by(names: &triplespace_projections::pages::TenantNames) -> Namespaces {
+        let source = names.source();
+        names
+            .namespaces()
+            .with_names(source.namespaces.iter().map(|n| {
+                let local = (!n.name.is_empty()).then(|| n.name.clone());
+                (n.id, local, n.aliases.clone())
+            }))
+    }
+
+    /// The raw targets of the `[[…]]` links in Librarybase's sample pages
+    /// (`docs/samples/librarybase/parse/pages`), and the raw names of their `{{…}}` calls.
+    fn sample_targets() -> (Vec<String>, Vec<String>) {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/samples/librarybase/parse/pages");
+        let (mut links, mut calls) = (Vec::new(), Vec::new());
+        let mut dirs = vec![dir];
+        let mut files = Vec::new();
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "wiki") {
+                    files.push(path);
+                }
+            }
+        }
+        for path in files {
+            let text = std::fs::read_to_string(path).unwrap();
+            for (open, into) in [("[[", &mut links), ("{{", &mut calls)] {
+                for part in text.split(open).skip(1) {
+                    let end = part.find(['|', ']', '}', '\n']).unwrap_or(part.len());
+                    into.push(part[..end].to_string());
+                }
+            }
+        }
+        (links, calls)
+    }
+
+    // 0129 §2, A9; 22 §1.2 rule 14: the parser's link-target normalizer stands beside
+    // `Title`'s, since `scatter-wikitext` cannot depend on `scatter-titles`; this holds
+    // the two to one normal form, on Librarybase's links and on spellings of our own.
+    #[test]
+    fn the_parsers_link_normalizer_agrees_with_title() {
+        let s = site();
+        let table = named("Librarybase");
+        let own = [
+            "project:foo_bar",
+            "Project:Foo  bar",
+            "librarybase:scope",
+            "LIBRARYBASE : scope",
+            "Librarybase_talk:x",
+            ":Category:x_y",
+            "image:logo.PNG",
+            "File:logo.png",
+            "user talk:harej/archive_1",
+            "interface:sidebar",
+            "MediaWiki:sidebar",
+            "template:cite_web ",
+            "ßtraße",
+            "éa",
+            "Talk:q42",
+            "Item talk:q42",
+            "Nope:foo",
+            " foo\tbar ",
+            "Help:a#b",
+            "a[b",
+            "Project:",
+            "",
+            // A prefix with a run inside it.
+            "User__talk:x",
+            "user  talk:x",
+            "Project\ttalk:x",
+            "User\u{a0}talk:x",
+            // A resolver's namespace, which is case-sensitive.
+            "DOI:10.1000/x",
+            "doi:10.1000/X_y",
+            "URL:https://example.org/a_b",
+            "url: example.org",
+        ];
+        let (links, _) = sample_targets();
+        assert!(links.len() > 100, "the samples have links: {}", links.len());
+        let raws: Vec<String> = own.iter().map(|s| (*s).to_string()).chain(links).collect();
+        let (compared, refused) = agreement(&s, &table, &raws);
+        assert!(
+            compared > 100 && refused >= 3,
+            "{compared} compared, {refused} refused"
+        );
+        for (raw, want) in [
+            ("DOI:10.1000/x", (220, "10.1000/x")),
+            ("User__talk:x", (3, "X")),
+        ] {
+            let t = PageTitle::normalize(raw, &table, &Normalizers(s.registry)).unwrap();
+            assert_eq!((t.namespace(), t.text()), want, "{raw:?}");
+        }
+    }
+
+    // 0129 §2, A9; 22 §1.2 rule 14; 10 §1.3 rule 4: the same on a tenant with namespaces
+    // of its own: a case-sensitive one, one whose name has two words, and a `resolver`
+    // one with no normalizer named, which is what an entity source's namespace is
+    // (`source_namespaces`).
+    #[test]
+    fn the_parser_agrees_with_title_in_a_tenants_own_namespaces() {
+        let record = |id: i32, config: serde_json::Value| {
+            (
+                "t".to_string(),
+                "namespace".to_string(),
+                id.to_string(),
+                config,
+            )
+        };
+        let names = triplespace_projections::pages::TenantNames::from_rows(
+            "t",
+            &[
+                record(
+                    3000,
+                    serde_json::json!({"canonical": "Gadget", "case": "case-sensitive",
+                        "aliases": ["GD"]}),
+                ),
+                record(3002, serde_json::json!({"canonical": "Field notes"})),
+                record(
+                    3004,
+                    serde_json::json!({"canonical": "Catalogue", "namespace_kind": "resolver"}),
+                ),
+            ],
+        );
+        let s = Site {
+            config: names.config(),
+            name: "t".into(),
+            lang: "en".into(),
+            registry: scatter_providers::Registry::default_registry(),
+            namespaces: names.namespaces(),
+        };
+        let table = named_by(&names);
+        let raws: Vec<String> = [
+            "gadget:foo_bar",
+            "GD:foo",
+            "Gadget talk:foo_bar",
+            "gadget__talk:foo",
+            "field_notes:a  b",
+            "Field  notes:a",
+            "field notes talk:a",
+            "Field__notes_talk:a",
+            "catalogue:ab_12",
+            "Catalogue:Ab 12",
+            "Project:foo",
+        ]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+        let (compared, refused) = agreement(&s, &table, &raws);
+        assert_eq!((compared, refused), (raws.len(), 0));
+        let pair = |t: &str| resolve_title(&s, t).map(|t| (t.namespace(), t.text().to_string()));
+        assert_eq!(pair("gadget:foo_bar"), Some((3000, "foo bar".into())));
+        assert_eq!(pair("Gadget talk:foo_bar"), Some((3001, "Foo bar".into())));
+        assert_eq!(pair("Field  notes:a"), Some((3002, "A".into())));
+        assert_eq!(pair("catalogue:ab_12"), Some((3004, "Ab 12".into())));
+    }
+
+    /// Holds [`PageTitle::normalize`] over `table`, the parser's `parse_target` over the
+    /// site's configuration and [`Site::title`] of what the parser found to one answer on
+    /// each of `raws`; how many were titles, and how many all three refused.
+    fn agreement(s: &Site, table: &Namespaces, raws: &[String]) -> (usize, usize) {
+        let page = Title::new(0, "");
+        let (mut compared, mut refused) = (0, 0);
+        for raw in raws {
+            // What only the parser reads: character references, a link relative to its
+            // page, and an interwiki prefix, which `Title` has no table of.
+            if raw.contains('&') || raw.trim_start().starts_with(['/', '.']) {
+                continue;
+            }
+            let parsed = parse_target(raw, &s.config, &page).map(|t| t.title);
+            if parsed.as_ref().is_some_and(|t| t.interwiki.is_some()) {
+                continue;
+            }
+            // A link to the page itself (`[[#x]]`) is the parser's page, not a title.
+            let parsed = parsed
+                .filter(|t| !t.text.is_empty())
+                .filter(|t| s.namespaces.get(t.namespace).is_some());
+            let entity = parsed.as_ref().is_some_and(|t| {
+                s.namespaces
+                    .get(t.namespace)
+                    .is_some_and(scatter_titles::Namespace::is_entity_namespace)
+            });
+            if entity {
+                // An entity namespace's text is the ID normalizer's, which the parser
+                // does not apply; `resolve_title` refuses these.
+                continue;
+            }
+            let normal = PageTitle::normalize(raw, table, &Normalizers(s.registry));
+            assert_eq!(
+                normal.as_ref().map(|t| (t.namespace(), t.text())),
+                parsed.as_ref().map(|t| (t.namespace, t.text.as_str())),
+                "{raw:?}"
+            );
+            // And the title the server makes from the parser's is the same title.
+            assert_eq!(
+                parsed.as_ref().and_then(|t| s.title(t.namespace, &t.text)),
+                normal,
+                "{raw:?}"
+            );
+            match normal {
+                Some(_) => compared += 1,
+                None => refused += 1,
+            }
+        }
+        (compared, refused)
+    }
+
+    // 0129 §2, A9; 22 §1.2 rule 14: the census's normalizer of a template's name stands
+    // too (`scatter-wikitext-expand` depends on no workspace crate), and gives the text
+    // `Title` gives in the Template namespace.
+    #[test]
+    fn the_census_normalizer_agrees_with_title() {
+        let s = site();
+        let own = [
+            "cite_web ",
+            "Cite  web",
+            " infobox_person",
+            "ßx",
+            "éa",
+            "A/b_c",
+        ];
+        let (_, calls) = sample_targets();
+        let mut compared = 0;
+        for raw in own.iter().map(|s| (*s).to_string()).chain(calls) {
+            // A parser function, a variable, a parameter or a call into another namespace
+            // is not a Template's name.
+            let plain = !raw.trim().is_empty()
+                && raw
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '_' | '/' | '-' | '.'));
+            if !plain {
+                continue;
+            }
+            let uses = scatter_wikitext_expand::census::scan(&format!("{{{{{raw}}}}}"));
+            let Some(name) = uses.templates.iter().next() else {
+                continue;
+            };
+            assert_eq!(uses.templates.len(), 1, "{raw:?}");
+            assert_eq!(
+                s.title(scatter_titles::TEMPLATE, &raw)
+                    .as_ref()
+                    .map(PageTitle::text),
+                Some(name.as_str()),
+                "{raw:?}"
+            );
+            compared += 1;
+        }
+        assert!(
+            compared > own.len(),
+            "the samples have template calls: {compared}"
+        );
+    }
+
+    // 0129 §2, A9; 10 §2.1: `file-name` is `first-letter` with rules that refuse a name
+    // and change nothing in one, so a file name `FileName` accepts is the File title's
+    // text as `Title` has it.
+    #[test]
+    fn a_file_name_is_the_file_titles_text() {
+        for raw in ["logo.png", " my_logo .PNG", "ßa.svg", "A  b.c.jpg"] {
+            let name = scatter_files::FileName::normalize(raw).unwrap();
+            assert_eq!(
+                title(6, raw).as_ref().map(PageTitle::text),
+                Some(name.as_str()),
+                "{raw:?}"
+            );
+        }
+    }
+
+    // 0129 §2, A9; 10 §2.1: the server's normalizers of the entity namespaces.
+    #[test]
+    fn an_entity_namespaces_title_takes_its_own_normalizer() {
+        use scatter_titles::Normalizers as _;
+        let s = site();
+        let n = Normalizers(s.registry);
+        let item = s.namespaces.get(120).unwrap();
+        let domain = s.namespaces.get(210).unwrap();
+        assert_eq!(n.normalize(item, "q42").as_deref(), Some("Q42"));
+        assert_eq!(n.normalize(item, "QQQ5").as_deref(), Some("Q5"));
+        assert_eq!(n.normalize(item, "Paris"), None);
+        assert_eq!(n.normalize(item, "Item:Q5"), None);
+        assert_eq!(
+            n.normalize(domain, "Wikipedia.ORG").as_deref(),
+            Some("wikipedia.org")
+        );
+        // A normalizer the server does not have, on a namespace that is no resolver's.
+        let unknown = scatter_titles::Namespace {
+            normalizer: Some("no-such-normalizer".into()),
+            ..item.clone()
+        };
+        assert_eq!(n.normalize(&unknown, "x"), None);
+        // A resolver's namespace is `first-letter` by its case, which for DOI keeps it.
+        let doi = s.namespaces.get(220).unwrap();
+        assert_eq!(
+            n.normalize(doi, "10.1000/x_Y").as_deref(),
+            Some("10.1000/x Y")
+        );
+        let table = named("Librarybase");
+        let t = |s: &str| {
+            PageTitle::normalize(s, &table, &n).map(|t| (t.namespace(), t.text().to_string()))
+        };
+        assert_eq!(t("item:q42"), Some((120, "Q42".into())));
+        assert_eq!(t("Item:QQQ5"), Some((120, "Q5".into())));
+        assert_eq!(
+            t("Domain:Wikipedia.ORG"),
+            Some((210, "wikipedia.org".into()))
+        );
+        assert_eq!(t("Item:Paris"), None);
+        // The entity an entity title names is the one its normal form names.
+        for name in ["Item:q42", "item:QQQ5", "Domain:Wikipedia.org"] {
+            let id = entity_of_title(&s, name).unwrap();
+            let title = PageTitle::normalize(name, &table, &n).unwrap();
+            let ns = s.namespaces.get(title.namespace()).unwrap();
+            assert_eq!(
+                ns.entity_id(title.text()).as_deref(),
+                Some(id.as_str()),
+                "{name}"
+            );
+        }
     }
 }

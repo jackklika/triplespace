@@ -8,8 +8,8 @@
 # An entry:
 #   name   the table, without its schema.
 #   owner  the one module that writes it, as `crate::module` (22 §1.2 rule 13; 0129 §1):
-#          `cargo xtask sql` fails for an INSERT, UPDATE, DELETE or TRUNCATE on the table
-#          anywhere else. Absent only for a table nothing writes yet, which holds
+#          `cargo xtask sql` fails for an INSERT, UPDATE, DELETE, TRUNCATE, MERGE or
+#          COPY … FROM on the table anywhere else. Absent only for a table nothing writes yet, which holds
 #          nothing: an entry with no owner and a part in `holds` does not parse (0126 A39).
 #   holds  the parts of a record it can keep a copy of, or something derived from one:
 #          "content", "comment", "attestation" (what an erasure takes, 01 §5.3) and
@@ -380,7 +380,7 @@ owner = "triplespace-projections::actors"
 holds = ["content"]
 erase = { rederive = "actors" }
 hide = "read-time"
-why = "An account's registered signing keys: the public key, its ID, its validity and whether it is revoked. No entry point erases such a record yet (03 §9.10); replaying an erased registration writes nothing, so the row an incremental replay made stays and a rebuild makes none. A key is listed for its account, which the viewer may withhold."
+why = "An account's registered signing keys: the public key, its ID, its validity and whether it is revoked. One account owns a key on a tenant, by the unique index on `(tenant, key_id)` (0129 A5). No entry point erases such a record yet (03 §9.10); replaying an erased registration writes nothing, so the row an incremental replay made stays and a rebuild makes none. A key is listed for its account, which the viewer may withhold."
 
 [[table]]
 name = "registry"

@@ -505,11 +505,14 @@ impl Reader {
         let targets = feed::visible_targets(&self.viewer.hidden, &mut params)
             .unwrap_or_else(|| "true".into());
         let (entity, page) = (target_kind::ENTITY, target_kind::PAGE);
-        let records = scatter_log_postgres::reads::slice("$2", "$3", "$4", "$5");
-        let lp = scatter_log_postgres::registry::join("lp", "a.partition");
-        let sql = format!(
-            "SELECT a.partition, a.\"offset\", a.target_kind, a.target_id, lp.name,
-                    coalesce(({targets}), false), lp.hash
+        // The log's records are read through the store's slice, which runs the statement
+        // and checks the hash function of every partition of `ids` (22 §1.2 rule 13;
+        // 0129 §1); each row leads with its partition's name.
+        let records = scatter_log_postgres::reads::Slice::new(2, 3, 4, 5);
+        let statement = |records: &str| {
+            format!(
+                "SELECT a.partition, a.\"offset\", a.target_kind, a.target_id,
+                    coalesce(({targets}), false)
              FROM (SELECT r.partition, r.\"offset\", $1::text AS tenant,
                           (CASE WHEN r.payload_type = $6 THEN {entity} ELSE {page} END)::smallint
                               AS target_kind,
@@ -518,7 +521,6 @@ impl Reader {
                           NULL::jsonb AS params
                    FROM {records} r
                    WHERE r.payload_type = $6 OR r.payload_type = ANY($7)) a
-             {lp}
              WHERE a.target_id IS NOT NULL
                AND (a.target_kind = {page}
                     OR NOT coalesce(({targets}), false)
@@ -533,25 +535,29 @@ impl Reader {
                                     OR c.target LIKE 'acl:tenant:%')))
                AND NOT EXISTS (SELECT 1 FROM view.activity x WHERE x.tenant = a.tenant
                                AND x.partition = a.partition AND x.\"offset\" = a.\"offset\")"
-        );
+            )
+        };
         let refs: Vec<&(dyn ToSql + Sync)> = params
             .iter()
             .map(|p| p.as_ref() as &(dyn ToSql + Sync))
             .collect();
-        let rows = tx
-            .query(&sql, &refs)
+        let rows = records
+            .query(tx, statement, &refs)
             .await
-            .map_err(|e| format!("reading the log's records: {e}"))?;
+            // A refusal reads as it did when this reader checked each row itself.
+            .map_err(|e| match e {
+                e @ scatter_log::store::StoreError::Refused(_) => e.to_string(),
+                e => format!("reading the log's records: {e}"),
+            })?;
+        let first = scatter_log_postgres::reads::Slice::FIRST;
         for r in &rows {
-            scatter_log_postgres::reads::check_hash(r.get(4), r.get(6))
-                .map_err(|e| e.to_string())?;
+            let partition_name: String = r.get(0);
             let at_record = (
-                scatter_log_postgres::ids::partition_from_db(r.get(0)),
-                u64::try_from(r.get::<_, i64>(1)).unwrap_or_default(),
+                scatter_log_postgres::ids::partition_from_db(r.get(first)),
+                u64::try_from(r.get::<_, i64>(first + 1)).unwrap_or_default(),
             );
-            let target: (i16, String) = (r.get(2), r.get(3));
-            let partition_name: String = r.get(4);
-            if !r.get::<_, bool>(5) {
+            let target: (i16, String) = (r.get(first + 2), r.get(first + 3));
+            if !r.get::<_, bool>(first + 4) {
                 out.insert(at_record, Withhold::Record);
             } else if !self
                 .reads(tx, tenant, target, &partition_name, at, readable)
@@ -772,15 +778,22 @@ async fn extract(
     Ok(out)
 }
 
-/// The offsets in a tenant's `actors` of every record of the keys `needs` names, whoever
-/// registered them, since a key signs for the first that did (0024 A32).
+/// The offsets in a tenant's `actors` of the records of the keys `needs` names that their
+/// owners wrote. A key signs for the actor that registered it first (0024 A32), the one
+/// `view.signing_key` holds it for (0129 §1, A5), so a later registrant's records of the
+/// same key, which sign for nobody, are not carried.
 async fn signing_key_records(
     tx: &Transaction<'_>,
     tenant: &str,
     actors: u64,
     needs: &Needs,
 ) -> Result<Vec<u64>, String> {
-    let keys: Vec<String> = needs.keys.iter().cloned().collect();
+    // A signature names its key as text; text that is no key ID is no key's (0129 §2).
+    let keys: Vec<scatter_actors::KeyId> = needs
+        .keys
+        .iter()
+        .filter_map(|key| scatter_actors::KeyId::parse(key).ok())
+        .collect();
     let holders = triplespace_projections::queries::actors::signing_key_holders(tx, tenant, &keys)
         .await
         .map_err(|e| format!("reading view.signing_key: {e}"))?;

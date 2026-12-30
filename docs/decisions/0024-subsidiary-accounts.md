@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-27
-- **Updated:** 2026-12-28 (A38)
+- **Updated:** 2026-12-29 (A39)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0006](0006-log-integrity-and-erasure.md), [0018](0018-tenants.md), [0023](0023-moderation.md), [MediaWiki API contract](../api/mediawiki-compat.md)
 
@@ -414,3 +414,12 @@ Replaced text: none.
 - **Summary:** A signed write holds a shared lock on its key until it commits, and a registration or revocation of the key takes the lock alone and is dated once it has it. Before, a write could read the key as current while a revocation dated a moment earlier than the write was still to commit, and the log would then hold a record dated after its key was revoked. The service had accepted it rightly, but `verify` (0006 A76) could not tell it from a forgery. The lock is the one A32 already took on a registration. Signed writes under one key do not wait for each other. What the lock cannot cover is two servers of one instance whose clocks disagree: a revocation dated by the slower one can still precede a write it waited for. Chapter text: 07 §5.4.
 
 Replaced text: none.
+
+### A39. A bundle carries a signing key's records from its owner alone
+
+- **Date:** 2026-12-29
+- **Source:** Direct: Claude, while building the completion of 0129, 2026-12-29; confirmed by James, 2026-12-29
+- **Change:** amends §4
+- **Summary:** An export bundle that does not hold the tenant's `actors` carries, for each key that signs in it, the key records of the actor that owns the key, and no longer those of a later registrant of the same key. It follows from 0129 A5, which states A32's rule as a unique index on `view.signing_key`, so the table holds one row per key, the first registrant's, and the bundle reads its holders from the table. A later registrant's copy signs for nobody (A32), so a verifier that sees the owner's records alone reaches the same verdicts; only a log from before A32 can hold such a copy. Reading every registrant from the log instead, to keep the bundle as it was, was not taken: it would carry records that change no verdict. The projection likewise holds one row per key where it held one per actor and key. Chapter text: 01 §8.5, 07 §5.4.
+
+Replaced text: 01 §8.5, 07 §5.4.

@@ -56,7 +56,10 @@ pub fn id_of(key: &str) -> Option<i64> {
     key.strip_prefix("login:")?.parse().ok()
 }
 
-/// The lower-cased form a login name is compared in.
+/// The lower-cased form a login name is compared in. A login's name is the instance's
+/// identifier (07 §2.8) and not an account's name: it is an account's name, or that name
+/// with a suffix ([`name_for`]), so this is not `UserName::key`, which normalizes first
+/// (0129 A8).
 #[must_use]
 pub fn name_key(name: &str) -> String {
     name.to_lowercase()

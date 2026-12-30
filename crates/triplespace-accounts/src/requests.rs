@@ -25,8 +25,8 @@ pub const STATEMENT_MAX: usize = 1_000;
 pub struct Request {
     /// Its ID.
     pub id: String,
-    /// The name asked for.
-    pub name: String,
+    /// The name asked for, which the row holds in its normal form (0129 §2, A8).
+    pub name: UserName,
     /// What the requester wrote about themselves.
     pub statement: Option<String>,
     /// The address key it was filed from.
@@ -60,12 +60,6 @@ pub enum RequestCredential {
     },
 }
 
-/// The lower-cased form a name is compared in.
-#[must_use]
-pub fn name_key(name: &str) -> String {
-    UserName::normalize(name).as_str().to_lowercase()
-}
-
 /// Deletes what is no longer kept: open requests past their expiry, and rejected ones a
 /// week after their rejection.
 ///
@@ -93,17 +87,17 @@ pub async fn sweep<C: GenericClient>(client: &C) -> Result<(), AccountsError> {
 pub async fn name_taken<C: GenericClient>(
     client: &C,
     tenant: &str,
-    name: &str,
+    name: &UserName,
 ) -> Result<bool, AccountsError> {
     sweep(client).await?;
-    let key = name_key(name);
+    let key = name.key();
     if triplespace_projections::queries::actors::name_taken(client, tenant, &key).await? {
         return Ok(true);
     }
     let row = client
         .query_opt(
             "SELECT 1 FROM private.account_request WHERE tenant = $1 AND name_key = $2 LIMIT 1",
-            &[&tenant, &key],
+            &[&tenant, &key.as_str()],
         )
         .await?;
     Ok(row.is_some())
@@ -201,7 +195,7 @@ async fn insert<C: GenericClient>(
                 &id,
                 &tenant,
                 &name.as_str(),
-                &name_key(name.as_str()),
+                &name.key().as_str(),
                 &credential,
                 &statement,
                 &address_key,
@@ -215,7 +209,7 @@ async fn insert<C: GenericClient>(
 fn request_of(r: &tokio_postgres::Row) -> Request {
     Request {
         id: r.get("id"),
-        name: r.get("name"),
+        name: UserName::normalize(r.get("name")),
         statement: r.get("statement"),
         address_key: r.get("address_key"),
         filed: r.get("filed_s"),
@@ -356,7 +350,7 @@ pub async fn reject<C: GenericClient>(
 pub async fn outcome<C: GenericClient>(
     client: &C,
     tenant: &str,
-    name: &str,
+    name: &UserName,
     password_text: &str,
 ) -> Result<Option<Outcome>, AccountsError> {
     sweep(client).await?;
@@ -364,7 +358,7 @@ pub async fn outcome<C: GenericClient>(
         .query_opt(
             "SELECT credential, decision, reason FROM private.account_request
              WHERE tenant = $1 AND name_key = $2",
-            &[&tenant, &name_key(name)],
+            &[&tenant, &name.key().as_str()],
         )
         .await?;
     let Some(r) = row else { return Ok(None) };
@@ -436,7 +430,10 @@ mod tests {
 
     #[test]
     fn names_compare_lower_cased() {
-        assert_eq!(name_key("alice_smith"), "alice smith");
-        assert_eq!(name_key("Alice Smith"), name_key("alice smith"));
+        // 0129 §2 (A8): the key a request's name is stored under is `UserName::key`, with
+        // the text `name_key` gave before it.
+        let key = |n: &str| UserName::normalize(n).key();
+        assert_eq!(key("alice_smith").as_str(), "alice smith");
+        assert_eq!(key("Alice Smith"), key("alice smith"));
     }
 }

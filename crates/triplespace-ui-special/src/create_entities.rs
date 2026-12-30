@@ -1355,7 +1355,7 @@ async fn check(
     }
     let mut held: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
     // Each cell's key, so that `10.1000/ABC` and `10.1000/abc` are one DOI (21 §6.6; 0106 A15).
-    let mut keys: BTreeMap<(String, String), String> = BTreeMap::new();
+    let mut keys: BTreeMap<(String, String), plan::CellKey> = BTreeMap::new();
     for (property, values) in &wanted {
         match site.client().identifiers(incoming, property, values).await {
             Ok(answer) => {
@@ -1363,7 +1363,7 @@ async fn check(
                     held.insert((property.clone(), value), ids);
                 }
                 for (value, key) in answer.keys {
-                    keys.insert((property.clone(), value), key);
+                    keys.insert((property.clone(), value), plan::CellKey::indexed(&key));
                 }
             }
             Err(e) => return Err(pages::api_failed(cx, headers, &e)),

@@ -86,10 +86,12 @@ pub async fn serve(
     let subject = title
         .strip_prefix("Special:")
         .and_then(|t| t.split_once('/'))
-        .map(|(_, rest)| rest.replace('_', " ").trim().to_string())
+        .map(|(_, rest)| rest.trim().to_string())
         .filter(|s| !s.is_empty())
         .or_else(|| params.map.get("target").map(|t| t.trim().to_string()))
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())
+        // The wiki's title of the page named (0129 §2).
+        .map(|raw| triplespace_ui_kit::titles::page(&raw, &cx.site));
     if let Some(page) = subject {
         if let Some(r) = triplespace_ui_pages::moderation::deleted_choosing(
             site, &mut cx, headers, &incoming, &page, None,

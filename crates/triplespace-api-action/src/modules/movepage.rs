@@ -97,14 +97,12 @@ struct Step {
 async fn occupant(
     ctx: &Ctx,
     page: &Page,
-    ns: i32,
-    title: &str,
+    title: &pages::PageTitle,
     to: &str,
 ) -> Result<Option<u64>, ApiError> {
     use scatter_actors::acl::{ReadDecision, read_decision};
     let tenant = &ctx.tenant.slug;
-    let Some(there) = pages::by_title(ctx.db(), tenant, &pages::Hidden::NONE, ns, title).await?
-    else {
+    let Some(there) = pages::by_title(ctx.db(), tenant, &pages::Hidden::NONE, title).await? else {
         return Ok(None);
     };
     let exists = || {
@@ -252,7 +250,10 @@ async fn check(
     moderation::enforce("edit", who, &source_scope, &source_chain, at, &from)?;
 
     // The destination: taken, restricted, or open to a create.
-    let displace = occupant(ctx, &page, ns, &title, &to).await?;
+    let dest = site
+        .title(ns, &title)
+        .ok_or_else(|| ApiError::new("invalidtitle", format!("Bad title \"{to}\".")))?;
+    let displace = occupant(ctx, &page, &dest, &to).await?;
     let reserved = triplespace_projections::acl_read::reservation(ctx.db(), &tenant, ns, &title)
         .await
         .map_err(ApiError::internal)?;
@@ -346,15 +347,9 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
         }
         let t = pages::resolve_title(&site, name)
             .ok_or_else(|| ApiError::new("invalidtitle", format!("Bad title \"{name}\".")))?;
-        pages::by_title(
-            ctx.db(),
-            &tenant,
-            &pages::Hidden::NONE,
-            t.namespace,
-            &t.text,
-        )
-        .await?
-        .ok_or_else(|| ApiError::new("missingtitle", "The page you specified doesn't exist."))?
+        pages::by_title(ctx.db(), &tenant, &pages::Hidden::NONE, &t)
+            .await?
+            .ok_or_else(|| ApiError::new("missingtitle", "The page you specified doesn't exist."))?
     };
     // A source the caller may not read is missing before anything else is said of the
     // request (09 §5.3): a missing or bad `to`, or a right the caller lacks, would
@@ -380,7 +375,7 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
         return Err(ApiError::permission_denied("suppressredirect"));
     }
     let from_prefixed = site.prefixed(page.ns, &page.title);
-    let to_prefixed = site.prefixed(to.namespace, &to.text);
+    let to_prefixed = site.prefixed(to.namespace(), to.text());
     let with_subpages = ctx.params.flag("movesubpages");
     if with_subpages && !ctx.caller.effective.holds("move-subpages") {
         return Err(ApiError::permission_denied("move-subpages"));
@@ -389,7 +384,7 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
 
     // Every move, checked before any is written.
     let (from_ns, from_title) = (page.ns, page.title.clone());
-    let mut steps = vec![check(ctx, &site, page, to.namespace, to.text.clone()).await?];
+    let mut steps = vec![check(ctx, &site, page, to.namespace(), to.text().to_string()).await?];
     let mut skipped: Vec<Value> = Vec::new();
     if with_subpages && site.namespaces.get(from_ns).is_some_and(|n| n.subpages) {
         for sub in subpages(ctx, from_ns, &from_title).await? {
@@ -400,9 +395,9 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
                 continue;
             }
             let rest = sub.title[from_title.len()..].to_string();
-            let new_title = format!("{}{rest}", to.text);
+            let new_title = format!("{}{rest}", to.text());
             let old = site.prefixed(sub.ns, &sub.title);
-            match check(ctx, &site, sub, to.namespace, new_title).await {
+            match check(ctx, &site, sub, to.namespace(), new_title).await {
                 Ok(step) => steps.push(step),
                 Err(e) => {
                     skipped.push(json!({"from": old, "error": {"code": e.code, "info": e.info}}));

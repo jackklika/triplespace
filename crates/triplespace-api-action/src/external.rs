@@ -1134,7 +1134,9 @@ pub async fn create_bound(
     } else {
         None
     };
-    let name = drawn.as_deref().unwrap_or(name);
+    let name = drawn
+        .as_ref()
+        .map_or(name, scatter_actors::actor::UserName::as_str);
     // Under strict names the name is derived, not chosen (0102 §1).
     let derived = if logins::strict_names(scope.db).await? {
         username.and_then(|u| logins::derived_name_for(Scope::registry(), issuer, u))

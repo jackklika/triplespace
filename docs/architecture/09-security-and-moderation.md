@@ -987,7 +987,7 @@ The agreement is tested (§5.8 case 9).
 
 ### 9.3 The query layer is closed
 
-*Sources: [0118](../decisions/0118-enforcement-below-the-handler.md) §4, A20; [0128](../decisions/0128-actors-and-credentials-reach-a-response-through-checked-types.md) §1, A3.*
+*Sources: [0118](../decisions/0118-enforcement-below-the-handler.md) §4, A20; [0128](../decisions/0128-actors-and-credentials-reach-a-response-through-checked-types.md) §1, A3; [0129](../decisions/0129-one-owner-per-table-and-one-type-per-normal-form.md) A6.*
 
 **No handler holds SQL on `view` or `log`.** Every read of those schemas on a principal's behalf is a function of the crate that owns the tables ([22](22-crates-and-stack.md) §1.2 rule 13), and it takes the `Viewer` and applies it inside:
 
@@ -1002,7 +1002,7 @@ The API crates receive no database client. A request's context exposes the viewe
 
 **A stored public form uses the whole index.** Reports, site statistics, the Interface messages and the update stream are computed for the anonymous viewer, with every dimension of its hidden set: the tenant, the graphs, namespaces, sets, pages, entities and entity types. None keeps a reduced copy of it.
 
-**CI holds the rule.** `cargo xtask sql` fails on a statement that names `view`, `log` or `private` in a crate the crate map does not mark as owning that schema. While the statements move, the check carries a list of the sites that remain, which may only shrink.
+**CI holds the rule.** `cargo xtask sql` fails on a statement that names `view`, `log` or `private` in a crate the crate map does not mark as owning that schema. The check carries a list of the sites that remained while the statements moved, which may only shrink; it is empty ([0129](../decisions/0129-one-owner-per-table-and-one-type-per-normal-form.md) A6). Its second half holds each write of a table of `view` or `private` to the table's one owning module ([22](22-crates-and-stack.md) §1.2 rule 13).
 
 **What the check reads** ([0118](../decisions/0118-enforcement-below-the-handler.md) A20). It reads the string literals of every crate's sources. A literal that holds an SQL keyword is a statement, and each table of the three schemas it names is counted against the `sql` mark of the crate's row in the crate map; a literal with no keyword is a label or a path and is passed over. The list is `xtask/sql-remaining.toml`: a count for each file and schema. A file that holds more than its count fails, a file with no entry fails, and so does a count its file no longer reaches, until `cargo xtask sql --shrink` lowers it, which never raises a count or adds a file. A statement assembled from parts that hold no keyword is not seen. `ops` is not one of the schemas: a queue's or a purge's statement is not a read on a principal's behalf.
 

@@ -564,7 +564,7 @@ async fn strict_names() {
             &secret,
             TENANT,
             key,
-            to,
+            &scatter_actors::UserName::normalize(to),
             &alice_key,
             "renameuser",
             triplespace_api_action::edit::now_micros(),

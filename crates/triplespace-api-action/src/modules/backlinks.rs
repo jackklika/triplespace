@@ -149,5 +149,5 @@ async fn target(
     }
     let t = crate::pages::resolve_title(site, &title)
         .ok_or_else(|| ApiError::new("invalidtitle", format!("Bad title \"{title}\".")))?;
-    Ok((TITLE, format!("{}:{}", t.namespace, t.text)))
+    Ok((TITLE, format!("{}:{}", t.namespace(), t.text())))
 }

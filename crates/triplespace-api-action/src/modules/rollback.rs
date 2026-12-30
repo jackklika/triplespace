@@ -152,15 +152,9 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
             let name = ctx.params.required("title")?;
             let t = pages::resolve_title(&site, name)
                 .ok_or_else(|| ApiError::new("invalidtitle", format!("Bad title \"{name}\".")))?;
-            pages::by_title(
-                ctx.db(),
-                &tenant,
-                &pages::Hidden::NONE,
-                t.namespace,
-                &t.text,
-            )
-            .await?
-            .ok_or_else(missing)?
+            pages::by_title(ctx.db(), &tenant, &pages::Hidden::NONE, &t)
+                .await?
+                .ok_or_else(missing)?
         };
         let prefixed = site.prefixed(page.ns, &page.title);
         let scope = if who.scoped.is_empty() {

@@ -6,6 +6,7 @@
 //! chain the caller decides next, and says so.
 
 use scatter_log_postgres::PgClient;
+pub use scatter_titles::Title;
 use tokio_postgres::Error;
 
 use crate::acl_read::Hidden;
@@ -72,7 +73,10 @@ fn id_of(r: &tokio_postgres::Row, i: usize) -> u64 {
 }
 
 /// The page with a title, if it has content, is not deleted, its home stands
-/// ([`crate::acl_read::HOME_STANDS`]) and the index does not hide it.
+/// ([`crate::acl_read::HOME_STANDS`]) and the index does not hide it. A lookup by title
+/// takes a [`Title`], so what it compares with the rows is a title's normal form and never
+/// text as written (0129 §2; 22 §1.2 rule 14). The rows' own `ns` and `title` are text as
+/// the page's records give them, and are read as such.
 ///
 /// # Errors
 ///
@@ -81,8 +85,7 @@ pub async fn by_title<C: PgClient>(
     client: &C,
     tenant: &str,
     hidden: &Hidden,
-    ns: i32,
-    title: &str,
+    title: &Title,
 ) -> Result<Option<Page>, Error> {
     let row = client
         .query_opt(
@@ -94,7 +97,7 @@ pub async fn by_title<C: PgClient>(
                    AND latest_offset IS NOT NULL AND ",
                 home_stands!("view.page")
             ),
-            &[&tenant, &ns, &title],
+            &[&tenant, &title.namespace(), &title.text()],
         )
         .await?;
     Ok(row
@@ -143,8 +146,7 @@ pub async fn by_id<C: PgClient>(
 pub async fn deleted_by_title<C: PgClient>(
     client: &C,
     tenant: &str,
-    ns: i32,
-    title: &str,
+    title: &Title,
 ) -> Result<Vec<Page>, Error> {
     Ok(client
         .query(
@@ -155,7 +157,7 @@ pub async fn deleted_by_title<C: PgClient>(
                  WHERE tenant = $1 AND ns = $2 AND title = $3 AND deleted
                  ORDER BY page_id DESC"
             ),
-            &[&tenant, &ns, &title],
+            &[&tenant, &title.namespace(), &title.text()],
         )
         .await?
         .iter()
@@ -211,6 +213,30 @@ pub async fn named<C: PgClient>(
 pub async fn live_id<C: PgClient>(
     client: &C,
     tenant: &str,
+    title: &Title,
+) -> Result<Option<u64>, Error> {
+    let row = client
+        .query_opt(
+            "SELECT page_id FROM view.page
+             WHERE tenant = $1 AND ns = $2 AND title = $3 AND NOT deleted",
+            &[&tenant, &title.namespace(), &title.text()],
+        )
+        .await?;
+    Ok(row.map(|r| id_of(&r, 0)))
+}
+
+/// [`live_id`] by a title as a record or a dump gives it, compared with the rows exactly
+/// as they hold it: an import's read, whose title is text as recorded and is not
+/// normalized again, since a row may hold a title the tenant's normalizer would change
+/// (an adopted wiki's, as that wiki wrote it; 0129 A9). So are [`unreserved_id`],
+/// [`live_with_model`], [`title_held_by_other`] and [`held_among`].
+///
+/// # Errors
+///
+/// The database's.
+pub async fn live_id_recorded<C: PgClient>(
+    client: &C,
+    tenant: &str,
     ns: i32,
     title: &str,
 ) -> Result<Option<u64>, Error> {
@@ -233,15 +259,14 @@ pub async fn live_id<C: PgClient>(
 pub async fn deleted_ids<C: PgClient>(
     client: &C,
     tenant: &str,
-    ns: i32,
-    title: &str,
+    title: &Title,
 ) -> Result<Vec<u64>, Error> {
     Ok(client
         .query(
             "SELECT page_id FROM view.page
              WHERE tenant = $1 AND ns = $2 AND title = $3 AND deleted
              ORDER BY page_id DESC",
-            &[&tenant, &ns, &title],
+            &[&tenant, &title.namespace(), &title.text()],
         )
         .await?
         .iter()
@@ -353,7 +378,7 @@ pub struct Linked {
     pub target: Option<(i32, String)>,
 }
 
-/// The pages among `(ns, title)` pairs that a list may name to this viewer, with their
+/// The pages among titles that a list may name to this viewer, with their
 /// redirects: not a deleted one, a thread under a deleted home, nor one the index hides.
 ///
 /// # Errors
@@ -363,12 +388,13 @@ pub async fn linked<C: PgClient>(
     client: &C,
     tenant: &str,
     hidden: &Hidden,
-    nss: &[i32],
-    titles: &[String],
+    titles: &[Title],
 ) -> Result<Vec<Linked>, Error> {
     if titles.is_empty() || hidden.every_page() {
         return Ok(Vec::new());
     }
+    let nss: Vec<i32> = titles.iter().map(Title::namespace).collect();
+    let titles: Vec<&str> = titles.iter().map(Title::text).collect();
     Ok(client
         .query(
             concat!(

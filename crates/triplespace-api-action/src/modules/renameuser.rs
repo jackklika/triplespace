@@ -45,7 +45,7 @@ async fn account(ctx: &Ctx) -> Result<(String, ShownActor), ApiError> {
     }
     let name = ctx.params.required("user")?;
     let none = || ApiError::new("nosuchuser", format!("The user \"{name}\" does not exist."));
-    let key = actors::registered_by_name(ctx.db(), tenant, name.trim())
+    let key = actors::registered_by_name(ctx.db(), tenant, &UserName::normalize(name))
         .await?
         .ok_or_else(none)?;
     let shown = crate::activity::shown(ctx, &key).await?;
@@ -153,6 +153,6 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
     // The old name as the caller could see it before the rename; the new one is theirs.
     let mut answer = serde_json::Map::new();
     write_user(&mut answer, Some(&shown), false, named(Names::RENAMED));
-    answer.insert("to".into(), json!(to));
+    answer.insert("to".into(), json!(to.as_str()));
     Ok(ApiResponse::ok(json!({ "renameuser": answer })))
 }

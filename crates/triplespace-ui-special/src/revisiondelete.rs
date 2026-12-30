@@ -88,7 +88,7 @@ fn ask(params: &Params) -> Option<Ask> {
     Some(Ask {
         kind: kind.to_string(),
         ids,
-        target: get("target").map(|t| t.replace('_', " ")),
+        target: get("target").map(triplespace_ui_kit::titles::spaced),
     })
 }
 

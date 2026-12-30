@@ -143,23 +143,23 @@ struct Ask {
 
 /// A namespace by any name a reader may type: local, canonical or alias.
 fn namespace_named(rows: &[NamespaceRow], name: &str) -> Option<i64> {
-    let name = name.replace('_', " ");
-    let name = name.trim();
+    let name = triplespace_ui_kit::titles::spaced(name);
+    // Case is folded as `scatter_titles::Namespaces::by_any_name` folds it (0129 A10).
+    let name = name.trim().to_lowercase();
+    let is = |n: &str| n.to_lowercase() == name;
     rows.iter()
         .find(|n| {
             n.id != 0
-                && (n.name.eq_ignore_ascii_case(name)
-                    || n.canonical
-                        .as_deref()
-                        .is_some_and(|c| c.eq_ignore_ascii_case(name))
-                    || n.aliases.iter().any(|a| a.eq_ignore_ascii_case(name)))
+                && (is(&n.name)
+                    || n.canonical.as_deref().is_some_and(is)
+                    || n.aliases.iter().any(|a| is(a)))
         })
         .map(|n| n.id)
 }
 
 /// A typed title's namespace, where its prefix names one, and the rest.
 fn split(rows: &[NamespaceRow], text: &str) -> (Option<i64>, String) {
-    let text = text.replace('_', " ");
+    let text = triplespace_ui_kit::titles::spaced(text);
     if let Some((prefix, rest)) = text.split_once(':')
         && let Some(id) = namespace_named(rows, prefix)
     {
@@ -183,7 +183,10 @@ fn listable(id: i64) -> bool {
 
 impl Ask {
     fn of(which: Which, title: &str, q: &BTreeMap<String, String>, rows: &[NamespaceRow]) -> Self {
-        let text = |k: &str| q.get(k).map(|v| v.replace('_', " ").trim().to_string());
+        let text = |k: &str| {
+            q.get(k)
+                .map(|v| triplespace_ui_kit::titles::spaced(v).trim().to_string())
+        };
         let subpage = title
             .strip_prefix("Special:")
             .and_then(|t| t.split_once('/'))

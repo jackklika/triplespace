@@ -23,7 +23,9 @@
 //! the key that signed it, and `verify` can tell one that should not be there.
 
 use scatter_actors::key::ActorKey;
-use scatter_actors::signing::{ED25519, KeyRecord, PublicKey, SigningError, verify_submitted};
+use scatter_actors::signing::{
+    ED25519, KeyId, KeyRecord, PublicKey, SigningError, verify_submitted,
+};
 use scatter_actors::time::Timestamp;
 use scatter_ingest::IngestError;
 use scatter_ingest::store::{IngestStore as _, Sequence};
@@ -79,7 +81,7 @@ fn records(keys: &[SigningKey]) -> Vec<KeyRecord> {
     keys.iter()
         .filter_map(|k| {
             Some(KeyRecord {
-                key_id: k.key_id.clone(),
+                key_id: k.key_id.to_string(),
                 alg: k.alg.clone(),
                 public_key: PublicKey(<[u8; 32]>::try_from(k.public_key.as_slice()).ok()?),
                 valid_from: Timestamp(k.valid_from),
@@ -92,11 +94,13 @@ fn records(keys: &[SigningKey]) -> Vec<KeyRecord> {
 
 /// Holds a tenant's signing key until the caller's unit of work ends: `shared` for a write
 /// it signs, and alone for a change to it, which so waits for every write that read the key
-/// as it was, and keeps two accounts from registering one key at once.
+/// as it was and is dated after them (0024 A38). The lock orders the change; it is not what
+/// keeps a key to one account: the unique index of `view.signing_key` on
+/// `(tenant, key_id)` states that (22 §1.2 rule 13; 0129 §1, A5).
 async fn hold_key<C: PgClient>(
     client: &C,
     tenant: &str,
-    key_id: &str,
+    key_id: &KeyId,
     shared: bool,
 ) -> Result<(), String> {
     let lock = if shared {
@@ -140,33 +144,34 @@ pub async fn verify<C: PgClient>(
             "an ed25519 signature is 64 bytes",
         ));
     };
-    hold_key(client, tenant, &signature.key, true)
+    // The signature's `key` is text as submitted; text that is no key ID names no key
+    // (22 §1.2 rule 14; 0129 §2), which is refused as an unknown one is.
+    let Ok(key) = KeyId::parse(&signature.key) else {
+        return Err(IngestError::bad_signature(
+            SigningError::NoKey(signature.key.clone()).to_string(),
+        ));
+    };
+    hold_key(client, tenant, &key, true)
         .await
         .map_err(IngestError::Store)?;
     let keys = signing_keys(client, tenant, actor)
         .await
         .map_err(|e| IngestError::Store(e.to_string()))?;
-    // A key another actor registered first signs for that actor, not this one, whatever
-    // this one registered since (01 §2.4; 0024 A32).
-    if keys.iter().any(|k| k.key_id == signature.key) {
-        let owner = signing_key_owner(client, tenant, &signature.key)
+    // A key signs for the one actor that owns it (01 §2.4; 0024 A32), and the table holds
+    // one row per key (0129 §1, A5): where this actor has none, the key is another's or
+    // nobody's, and the refusal says which.
+    if !keys.iter().any(|k| k.key_id == key)
+        && signing_key_owner(client, tenant, &key)
             .await
-            .map_err(|e| IngestError::Store(e.to_string()))?;
-        if owner.as_deref() != Some(actor) {
-            return Err(IngestError::bad_signature(format!(
-                "signing key `{}` signs for another account",
-                signature.key
-            )));
-        }
+            .map_err(|e| IngestError::Store(e.to_string()))?
+            .is_some()
+    {
+        return Err(IngestError::bad_signature(format!(
+            "signing key `{key}` signs for another account"
+        )));
     }
-    verify_submitted(
-        &records(&keys),
-        &signature.key,
-        preimage,
-        &sig,
-        Timestamp(at),
-    )
-    .map_err(|e| IngestError::bad_signature(e.to_string()))
+    verify_submitted(&records(&keys), &key, preimage, &sig, Timestamp(at))
+        .map_err(|e| IngestError::bad_signature(e.to_string()))
 }
 
 /// Appends a key record for the subsidiary, attested by its operator, as a log event.
@@ -253,8 +258,9 @@ pub async fn register(
         ));
     }
     let id = scatter_actors::signing::key_id(&public);
-    // One key, one actor (01 §2.4; 0024 A32). Dated after the lock, so after whatever the
-    // key signed under the validity this may change.
+    // One key, one actor (01 §2.4; 0024 A32), which the table's unique index states
+    // (0129 §1, A5); the read below is what answers `ts-signing-key-taken`. Dated after the
+    // lock, so after whatever the key signed under the validity this may change.
     hold_key(cx.conn(), tenant, &id, false)
         .await
         .map_err(failed)?;
@@ -264,14 +270,14 @@ pub async fn register(
         .map_err(failed)?
         .is_some_and(|owner| owner != sub.actor_key)
     {
-        return Err(KeyError::Taken(id));
+        return Err(KeyError::Taken(id.to_string()));
     }
     let held = signing_keys(cx.conn(), tenant, &sub.actor_key)
         .await
         .map_err(failed)?;
     let existing = held.iter().find(|k| k.key_id == id);
     if existing.is_some_and(|k| k.revoked_at.is_some()) {
-        return Err(KeyError::Revoked(id));
+        return Err(KeyError::Revoked(id.to_string()));
     }
     let current = held.iter().filter(|k| k.revoked_at.is_none()).count();
     if existing.is_none() && current >= MAX_CURRENT {
@@ -308,7 +314,7 @@ pub async fn revoke(
     tenant: &str,
     operator: &str,
     sub: &Subsidiary,
-    key_id: &str,
+    key_id: &KeyId,
     now: u64,
 ) -> Result<(), KeyError> {
     // Dated after the lock, so after whatever the key signed (0024 A38).
@@ -319,7 +325,7 @@ pub async fn revoke(
     let held = signing_keys(cx.conn(), tenant, &sub.actor_key)
         .await
         .map_err(failed)?;
-    let Some(key) = held.iter().find(|k| k.key_id == key_id) else {
+    let Some(key) = held.iter().find(|k| k.key_id == *key_id) else {
         return Err(KeyError::NotFound(key_id.to_string()));
     };
     if key.revoked_at.is_some() {

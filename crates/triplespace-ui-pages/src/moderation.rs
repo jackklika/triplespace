@@ -774,7 +774,10 @@ pub async fn serve(
         Form::Rollback => {
             // The links name the author in title form (`Mallory_M`), as every link to a
             // user's pages does; the name itself has spaces.
-            let from = params.map.get("from").map(|f| f.replace('_', " "));
+            let from = params
+                .map
+                .get("from")
+                .map(|f| triplespace_ui_kit::titles::spaced(f));
             rollback_page(site, cx, headers, incoming, &title, from, None, "").await
         }
     }

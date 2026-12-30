@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use serde::Serialize;
-use triplespace_client::ClientError;
+use triplespace_client::{ClientError, SiteInfo};
 
 use triplespace_ui_kit::Site;
 use triplespace_ui_kit::choice::Choice;
@@ -89,15 +89,15 @@ pub struct Referred {
     pub labels: BTreeMap<String, String>,
 }
 
-/// The title asked about: the subpage, or `target=`.
-fn target_of(title: &str, params: &Params) -> Option<String> {
+/// The title asked about: the subpage, or `target=`, as the wiki's title of it (0129 §2).
+fn target_of(title: &str, params: &Params, site: &SiteInfo) -> Option<String> {
     title
         .strip_prefix("Special:")
         .and_then(|t| t.split_once('/'))
         .map(|(_, rest)| rest.to_string())
         .or_else(|| params.map.get("target").cloned())
-        .map(|t| t.replace('_', " ").trim().to_string())
-        .filter(|t| !t.is_empty())
+        .filter(|t| !t.trim().is_empty())
+        .map(|t| triplespace_ui_kit::titles::page(&t, site))
 }
 
 fn form(m: &Messages, target: &str) -> AskForm {
@@ -268,7 +268,7 @@ pub async fn serve(
     if !cx.features.has(Feature::Pages) {
         return pages::no_page(&cx, headers, "Special:WhatLinksHere".into());
     }
-    let target = target_of(title, params);
+    let target = target_of(title, params, &cx.site);
     let found = match &target {
         Some(t) => match site
             .client()
@@ -321,16 +321,45 @@ mod tests {
     // 0010 §12: the subpage names the title, as `target=` does.
     #[test]
     fn the_title_is_the_subpage_or_the_target() {
+        let site = SiteInfo::default();
         let p = Params::new(vec![("target".into(), "Project:Home".into())]);
         assert_eq!(
-            target_of("Special:WhatLinksHere/Item:Q5", &p).as_deref(),
+            target_of("Special:WhatLinksHere/Item:Q5", &p, &site).as_deref(),
             Some("Item:Q5")
         );
         assert_eq!(
-            target_of("Special:WhatLinksHere", &p).as_deref(),
+            target_of("Special:WhatLinksHere", &p, &site).as_deref(),
             Some("Project:Home")
         );
-        assert_eq!(target_of("Special:WhatLinksHere", &Params::default()), None);
+        assert_eq!(
+            target_of("Special:WhatLinksHere", &Params::default(), &site),
+            None
+        );
+        // 0129 §2: every spelling of the title is the wiki's title of it.
+        let site = SiteInfo {
+            sitename: "Librarybase".into(),
+            ..SiteInfo::default()
+        };
+        for path in [
+            "Special:WhatLinksHere/project:open",
+            "Special:WhatLinksHere/librarybase:_open ",
+            "Special:WhatLinksHere/Project:Open#top",
+        ] {
+            assert_eq!(
+                target_of(path, &Params::default(), &site).as_deref(),
+                Some("Project:Open"),
+                "{path}"
+            );
+        }
+        let p = Params::new(vec![("target".into(), "item:q5".into())]);
+        assert_eq!(
+            target_of("Special:WhatLinksHere", &p, &site).as_deref(),
+            Some("Item:Q5")
+        );
+        assert_eq!(
+            target_of("Special:WhatLinksHere/mediawiki:foo_bar", &p, &site).as_deref(),
+            Some("Interface:Foo bar")
+        );
     }
 
     #[test]

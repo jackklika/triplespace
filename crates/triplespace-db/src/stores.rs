@@ -507,6 +507,68 @@ mod tests {
         );
     }
 
+    // 0129 §1 (A6); 22 §1.2 rule 13: a table's erasure and hiding handler is its owner's
+    // module, but for nine tables whose handler is the module that does one act for
+    // several owners and writes each table through its owner's functions: `moderation`,
+    // which sets the stored flag of a hiding, and `entities`, whose composition an
+    // erasure runs. A tenth is a decision, not an entry: this list is the whole of it.
+    #[test]
+    fn a_handler_is_the_owners_module_but_for_nine() {
+        let [view, private, _] = declared().unwrap();
+        let mut elsewhere = Vec::new();
+        let mut own = 0;
+        for schema in [&view, &private] {
+            for table in &schema.tables {
+                let named = [
+                    match &table.erase {
+                        Some(Erase::Rederive(h)) => Some(("erase", h)),
+                        _ => None,
+                    },
+                    match &table.hide {
+                        Some(Hide::Flag(h)) => Some(("hide", h)),
+                        _ => None,
+                    },
+                ];
+                for (act, handler) in named.into_iter().flatten() {
+                    // An entry that names a handler holds a part, so it names an owner.
+                    let owner = table.owner.as_deref().unwrap();
+                    let module = owner.rsplit("::").next().unwrap();
+                    if handler == module {
+                        own += 1;
+                    } else {
+                        elsewhere.push((
+                            format!("{}.{}", schema.schema, table.name),
+                            owner.to_string(),
+                            act,
+                            handler.clone(),
+                        ));
+                    }
+                }
+            }
+        }
+        let p = |module: &str| format!("triplespace-projections::{module}");
+        let pinned = [
+            ("view.activity", p("activity"), "hide", "moderation"),
+            ("view.page", p("pages"), "hide", "moderation"),
+            ("view.post", p("threads"), "hide", "moderation"),
+            ("view.entity", p("entities"), "hide", "moderation"),
+            ("view.entity_ref", p("refs"), "erase", "entities"),
+            ("view.entity_ref_delta", p("refs"), "erase", "entities"),
+            ("view.entity_ref_count", p("refs"), "erase", "entities"),
+            ("view.file_version", p("files"), "hide", "moderation"),
+            (
+                "view.projected_statement",
+                p("inverse"),
+                "erase",
+                "entities",
+            ),
+        ]
+        .map(|(table, owner, act, handler)| (table.to_string(), owner, act, handler.to_string()));
+        assert_eq!(elsewhere, pinned);
+        // The rule is not vacuous: most handlers are their table's owner.
+        assert!(own > 40, "{own}");
+    }
+
     // 0126 §1 (A27); 03 §9.9: the outputs' file parses, every output that holds a part of
     // a record says how an erasure and a hiding reach it, and none is left with a gap.
     #[test]

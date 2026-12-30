@@ -368,7 +368,7 @@ async fn a_subsidiary_signs_its_writes() {
         .await
         .unwrap()
         .expect("registered");
-    assert_eq!(registered["registered"]["key_id"], signer.key_id());
+    assert_eq!(registered["registered"]["key_id"], signer.key_id().as_str());
     assert_eq!(registered["registered"]["alg"], "ed25519");
     let bot_actor = registered["registered"]["actor"]["key"]
         .as_str()
@@ -381,7 +381,7 @@ async fn a_subsidiary_signs_its_writes() {
         .expect("listed");
     let keys = listed["signing_keys"].as_array().unwrap();
     assert_eq!(keys.len(), 1, "{listed}");
-    assert_eq!(keys[0]["key_id"], signer.key_id());
+    assert_eq!(keys[0]["key_id"], signer.key_id().as_str());
     assert_eq!(keys[0]["public_key"], b64(&signer.public_key()));
     assert!(keys[0]["revoked"].is_null() && keys[0]["valid_until"].is_null());
     // The registration is a `key/register` log event on the subsidiary (16 §2.3).
@@ -477,6 +477,30 @@ async fn a_subsidiary_signs_its_writes() {
         refused.info.contains("no current signing key"),
         "{refused:?}"
     );
+    // 0129 §2; 22 §1.2 rule 14: the right signature naming its key in another spelling
+    // names no key, and is refused as an unknown key is.
+    let respelled = WriteSignature {
+        key: signature.key.to_uppercase(),
+        sig: signature.sig,
+    };
+    assert_ne!(respelled.key, signature.key);
+    let refused = sdk
+        .edit_entity_signed(
+            &incoming(&one),
+            &item,
+            &data,
+            Some(summary),
+            &[respelled],
+            &token,
+        )
+        .await
+        .unwrap()
+        .expect_err("a key ID in another spelling");
+    assert_eq!(refused.code, "ts-bad-signature", "{refused:?}");
+    assert!(
+        refused.info.contains("no current signing key"),
+        "{refused:?}"
+    );
     let r = one
         .api_post(&format!(
             "action=wbeditentity&id={item}&data={}&ts-signature=nonsense&token={}",
@@ -541,7 +565,7 @@ async fn a_subsidiary_signs_its_writes() {
         .await;
     assert_eq!(record.status, StatusCode::OK, "{}", record.text);
     let stored = &record.body["signature"];
-    assert_eq!(stored["key"], signer.key_id(), "{}", record.body);
+    assert_eq!(stored["key"], signer.key_id().as_str(), "{}", record.body);
     assert_eq!(stored["alg"], "ed25519");
     assert_eq!(
         unb64(stored["sig"].as_str().unwrap()),
@@ -559,7 +583,7 @@ async fn a_subsidiary_signs_its_writes() {
         );
         let public = unb64(keys[0]["public_key"].as_str().unwrap());
         assert_eq!(
-            scatter_zbase32::key_id(&public),
+            scatter_zbase32::KeyId::of(&public).as_str(),
             stored["key"].as_str().unwrap()
         );
         ed25519_dalek::VerifyingKey::from_bytes(&<[u8; 32]>::try_from(public).unwrap())
@@ -601,6 +625,8 @@ async fn a_subsidiary_signs_its_writes() {
         .unwrap()
         .expect_err("another account's key");
     assert_eq!(refused.code, "ts-bad-signature", "{refused:?}");
+    // 0129 §1 (A5): the account holds no row for the key, and the refusal says whose it is.
+    assert!(refused.info.contains("another account"), "{refused:?}");
 
     // 0024 A32: nor does registering the same public key make it the other account's,
     // which would let IssuerTwo replay what IssuerOne signed as its own.
@@ -623,8 +649,9 @@ async fn a_subsidiary_signs_its_writes() {
         .unwrap()
         .unwrap();
     assert_eq!(listed["signing_keys"], json!([]), "{listed}");
-    // A copy registered before that check (written here into the projection) still signs
-    // for the account that registered the key first, and for no other.
+    // 0129 §1; 22 §1.2 rule 13: the table itself holds a key to one account. A copy
+    // written into the projection by hand is refused by its unique index, and the key
+    // still signs for the account that registered it, and for no other.
     let two_actor: String = admin
         .query_one(
             "SELECT actor_key FROM view.actor WHERE name = 'IssuerTwo'",
@@ -641,11 +668,27 @@ async fn a_subsidiary_signs_its_writes() {
              SELECT tenant, $1, key_id, alg, public_key, valid_from, valid_until, revoked_at,
                     registered + 1000, \"offset\" + 1000
              FROM view.signing_key WHERE tenant = $2 AND key_id = $3",
-            &[&two_actor, &TENANT, &signer.key_id()],
+            &[&two_actor, &TENANT, &signer.key_id().as_str()],
         )
         .await
-        .unwrap();
-    assert_eq!(copied, 1);
+        .expect_err("a second owner of one key");
+    assert_eq!(
+        copied.code(),
+        Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION),
+        "{copied}"
+    );
+    let holders: Vec<String> = admin
+        .query(
+            "SELECT actor_key FROM view.signing_key WHERE tenant = $1 AND key_id = $2",
+            &[&TENANT, &signer.key_id().as_str()],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(holders.len(), 1, "{holders:?}");
+    assert_ne!(holders[0], two_actor);
     let refused = sdk
         .edit_entity_signed(
             &incoming(&two),
@@ -660,13 +703,6 @@ async fn a_subsidiary_signs_its_writes() {
         .expect_err("a key another account registered first");
     assert_eq!(refused.code, "ts-bad-signature", "{refused:?}");
     assert!(refused.info.contains("another account"), "{refused:?}");
-    admin
-        .execute(
-            "DELETE FROM view.signing_key WHERE tenant = $1 AND actor_key = $2",
-            &[&TENANT, &two_actor],
-        )
-        .await
-        .unwrap();
 
     // A signature is never required by default (07 §5.4): the unsigned write goes in.
     let r = two
@@ -861,7 +897,7 @@ async fn a_subsidiary_signs_its_writes() {
         let stored = attestation.get("signature").expect("signed");
         assert_eq!(
             stored.get("key").and_then(|k| k.as_text()),
-            Some(signer.key_id())
+            Some(signer.key_id().as_str())
         );
         let preimage = scatter_log::hash::signature_preimage(
             body.content().bytes().unwrap(),
@@ -895,16 +931,34 @@ async fn a_subsidiary_signs_its_writes() {
     .await
     .unwrap()
     .expect("the second key");
-    sdk.revoke_signing_key(&incoming(&alice), "IssuerOne", signer.key_id(), &token)
-        .await
-        .unwrap()
-        .expect("revoked");
+    sdk.revoke_signing_key(
+        &incoming(&alice),
+        "IssuerOne",
+        signer.key_id().as_str(),
+        &token,
+    )
+    .await
+    .unwrap()
+    .expect("revoked");
     let (code, _) = sdk
         .revoke_signing_key(&incoming(&alice), "IssuerOne", "nosuchkey", &token)
         .await
         .unwrap()
         .expect_err("no such key");
     assert_eq!(code, "ts-no-signing-key");
+    // 0129 §2; 22 §1.2 rule 14: a key ID nobody registered, and another spelling of the
+    // one just revoked, are no key of the subsidiary's, as text that is no key ID is.
+    for no_key in [
+        scatter_zbase32::KeyId::of(&[9; 32]).to_string(),
+        signer.key_id().as_str().to_uppercase(),
+    ] {
+        let (code, _) = sdk
+            .revoke_signing_key(&incoming(&alice), "IssuerOne", &no_key, &token)
+            .await
+            .unwrap()
+            .expect_err("no such key");
+        assert_eq!(code, "ts-no-signing-key", "{no_key}");
+    }
     let (code, _) = sdk
         .register_signing_key(
             &incoming(&alice),
@@ -924,7 +978,7 @@ async fn a_subsidiary_signs_its_writes() {
         .unwrap();
     let keys = listed["signing_keys"].as_array().unwrap();
     assert_eq!(keys.len(), 2, "{listed}");
-    assert_eq!(keys[0]["key_id"], signer.key_id());
+    assert_eq!(keys[0]["key_id"], signer.key_id().as_str());
     assert!(keys[0]["revoked"].is_u64(), "{listed}");
     assert_eq!(keys[0]["public_key"], b64(&signer.public_key()));
     assert!(
@@ -971,7 +1025,7 @@ async fn a_subsidiary_signs_its_writes() {
         .unwrap()
         .expect("the new key");
     assert_eq!(saved["success"], 1, "{saved}");
-    assert!(WriteSignature::param(&[signature]).contains(signer.key_id()));
+    assert!(WriteSignature::param(&[signature]).contains(signer.key_id().as_str()));
 
     // 07 §5.4; 0024 A33, A34: a signed create is made under an ID the client reserved.
     let r = one
@@ -1217,6 +1271,18 @@ async fn a_subsidiary_signs_its_writes() {
     assert!(r.body["revoked"].is_string(), "{}", r.body);
     let r = reader.rest("GET", "/credential/key/nosuchkey", None).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.text);
+    // 0129 §2; 22 §1.2 rule 14: another spelling of a key's ID is not that key, and a key
+    // ID nobody registered is none.
+    for no_key in [
+        next.key_id().as_str().to_uppercase(),
+        scatter_zbase32::KeyId::of(&[9; 32]).to_string(),
+    ] {
+        let r = reader
+            .rest("GET", &format!("/credential/key/{no_key}"), None)
+            .await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{no_key}: {}", r.text);
+        assert_eq!(r.body["code"], "ts-no-credential", "{}", r.text);
+    }
     let r = reader
         .rest("GET", &format!("/credential/achievement/{award}"), None)
         .await;
@@ -1596,7 +1662,7 @@ async fn a_subsidiary_signs_its_writes() {
     let token = alice.csrf().await;
     let headers = incoming(&alice);
     let mut revoking =
-        Box::pin(sdk.revoke_signing_key(&headers, "IssuerOne", next.key_id(), &token));
+        Box::pin(sdk.revoke_signing_key(&headers, "IssuerOne", next.key_id().as_str(), &token));
     let waited = tokio::time::timeout(patience, revoking.as_mut()).await;
     assert!(waited.is_err(), "the revocation did not wait: {waited:?}");
     let written = clock();
@@ -1770,7 +1836,7 @@ async fn bundles_prove_what_they_rest_on(
     }
     assert_eq!(
         ids,
-        [revoked.key_id().to_owned(), current.key_id().to_owned()].into()
+        [revoked.key_id().to_string(), current.key_id().to_string()].into()
     );
     assert!(extract("actors").entries.len() >= 3);
 
@@ -1806,7 +1872,7 @@ async fn bundles_prove_what_they_rest_on(
              WHERE p.tenant = $1 AND p.name = 'local'
                AND position($2::bytea in r.body) > 0
              ORDER BY r.\"offset\" LIMIT 1",
-            &[&TENANT, &revoked.key_id().as_bytes()],
+            &[&TENANT, &revoked.key_id().as_str().as_bytes()],
         )
         .await
         .unwrap();
@@ -1840,7 +1906,7 @@ async fn bundles_prove_what_they_rest_on(
         let found: Vec<_> = reports.values().flat_map(|r| &r.problems).collect();
         assert!(
             matches!(found[..], [Problem::SigningKey { offset, key, .. }]
-                if *offset == at && key == revoked.key_id()),
+                if *offset == at && key == revoked.key_id().as_str()),
             "{found:?}"
         );
     }

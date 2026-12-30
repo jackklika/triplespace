@@ -1,13 +1,17 @@
 //! The namespace registry (0008 §1; 10 §1), embedding `docs/registry/namespaces.toml`.
 //!
 //! This is the registry half of the crate 22 §2.1 describes, with the special-page
-//! registry in [`special`]; title normalization joins it as its callers are built. A namespace's local name
-//! can differ from its canonical one (Project follows the site's name, 0008 A37): that is
-//! tenant configuration, which callers apply on top.
+//! registry in [`special`], and a title's normal form and its one normalizer in [`Title`]
+//! (0129 §2). A namespace's local name can differ from its canonical one (Project follows
+//! the site's name, 0008 A37): that is tenant configuration, which callers apply on top
+//! ([`Namespaces::with_names`]).
 
 #![forbid(unsafe_code)]
 
 pub mod special;
+mod title;
+
+pub use title::{FirstLetterOnly, Normalizers, Title, first_letter, spaced, underscored};
 
 use std::sync::OnceLock;
 
@@ -255,7 +259,7 @@ impl Namespaces {
     /// A namespace by canonical name, ignoring case and treating `_` as a space.
     #[must_use]
     pub fn by_name(&self, name: &str) -> Option<&Namespace> {
-        let want = name.replace('_', " ").trim().to_lowercase();
+        let want = spaced(name).trim().to_lowercase();
         self.rows
             .iter()
             .find(|n| n.canonical.to_lowercase() == want)
@@ -270,10 +274,31 @@ impl Namespaces {
     /// treating `_` as a space.
     #[must_use]
     pub fn by_any_name(&self, name: &str) -> Option<&Namespace> {
-        let want = name.replace('_', " ").trim().to_lowercase();
+        let want = spaced(name).trim().to_lowercase();
         self.rows
             .iter()
             .find(|n| names(n).any(|x| x.to_lowercase() == want))
+    }
+
+    /// The table with a tenant's names for namespaces it already lists: for each number,
+    /// the local name where one is given, and further aliases. A number the table does not
+    /// list is passed over. Nothing is checked here: the names are the tenant's records,
+    /// which their writer checked.
+    #[must_use]
+    pub fn with_names(
+        &self,
+        names: impl IntoIterator<Item = (i32, Option<String>, Vec<String>)>,
+    ) -> Self {
+        let mut out = self.clone();
+        for (id, local, aliases) in names {
+            if let Some(n) = out.rows.iter_mut().find(|n| n.id == id) {
+                if local.is_some() {
+                    n.name = local;
+                }
+                n.aliases.extend(aliases);
+            }
+        }
+        out
     }
 
     /// The registry with a tenant's own namespaces added (10 §1.3 rule 4): each must take

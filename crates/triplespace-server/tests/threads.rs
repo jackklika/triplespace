@@ -2434,6 +2434,47 @@ async fn page_mentions_and_renames() {
     assert_eq!(item["agent"]["name"], "Alice", "{item}");
 }
 
+/// 0129 §2 (A8); 22 §1.2 rule 14: an actor target given by name is normalized by the one
+/// normalizer, so a thread started for `dana_smith` or ` Dana  smith` is on the talk page
+/// of the account `Dana smith`, and a name nobody holds is still no target.
+#[tokio::test]
+async fn an_actor_target_by_name_is_normalized() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (alice, _, _) = signed_in("targetname").await;
+    let mut bob = account(&alice.router, "Bob", "bob-secret-1234").await;
+    let mut dana = account(&alice.router, "Dana smith", "dana-secret-1234").await;
+    let bt = bob.csrf().await;
+    let hello = |name: &str| {
+        json!({
+            "subject": format!("Hello {name}"),
+            "target": {"kind": "actor", "name": name},
+            "text": "Hi",
+            "token": bt,
+        })
+    };
+    let mut told = 0;
+    for written in ["Dana smith", "dana_smith", " Dana  smith", "Dana_smith"] {
+        let r = bob.rest("POST", "/thread", Some(hello(written))).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{written:?}: {}", r.body);
+        told += 1;
+        assert_eq!(
+            reasons(&mut dana)
+                .await
+                .iter()
+                .filter(|(r, _)| r == "talk")
+                .count(),
+            told,
+            "{written:?} is Dana's talk page"
+        );
+    }
+    let r = bob.rest("POST", "/thread", Some(hello("dana_smit"))).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    assert_eq!(r.body["code"], "ts-no-target", "{}", r.body);
+}
+
 /// Thread notifications (0019 §8; 16 §5.2; 0021 A20): `talk` on a user talk page, `reply`,
 /// `mention` (and an edit's new mentions only), `thread-status`, one notification per
 /// account per record, nothing of one's own acts, and what the reader may no longer see

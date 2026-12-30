@@ -208,7 +208,11 @@ fn entry(
     {
         m.insert(
             "archivename".into(),
-            json!(format!("{}!{}", archive_stamp(t), title.replace(' ', "_"))),
+            json!(format!(
+                "{}!{}",
+                archive_stamp(t),
+                scatter_titles::underscored(title)
+            )),
         );
     }
     m
@@ -333,10 +337,10 @@ pub async fn file_view(ctx: &mut Ctx, title: &str) -> Result<Value, ApiError> {
         "width": v.width,
         "height": v.height,
         "duration": v.duration.map(|ms| f64::from(i32::try_from(ms).unwrap_or(i32::MAX)) / 1000.0),
-        "url": url_of(&media_base(ctx).await?, &sha256, &t.title),
+        "url": url_of(&media_base(ctx).await?, &sha256, t.title.text()),
     });
     Ok(json!({
-        "title": t.title,
+        "title": t.title.text(),
         "file_description_url": format!(
             "{base}/wiki/{}",
             scatter_wikitext::html::url_encode_title(&t.prefixed)

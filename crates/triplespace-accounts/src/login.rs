@@ -39,8 +39,7 @@ async fn by_name<C: GenericClient>(
     name: &str,
 ) -> Result<Option<(String, ActorKind, ActorStatus)>, AccountsError> {
     let name = UserName::normalize(name);
-    let row =
-        triplespace_projections::queries::actors::by_name(client, tenant, name.as_str()).await?;
+    let row = triplespace_projections::queries::actors::by_name(client, tenant, &name).await?;
     Ok(row.map(|(key, kind, status)| {
         let kind: Option<ActorKind> = serde_json::from_value(serde_json::Value::String(kind)).ok();
         let status: Option<ActorStatus> =

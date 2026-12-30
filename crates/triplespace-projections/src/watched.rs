@@ -42,12 +42,12 @@ pub fn subject_ns(ns: i32) -> Option<i32> {
 async fn actor_named<C: PgClient>(
     client: &C,
     tenant: &str,
-    name: &str,
+    name: &scatter_actors::UserName,
 ) -> Result<Option<String>, String> {
     Ok(client
         .query_opt(
             "SELECT actor_key FROM view.actor WHERE tenant = $1 AND name = $2 AND local",
-            &[&tenant, &name],
+            &[&tenant, &name.as_str()],
         )
         .await
         .map_err(|e| sql(&e))?
@@ -112,7 +112,8 @@ pub async fn of_page<C: PgClient>(
     // A user's own page or user talk page, not a subpage.
     if (ns == USER || ns == USER_TALK)
         && !title.contains('/')
-        && let Some(key) = actor_named(client, tenant, &title).await?
+        && let Some(key) =
+            actor_named(client, tenant, &scatter_actors::UserName::normalize(&title)).await?
     {
         return Ok(Some((target_kind::ACTOR, key)));
     }
@@ -166,7 +167,8 @@ pub async fn of_title<C: PgClient>(
     }
     if subject == USER
         && !title.contains('/')
-        && let Some(key) = actor_named(client, tenant, title).await?
+        && let Some(key) =
+            actor_named(client, tenant, &scatter_actors::UserName::normalize(title)).await?
     {
         return Ok((target_kind::ACTOR, key));
     }

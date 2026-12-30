@@ -2261,7 +2261,9 @@ async fn inferred_links_join_entities_that_share_a_unique_value() {
     );
 
     // A second Wikidata item with the value: it is unique in no namespace but the other's,
-    // so nothing is linked. The item loses it, and the link is back.
+    // so nothing is linked. The item loses it, and the link is back: what it held is read
+    // from `view.identifier` into the key its new state's values are compared with (0129
+    // §2; 22 §1.2 rule 14), and the test fails where that read finds no key.
     let client = append_to(
         client,
         &backend,
@@ -2417,6 +2419,102 @@ async fn inferred_links_join_entities_that_share_a_unique_value() {
     let live = identity_rows(store.client()).await;
     p.rebuild(&backend, &store, &order, 3).await.unwrap();
     assert_eq!(identity_rows(store.client()).await, live);
+}
+
+// 0129 §2; 22 §1.2 rule 14 (0126 A17): an erasure works a link out again from the values
+// of the links its entity is an end of, each read from the link's `source` back into the
+// key the index holds. The entity's own rows of `view.identifier` are deleted here by
+// hand, so that the source is the one place its value is still written: the link goes
+// only if the source's text reads back into the key the other holder's row has.
+#[tokio::test]
+async fn an_erasure_reads_a_links_value_from_its_source() {
+    if skipped() {
+        return;
+    }
+    let (client, backend) = fresh().await;
+    let client = seed(client).await;
+    more_partitions(&client).await;
+    let p = pipeline();
+    let mut store = PgLog::new(client);
+    store
+        .append(CONFIG_PARTITION, reconcile(&json!({"infer": ["WDP356"]})))
+        .await
+        .unwrap();
+    store
+        .append(
+            WIKIDATA,
+            mirror_put("WDQ42", &doi("WDQ42", "10.1/x"), 1, 142),
+        )
+        .await
+        .unwrap();
+    store
+        .append(
+            MIRROR,
+            mirror_put("XDQ10", &doi("XDQ10", "10.1/x"), 58, 101),
+        )
+        .await
+        .unwrap();
+    for partition in [CONFIG_PARTITION, INSTANCE_LOG, WIKIDATA, MIRROR] {
+        p.catch_up(&backend, &store, partition, 2).await.unwrap();
+    }
+    let client = store.into_inner();
+    assert_eq!(
+        rows(
+            &client,
+            "SELECT a || '=' || b || '|' || source FROM view.link WHERE tenant = '' AND tier = 3"
+        )
+        .await,
+        ["WDQ42=XDQ10|WDP356=external-id\u{1f}10.1/x"]
+    );
+    assert_eq!(
+        client
+            .execute(
+                "DELETE FROM view.identifier WHERE tenant = '' AND entity_id = 'WDQ42'",
+                &[],
+            )
+            .await
+            .unwrap(),
+        1
+    );
+    let taken: Vec<u64> = client
+        .query(
+            "SELECT \"offset\" FROM log.record WHERE partition = $1 AND key = 'WDQ42'
+              ORDER BY \"offset\"",
+            &[&scatter_log_postgres::ids::partition_to_db(WIKIDATA)],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| u64::try_from(r.get::<_, i64>(0)).unwrap())
+        .collect();
+    assert_eq!(taken.len(), 1);
+    let mut store = PgLog::new(client);
+    store
+        .erase_parts(WIKIDATA, taken[0], &[scatter_log::body::CONTENT])
+        .await
+        .unwrap();
+    let mut cx = scatter_projection::Backend::begin(&backend).await.unwrap();
+    triplespace_projections::erasure::rederive_mirror(
+        &mut cx,
+        WIKIDATA,
+        &scatter_wikibase_model::id::EntityId::parse("WDQ42").unwrap(),
+        &taken,
+        taken[0] + 1,
+    )
+    .await
+    .unwrap();
+    scatter_projection::Backend::commit(&backend, cx)
+        .await
+        .unwrap();
+    assert_eq!(
+        count(
+            store.client(),
+            "SELECT count(*) FROM view.link WHERE tier = 3"
+        )
+        .await,
+        0
+    );
+    assert!(shared_clusters(store.client()).await.is_empty());
 }
 
 /// Every row of the cluster tables, but for a cluster's version, which counts recomputations.

@@ -184,7 +184,7 @@ pub async fn rotate(args: &Rotate) -> Result<Rotated> {
     }
     let new = new_signing_key(&args.new_key_file).context("the new key")?;
     let entry = KeyEntry::ed25519(new.verifying_key().to_bytes());
-    if entry.key_id == scatter_log::registry::key_id(&public) {
+    if entry.id() == Some(scatter_log::registry::key_id(&public)) {
         bail!("the new key is the current one");
     }
     // After the lock: whatever the old key signed was dated before it, and `verify` dates a

@@ -262,8 +262,45 @@ pub fn check_name(name: &str) -> Result<(), &'static str> {
 /// is the only way to make one (0129 §2; 22 §1.2 rule 14), so a name as written and a normalized
 /// name are different types and do not compare. It dereferences to nothing and equals no `str`: take [`UserName::as_str`]
 /// where the text goes out.
+///
+/// A function that looks an account up by its name takes a `&UserName`, so the name it is
+/// given has been normalized, by the one normalizer:
+///
+/// ```
+/// use scatter_actors::UserName;
+/// fn lookup(_name: &UserName) {}
+/// let written = "alice_smith";
+/// let name = UserName::normalize(written);
+/// lookup(&name);
+/// ```
+///
+/// A name as written is another type, and is refused:
+///
+/// ```compile_fail
+/// use scatter_actors::UserName;
+/// fn lookup(_name: &UserName) {}
+/// let written = "alice_smith";
+/// let name = UserName::normalize(written);
+/// lookup(&written);
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct UserName(String);
+
+/// The form two account names are compared in where case does not tell them apart: the
+/// normal form, lower-cased. [`UserName::key`] is the only way to make one (0129 §2, A8;
+/// 22 §1.2 rule 14), so a key is always the key of a normalized name, and a name that was
+/// only lower-cased is no key. An account request's name and a released name's tombstone
+/// are stored under it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NameKey(String);
+
+impl NameKey {
+    /// The key's text, for a statement or a hash.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 
 impl UserName {
     /// The normal form of a name as written.
@@ -295,6 +332,12 @@ impl UserName {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// The key the name is compared under where case does not matter ([`NameKey`]).
+    #[must_use]
+    pub fn key(&self) -> NameKey {
+        NameKey(self.0.to_lowercase())
     }
 
     /// The normalized text, owned.
@@ -414,6 +457,20 @@ mod tests {
             UserName::normalize(" Example  user ")
         );
         assert!(UserName::normalize("  ").is_empty());
+        // 0129 §2 (A8); 22 §1.2 rule 14: one key for every spelling of a name, and it is
+        // the normal form lower-cased, as `requests::name_key` gave it.
+        assert_eq!(
+            UserName::normalize("alice_smith").key(),
+            UserName::normalize("Alice  Smith").key()
+        );
+        assert_eq!(
+            UserName::normalize(" Alice__Smith ").key().as_str(),
+            "alice smith"
+        );
+        assert_ne!(
+            UserName::normalize("Alice Smith").key(),
+            UserName::normalize("AliceSmith").key()
+        );
         assert!(UserName::normalize("bad@name").check().is_err());
         assert!(check_name("Example").is_ok());
         assert!(check_name("Example-bot").is_ok());

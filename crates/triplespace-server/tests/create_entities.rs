@@ -643,6 +643,9 @@ async fn rows_match_by_identifier() {
         .await;
     assert_eq!(held.status, StatusCode::OK, "{}", held.body);
     let held: Value = serde_json::from_str(&held.body).expect("JSON");
+    // 0129 §2; 22 §1.2 rule 14: a holder is matched to the values asked for by the key
+    // its row holds, read from the column into its type; the test fails where that
+    // read finds no key.
     let found = held["found"].as_object().expect("found");
     assert_eq!(found.len(), 2, "{held}");
     let land = found["1804886"][0].as_str().expect("one item").to_string();

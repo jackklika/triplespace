@@ -1162,3 +1162,49 @@ async fn concurrent_queued_exports_all_answer() {
     assert_eq!(rows, i64::try_from(limit).unwrap());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// 0129 §1; 22 §1.2 rule 13; 0006 A62: the bundle's reader reads the log's records through
+// the store's slice, so a partition whose hash function this release does not compute is
+// refused, in the words the reader gave when it checked each row itself, whether or not a
+// record of it has no activity row.
+#[tokio::test]
+async fn a_bundle_refuses_a_partition_whose_hash_it_cannot_compute() {
+    use triplespace_rdf::bundle::{Offsets, Reader, partition_rows};
+    let Some((database, _key_file, _dir)) = setup("tsexport_hash").await else {
+        eprintln!("skipping: TRIPLESPACE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let db = triplespace_cli::common::connect(&database).await.unwrap();
+    let local = partition_rows(&db, Some(TENANT))
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.name == "local")
+        .expect("the tenant's local partition");
+    let ids = [scatter_log_postgres::ids::partition_to_db(local.partition)];
+    let reader = Reader::new(&db, TENANT, triplespace_projections::acl_read::public())
+        .await
+        .unwrap();
+    reader
+        .decide(&db, TENANT, &ids, Offsets::All)
+        .await
+        .expect("a partition hashed with SHA-256 is read");
+    // The registry is rewritten as nothing but damage does: the trigger that refuses it
+    // (0013 A126) is set aside while it runs.
+    db.batch_execute(&format!(
+        "ALTER TABLE log.partition DISABLE TRIGGER append_only_update;
+         UPDATE log.partition SET hash = 'blake3' WHERE partition = {};
+         ALTER TABLE log.partition ENABLE TRIGGER append_only_update;",
+        ids[0]
+    ))
+    .await
+    .unwrap();
+    let refused = reader
+        .decide(&db, TENANT, &ids, Offsets::All)
+        .await
+        .expect_err("a partition hashed with a function this release lacks is refused");
+    assert_eq!(
+        refused,
+        "refused: partition `local`: hash function `blake3` is not one this release computes"
+    );
+}

@@ -1517,6 +1517,57 @@ async fn the_reads_other_crates_make_check_the_hash() {
         None
     );
 
+    // 0129 §1; 22 §1.2 rule 13: a slice of the partition's records returns the rows of
+    // the statement written around it, each led by the partition's name and function; a
+    // statement that finds no record returns none, and so does a partition the registry
+    // does not hold.
+    let slice = reads::Slice::new(1, 2, 3, 4);
+    let keyed = |like: &'static str| {
+        move |r: &str| {
+            format!(
+                "SELECT r.partition, r.\"offset\", r.key FROM {r} r
+                  WHERE r.key LIKE '{like}' ORDER BY r.\"offset\""
+            )
+        }
+    };
+    let none = (None::<i64>, None::<Vec<i64>>);
+    let read = async |ids: Vec<i64>, from: Option<i64>, like: &'static str| {
+        slice
+            .query(&tx, keyed(like), &[&ids, &from, &none.0, &none.1])
+            .await
+            .map(|rows| {
+                let mut found: Vec<(String, String, i64, String)> = rows
+                    .iter()
+                    .map(|r| {
+                        let first = reads::Slice::FIRST;
+                        assert_eq!(r.get::<_, i64>(first), 41);
+                        (r.get(0), r.get(1), r.get(first + 1), r.get(first + 2))
+                    })
+                    .collect();
+                found.sort();
+                found
+            })
+    };
+    let row = |offset: i64, key: &str| {
+        (
+            "kept".to_string(),
+            "sha-256".to_string(),
+            offset,
+            key.to_string(),
+        )
+    };
+    assert_eq!(
+        read(vec![41], None, "Q%").await.unwrap(),
+        [row(0, "Q0"), row(1, "Q1")]
+    );
+    assert_eq!(
+        read(vec![41], Some(1), "%").await.unwrap(),
+        [row(1, "Q1"), row(2, "login:7")]
+    );
+    assert_eq!(read(vec![41], None, "none").await.unwrap(), []);
+    assert_eq!(read(vec![40_000], None, "%").await.unwrap(), []);
+    assert_eq!(read(vec![], None, "%").await.unwrap(), []);
+
     rewritten(
         &tx,
         "partition",
@@ -1563,8 +1614,13 @@ async fn the_reads_other_crates_make_check_the_hash() {
             .await
             .unwrap_err(),
     );
-    refused(reads::check_hash("kept", "blake3").unwrap_err());
-    reads::check_hash("kept", "sha-256").unwrap();
+    // 0129 §1: the slice is refused with rows and with none, since the registry's row is
+    // the root of what `Slice::query` runs; a slice that does not name the partition is
+    // not.
+    refused(read(vec![41], None, "Q%").await.unwrap_err());
+    refused(read(vec![41], None, "none").await.unwrap_err());
+    refused(read(vec![40_000, 41], Some(9), "%").await.unwrap_err());
+    assert_eq!(read(vec![40_000], None, "%").await.unwrap(), []);
     // The registry's row holds no record: it is read whatever function it names.
     assert_eq!(
         registry::describe(&tx, 41).await.unwrap().unwrap().hash,

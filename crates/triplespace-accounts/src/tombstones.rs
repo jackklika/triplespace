@@ -19,8 +19,8 @@ use sha2::Sha256;
 use tokio_postgres::GenericClient;
 
 use crate::AccountsError;
-use crate::requests::name_key;
 use crate::token::Secret;
+use scatter_actors::actor::UserName;
 
 /// A tombstone, as the name check sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,12 +34,12 @@ pub struct Tombstone {
 /// name, under a subkey of the instance secret, hex. The tenant is part of the input
 /// rather than a column, so that the row says nothing about where the name was held.
 #[must_use]
-pub fn key(secret: &Secret, tenant: &str, name: &str) -> String {
+pub fn key(secret: &Secret, tenant: &str, name: &UserName) -> String {
     let k = secret.subkey("triplespace-accounts:name-tombstone:v1:");
     let mut mac = Hmac::<Sha256>::new_from_slice(&k).expect("any key length");
     mac.update(tenant.as_bytes());
     mac.update(b"\0");
-    mac.update(name_key(name).as_bytes());
+    mac.update(name.key().as_str().as_bytes());
     let out = mac.finalize().into_bytes();
     out.iter().fold(String::new(), |mut s, b| {
         let _ = write!(s, "{b:02x}");
@@ -58,7 +58,7 @@ pub async fn reserve<C: GenericClient>(
     client: &C,
     secret: &Secret,
     tenant: &str,
-    name: &str,
+    name: &UserName,
     issuer: Option<&str>,
 ) -> Result<(), AccountsError> {
     client
@@ -80,7 +80,7 @@ pub async fn held<C: GenericClient>(
     client: &C,
     secret: &Secret,
     tenant: &str,
-    name: &str,
+    name: &UserName,
 ) -> Result<Option<Tombstone>, AccountsError> {
     let row = client
         .query_opt(
@@ -97,13 +97,15 @@ mod tests {
 
     #[test]
     fn the_key_is_case_insensitive_and_per_tenant() {
+        // 0129 §2 (A8): the hash is over the name's `NameKey`.
         let s = Secret::from_bytes([3u8; 32]);
-        assert_eq!(key(&s, "lb", "Alice B"), key(&s, "lb", "alice_b"));
-        assert_ne!(key(&s, "lb", "Alice"), key(&s, "other", "Alice"));
+        let n = UserName::normalize;
+        assert_eq!(key(&s, "lb", &n("Alice B")), key(&s, "lb", &n("alice_b")));
+        assert_ne!(key(&s, "lb", &n("Alice")), key(&s, "other", &n("Alice")));
         assert_ne!(
-            key(&s, "lb", "Alice"),
-            key(&Secret::from_bytes([4u8; 32]), "lb", "Alice")
+            key(&s, "lb", &n("Alice")),
+            key(&Secret::from_bytes([4u8; 32]), "lb", &n("Alice"))
         );
-        assert_eq!(key(&s, "lb", "Alice").len(), 64);
+        assert_eq!(key(&s, "lb", &n("Alice")).len(), 64);
     }
 }

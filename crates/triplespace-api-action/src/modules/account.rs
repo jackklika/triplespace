@@ -399,7 +399,7 @@ pub async fn createaccount(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
             &issuer,
             Purpose::Create,
             "createreturnurl",
-            name.as_deref(),
+            name.as_ref().map(scatter_actors::actor::UserName::as_str),
         )
         .await;
     }
@@ -448,7 +448,7 @@ pub async fn createaccount(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
         let drawn =
             triplespace_api_ingest::accounts::draw_name(&mut cx, ctx.app.secret(), &tenant).await;
         scatter_projection::Backend::rollback(ctx.app.accounts_store(), cx).await?;
-        drawn.map_err(ApiError::internal)?
+        drawn.map_err(ApiError::internal)?.into_string()
     } else {
         username
     };

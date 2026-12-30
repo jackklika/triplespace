@@ -433,9 +433,16 @@ impl GraphEntry {
 
 /// z-base-32, the text form of identifiers (0006 §2), from `scatter-zbase32` (0121 §1).
 pub use scatter_zbase32::encode as zbase32;
-/// The key ID of a public key: z-base-32 of its SHA-256 (0015 §1; 0006 §6), from
-/// `scatter-zbase32` (0121 §1).
-pub use scatter_zbase32::key_id;
+/// The key ID of a public key as a type, and the refusal of text that is not one, from
+/// `scatter-zbase32` (0121 §1; 0129 §2, A7): the crates above the log name it from here.
+pub use scatter_zbase32::{KeyId, NotAKeyId};
+
+/// The key ID of a public key: z-base-32 of its SHA-256 (0015 §1; 0006 §6), which is
+/// [`KeyId::of`].
+#[must_use]
+pub fn key_id(public_key: &[u8]) -> KeyId {
+    KeyId::of(public_key)
+}
 
 /// The algorithm name of the one signature scheme this version defines.
 pub const ALG_ED25519: &str = "ed25519";
@@ -443,7 +450,8 @@ pub const ALG_ED25519: &str = "ed25519";
 /// The content of a `key:` record: the instance's public key (payloads.md §4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyEntry {
-    /// The signed-note key ID, z-base-32.
+    /// The signed-note key ID, z-base-32, as the record gives it: text, which
+    /// [`KeyEntry::id`] turns into a [`KeyId`] where it is the public key's.
     pub key_id: String,
     /// The algorithm, `ed25519`.
     pub alg: String,
@@ -458,7 +466,7 @@ impl KeyEntry {
     #[must_use]
     pub fn ed25519(public_key: [u8; 32]) -> Self {
         Self {
-            key_id: key_id(&public_key),
+            key_id: KeyId::of(&public_key).to_string(),
             alg: ALG_ED25519.into(),
             public_key: public_key.to_vec(),
             final_checkpoint: None,
@@ -468,7 +476,15 @@ impl KeyEntry {
     /// Whether the key ID is the one the public key derives.
     #[must_use]
     pub fn id_matches(&self) -> bool {
-        self.key_id == key_id(&self.public_key)
+        self.id().is_some()
+    }
+
+    /// The key's ID, where the one the entry gives is the one its public key derives
+    /// (22 §1.2 rule 14: the entry's text is compared with [`KeyId::of`] here, once).
+    #[must_use]
+    pub fn id(&self) -> Option<KeyId> {
+        let id = KeyId::of(&self.public_key);
+        (self.key_id == id.as_str()).then_some(id)
     }
 
     /// The header key, `key:{key_id}`.

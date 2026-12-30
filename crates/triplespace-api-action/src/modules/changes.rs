@@ -456,33 +456,27 @@ async fn log_target(ctx: &Ctx, title: &str) -> Result<Option<TargetSet>, ApiErro
         return Ok(None);
     };
     let hidden = crate::pages::hidden(ctx).await?;
-    let page =
-        match crate::pages::by_title(ctx.db(), &ctx.tenant.slug, &hidden, t.namespace, &t.text)
-            .await?
-        {
-            // A talk page's or board's log is composite, as its history is (16 §6.1;
-            // 0019 A35): the events of the threads attached to it, and of a thread's
-            // leaving. For any other page the set is the page's own rows.
-            Some(p) => Some(p.page_id),
-            // The newest deleted page that had the title: its public deletion is everyone's
-            // to see; the feed's own visibility hides a confidential one's rows (09 §5.3).
-            None => triplespace_projections::queries::pages::deleted_ids(
-                ctx.db(),
-                &ctx.tenant.slug,
-                t.namespace,
-                &t.text,
-            )
-            .await?
-            .into_iter()
-            .next(),
-        };
+    let page = match crate::pages::by_title(ctx.db(), &ctx.tenant.slug, &hidden, &t).await? {
+        // A talk page's or board's log is composite, as its history is (16 §6.1;
+        // 0019 A35): the events of the threads attached to it, and of a thread's
+        // leaving. For any other page the set is the page's own rows.
+        Some(p) => Some(p.page_id),
+        // The newest deleted page that had the title: its public deletion is everyone's
+        // to see; the feed's own visibility hides a confidential one's rows (09 §5.3).
+        None => {
+            triplespace_projections::queries::pages::deleted_ids(ctx.db(), &ctx.tenant.slug, &t)
+                .await?
+                .into_iter()
+                .next()
+        }
+    };
     // Prefixed as the move's row has it (`ts-from-title`): by the namespace's own name
     // where the tenant gave it one, its canonical name otherwise.
-    let from = match site.namespaces.get(t.namespace) {
-        Some(n) if t.namespace != 0 => {
-            format!("{}:{}", n.name.as_ref().unwrap_or(&n.canonical), t.text)
+    let from = match site.namespaces.get(t.namespace()) {
+        Some(n) if t.namespace() != 0 => {
+            format!("{}:{}", n.name.as_ref().unwrap_or(&n.canonical), t.text())
         }
-        _ => t.text.clone(),
+        _ => t.text().to_string(),
     };
     Ok(Some(TargetSet::Titled { page, from }))
 }

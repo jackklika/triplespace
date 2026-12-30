@@ -571,6 +571,29 @@ pub fn plan(m: &Messages, read: &Read, lookup: &Lookup) -> Vec<Plan> {
         .collect()
 }
 
+/// The key an identifier cell is matched by among a table's rows (21 §6.6; 0106 A15): the
+/// key the index gives the cell's value, which `GET /identifiers` answers, or the cell as
+/// written where the answer leaves it out. A cell as written is text and a key is this
+/// type, so the two are compared only through one of the two makers (0129 §2, A8;
+/// 22 §1.2 rule 14).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CellKey(String);
+
+impl CellKey {
+    /// The key the index gives a cell's value, as the API answered it.
+    #[must_use]
+    pub fn indexed(key: &str) -> Self {
+        Self(key.to_string())
+    }
+
+    /// The key of a cell the API's answer leaves out: the cell as written is its own key,
+    /// as an unbound property's value is in the index.
+    #[must_use]
+    pub fn as_written(cell: &str) -> Self {
+        Self(cell.to_string())
+    }
+}
+
 /// Matches the rows the preview finds the target of (0106 §5, A12), in table order, and
 /// returns what it wrote into each one's `id`: an item's ID, or `row:n`.
 ///
@@ -590,15 +613,18 @@ pub fn match_rows(
     m: &Messages,
     plans: &mut [Plan],
     held: &BTreeMap<(String, String), Vec<String>>,
-    keys: &BTreeMap<(String, String), String>,
+    keys: &BTreeMap<(String, String), CellKey>,
     by_terms: &BTreeMap<usize, Vec<String>>,
 ) -> Vec<(usize, String)> {
-    let key_of = |k: &(String, String)| -> (String, String) {
-        let key = keys.get(k).unwrap_or(&k.1);
-        (k.0.clone(), key.clone())
+    let key_of = |k: &(String, String)| -> (String, CellKey) {
+        let key = keys
+            .get(k)
+            .cloned()
+            .unwrap_or_else(|| CellKey::as_written(&k.1));
+        (k.0.clone(), key)
     };
     // Each identifier, by its key, with the first row that holds it, as that row resolves.
-    let mut first: BTreeMap<(String, String), Target> = BTreeMap::new();
+    let mut first: BTreeMap<(String, CellKey), Target> = BTreeMap::new();
     let mut filled = Vec::new();
     for p in plans.iter_mut() {
         if p.auto && p.target == Target::New {
@@ -1080,7 +1106,12 @@ mod tests {
             "",
         );
         let mut plans = plan(&m, &r, &lookup());
-        let key = |v: &str| (("P9001".to_string(), v.to_string()), v.to_lowercase());
+        let key = |v: &str| {
+            (
+                ("P9001".to_string(), v.to_string()),
+                CellKey::indexed(&v.to_lowercase()),
+            )
+        };
         let keys = BTreeMap::from([key("10.1000/ABC"), key("10.1000/abc"), key("10.1000/ABD")]);
         let filled = match_rows(&m, &mut plans, &BTreeMap::new(), &keys, &BTreeMap::new());
         assert_eq!(filled, [(2, "row:1".to_string())]);
@@ -1091,6 +1122,41 @@ mod tests {
             Target::New,
             "no key: `10.1000/Abd` as written"
         );
+    }
+
+    // 0129 §2 (A8); 22 §1.2 rule 14: a cell the keys leave out is matched by itself
+    // through the named conversion, `CellKey::as_written`, which is the key an unbound
+    // property's value has: such a cell is one identifier with a cell whose key is that
+    // text, and with no other.
+    #[test]
+    fn a_cell_with_no_key_is_its_own_key_by_name() {
+        assert_eq!(
+            CellKey::as_written("10.1000/abd"),
+            CellKey::indexed("10.1000/abd")
+        );
+        assert_ne!(
+            CellKey::as_written("10.1000/Abd"),
+            CellKey::indexed("10.1000/abd")
+        );
+        let m = Messages::for_language("en");
+        let r = read(
+            &[
+                &["id", "label", "P9001"],
+                &["", "Keyed", "10.1000/ABD"],
+                &["", "Same text", "10.1000/abd"],
+                &["", "Other case", "10.1000/Abd"],
+            ],
+            "",
+            "",
+        );
+        let mut plans = plan(&m, &r, &lookup());
+        let keys = BTreeMap::from([(
+            ("P9001".to_string(), "10.1000/ABD".to_string()),
+            CellKey::indexed("10.1000/abd"),
+        )]);
+        let filled = match_rows(&m, &mut plans, &BTreeMap::new(), &keys, &BTreeMap::new());
+        assert_eq!(filled, [(2, "row:1".to_string())]);
+        assert_eq!(plans[2].target, Target::New);
     }
 
     // 0106 §5, A12: a row matches the item holding one of its identifier cells; with none,

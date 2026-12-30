@@ -716,7 +716,7 @@ The tenant column rule of §4.1 applies. **The constraint checker is a tier-3 co
 
 ### 4.5 Keyed types, pages, actors and permissions
 
-*Sources: [0013](../decisions/0013-postgres-storage.md) §5.4; [0023](../decisions/0023-moderation.md) §10; [0024](../decisions/0024-subsidiary-accounts.md) §10; [0025](../decisions/0025-oauth-server.md) §8; [0022](../decisions/0022-federation.md) §10; [0028](../decisions/0028-tenancy-policy.md) §12; [0047](../decisions/0047-special-pages.md) §13; [0051](../decisions/0051-page-redirects.md) §5; [0056](../decisions/0056-security-model.md) §14; [0083](../decisions/0083-write-path-in-three-tiers.md) §6; [0122](../decisions/0122-credential-registries.md) §4.*
+*Sources: [0013](../decisions/0013-postgres-storage.md) §5.4; [0023](../decisions/0023-moderation.md) §10; [0024](../decisions/0024-subsidiary-accounts.md) §10; [0025](../decisions/0025-oauth-server.md) §8; [0022](../decisions/0022-federation.md) §10; [0028](../decisions/0028-tenancy-policy.md) §12; [0047](../decisions/0047-special-pages.md) §13; [0051](../decisions/0051-page-redirects.md) §5; [0056](../decisions/0056-security-model.md) §14; [0083](../decisions/0083-write-path-in-three-tiers.md) §6; [0122](../decisions/0122-credential-registries.md) §4; [0129](../decisions/0129-one-owner-per-table-and-one-type-per-normal-form.md) A5.*
 
 ```sql
 CREATE TABLE view.keyed_surrogate (             -- 0009 §7; key is NULLed on erasure
@@ -796,6 +796,7 @@ CREATE TABLE view.signing_key (                 -- the latest state of each sign
   registered bigint NOT NULL, "offset" bigint NOT NULL,                -- the key's first and latest records
   PRIMARY KEY (actor_key, key_id)
 );
+CREATE UNIQUE INDEX signing_key_one_owner ON view.signing_key (key_id);   -- one actor owns a key (22 §1.2 rule 13; 0129 A5)
 CREATE TABLE view.acl (                         -- the current ACL per target; a null record retires it
   target text NOT NULL, restrictions jsonb NOT NULL, read_kind text, extra jsonb, "offset" bigint NOT NULL,
   PRIMARY KEY (target)                           -- extra: parts, reserved, talk, name, members

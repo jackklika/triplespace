@@ -126,25 +126,7 @@ pub fn kind_of(ns: i64) -> Option<Kind> {
 /// the registry's canonical or local name. `None` where the prefix names none, or there
 /// is no prefix.
 fn prefix_number(title: &str, site: &SiteInfo) -> Option<(i32, String)> {
-    let (prefix, rest) = title.split_once(':')?;
-    let p = prefix.replace('_', " ");
-    let p = p.trim();
-    let named = |name: &str, aliases: &[String]| {
-        name.eq_ignore_ascii_case(p) || aliases.iter().any(|a| a.eq_ignore_ascii_case(p))
-    };
-    let id = site
-        .own_namespaces
-        .iter()
-        .find(|n| named(&n.canonical, &n.aliases))
-        .map(|n| n.id)
-        .or_else(|| {
-            site.namespace_names
-                .iter()
-                .find(|n| named(&n.name, &n.aliases))
-                .map(|n| n.id)
-        })
-        .or_else(|| titles::namespace_named(p).map(|n| n.id))?;
-    Some((id, rest.to_string()))
+    titles::prefix_of(title, &titles::table(site)).map(|(ns, rest)| (ns.id, rest.to_string()))
 }
 
 /// Whether a title may name a talk page or thread, by its prefix alone: one that names a
@@ -159,7 +141,7 @@ pub fn may_be_discussion(title: &str, site: &SiteInfo) -> bool {
     let Some((prefix, _)) = title.split_once(':') else {
         return false;
     };
-    let p = prefix.trim().replace('_', " ").to_lowercase();
+    let p = titles::spaced(prefix.trim()).to_lowercase();
     p.ends_with(" talk")
 }
 
@@ -183,7 +165,7 @@ pub fn subject_of(talk: &str, site: &SiteInfo) -> Option<String> {
         });
     }
     let (prefix, rest) = talk.split_once(':')?;
-    let p = prefix.replace('_', " ");
+    let p = titles::spaced(prefix);
     let lower = p.to_lowercase();
     let cut = lower.strip_suffix(" talk")?.len();
     Some(format!("{}:{rest}", &p[..cut]))
@@ -1016,9 +998,7 @@ async fn talk(
         Lookup::Invalid => unreachable!("checked by the caller"),
     };
     let subject = subject_of(&prefixed, &cx.site).unwrap_or_else(|| prefixed.clone());
-    let user_talk = subject
-        .split_once(':')
-        .is_some_and(|(p, _)| p.eq_ignore_ascii_case("user"));
+    let user_talk = titles::rest_in(&subject, 2, &cx.site).is_some();
     let subject_id = match site.client().page_info(incoming, &subject).await {
         Ok(f) => {
             cx.inputs.push(f.cache);
@@ -1467,10 +1447,7 @@ pub async fn post(
             };
             let subject = form.map.get("wpSummary").map_or("", String::as_str);
             let subject_title = subject_of(&prefixed, &cx.site).unwrap_or_default();
-            let user = subject_title
-                .split_once(':')
-                .filter(|(p, _)| p.eq_ignore_ascii_case("user"))
-                .map(|(_, name)| name.to_string());
+            let user = titles::rest_in(&subject_title, 2, &cx.site);
             let on = match &user {
                 Some(name) => NewThreadOn::User(name),
                 None => match site.client().page_info(incoming, &subject_title).await {
@@ -1598,6 +1575,7 @@ mod tests {
             canonical: canonical.to_string(),
             aliases: aliases.iter().map(ToString::to_string).collect(),
             kind: "pages".to_string(),
+            case: None,
         };
         let site = SiteInfo {
             namespace_names: vec![

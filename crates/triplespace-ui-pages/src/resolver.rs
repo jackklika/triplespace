@@ -34,36 +34,20 @@ use triplespace_ui_kit::pages::{self, Context, Params, Peer};
 /// alias of a `resolver` namespace, in any case, and something follows it.
 #[must_use]
 pub fn is_resolver_title(raw: &str) -> bool {
-    let Some((prefix, rest)) = raw.split_once(':') else {
-        return false;
-    };
-    let prefix = prefix.replace('_', " ");
-    !rest.trim().is_empty()
-        && scatter_titles::Namespaces::embedded()
-            .iter()
-            .filter(|n| n.kind == scatter_titles::Kind::Resolver)
-            .any(|n| {
-                n.canonical.eq_ignore_ascii_case(prefix.trim())
-                    || n.aliases
-                        .iter()
-                        .any(|a| a.eq_ignore_ascii_case(prefix.trim()))
-            })
+    triplespace_ui_kit::titles::prefix_of(raw, scatter_titles::Namespaces::embedded())
+        .is_some_and(|(ns, rest)| ns.kind == scatter_titles::Kind::Resolver && !rest.is_empty())
 }
 
 /// Whether a title is in one of the tenant's own resolver namespaces, an entity source's
 /// (05 §6.5): its prefix is one of their names, in any case, and something follows it.
 #[must_use]
 pub fn is_own_resolver_title(title: &str, own: &[triplespace_client::api::OwnNamespace]) -> bool {
-    let Some((prefix, rest)) = title.split_once(':') else {
-        return false;
-    };
-    let prefix = prefix.replace('_', " ");
-    let prefix = prefix.trim();
-    !rest.trim().is_empty()
-        && own.iter().filter(|n| n.kind == "resolver").any(|n| {
-            n.canonical.eq_ignore_ascii_case(prefix)
-                || n.aliases.iter().any(|a| a.eq_ignore_ascii_case(prefix))
-        })
+    let table = triplespace_ui_kit::titles::table_of(own, &[]);
+    triplespace_ui_kit::titles::prefix_of(title, &table).is_some_and(|(ns, rest)| {
+        ns.kind == scatter_titles::Kind::Resolver
+            && scatter_titles::Namespaces::embedded().get(ns.id).is_none()
+            && !rest.is_empty()
+    })
 }
 
 /// A link the template draws.
@@ -348,12 +332,14 @@ mod tests {
                 canonical: "Miraheze Communities".into(),
                 aliases: vec!["mhc".into()],
                 kind: "resolver".into(),
+                case: None,
             },
             OwnNamespace {
                 id: 3002,
                 canonical: "Recipe".into(),
                 aliases: vec![],
                 kind: "pages".into(),
+                case: None,
             },
         ];
         assert!(is_own_resolver_title("MHC:Q1", &own));
