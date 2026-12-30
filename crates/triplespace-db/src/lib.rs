@@ -400,8 +400,12 @@ pub const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0089_private_vacuum.sql"),
     },
     Migration {
-        name: "0090_signing_key_one_owner",
-        sql: include_str!("../migrations/0090_signing_key_one_owner.sql"),
+        name: "0090_moved_text",
+        sql: include_str!("../migrations/0090_moved_text.sql"),
+    },
+    Migration {
+        name: "0091_signing_key_one_owner",
+        sql: include_str!("../migrations/0091_signing_key_one_owner.sql"),
     },
 ];
 

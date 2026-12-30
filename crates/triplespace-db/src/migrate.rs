@@ -446,7 +446,7 @@ mod tests {
             names
                 .last()
                 .unwrap()
-                .ends_with("0090_signing_key_one_owner")
+                .ends_with("0091_signing_key_one_owner")
         );
         assert_eq!(checksum("").len(), 64);
         assert_ne!(checksum("a"), checksum("b"));

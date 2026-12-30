@@ -30,7 +30,7 @@ async fn views(database: &str) -> Vec<Vec<String>> {
                 visibility, log_type, log_action)
          FROM view.activity a JOIN log.partition p USING (partition)
          WHERE a.tenant = $1 AND p.name IN ('local', 'pages') ORDER BY 1",
-        "SELECT concat_ws('|', entity_id, revid, \"offset\", md5(state))
+        "SELECT concat_ws('|', entity_id, revid, \"offset\", coalesce(md5(state), '-'), text_offset)
          FROM view.entity_revision WHERE tenant = $1 ORDER BY 1",
         "SELECT concat_ws('|', entity_id, \"offset\", md5(state))
          FROM view.graph_state WHERE tenant = $1 ORDER BY 1",
@@ -40,7 +40,8 @@ async fn views(database: &str) -> Vec<Vec<String>> {
          FROM view.entity WHERE tenant = $1 ORDER BY 1",
         "SELECT concat_ws('|', entity_id, kind, lang, ordinal, text)
          FROM view.term WHERE tenant = $1 ORDER BY 1",
-        "SELECT concat_ws('|', page_id, ns, title, content_model, latest_offset, latest_revid, is_redirect)
+        "SELECT concat_ws('|', page_id, ns, title, content_model, latest_offset, latest_revid, is_redirect,
+                len)
          FROM view.page WHERE tenant = $1 AND NOT reserved ORDER BY 1",
         "SELECT concat_ws('|', page_id, target_page_id) FROM view.redirect WHERE tenant = $1 ORDER BY 1",
         "SELECT concat_ws('|', page_id, md5(row(t.*)::text)) FROM view.page_text t WHERE tenant = $1 ORDER BY 1",
@@ -82,7 +83,7 @@ async fn views(database: &str) -> Vec<Vec<String>> {
 
 /// Rebuilds the database from its log and asserts that every view an erasure reaches
 /// comes out as the erasure left it (01 §5.3: a rebuild needs nothing more).
-async fn rebuilds_alike(database: &str) {
+pub(super) async fn rebuilds_alike(database: &str) {
     let before = views(database).await;
     let farm = triplespace_cli::common::farm_at(database).await.unwrap();
     triplespace_cli::status::rebuild_database(database, &farm)
@@ -136,7 +137,7 @@ async fn history(c: &mut Client) -> Value {
         .await
 }
 
-async fn erase(c: &mut Client, record: (u64, u64), body: Value) -> Reply {
+pub(super) async fn erase(c: &mut Client, record: (u64, u64), body: Value) -> Reply {
     c.rest(
         "POST",
         &format!("/record/{}/{}/erase", record.0, record.1),
@@ -349,7 +350,7 @@ async fn an_erasure_leaves_the_revision_and_takes_its_parts() {
     assert!(!c.to_string().contains("A libel."), "{c}");
     let stored: i64 = db
         .query_one(
-            "SELECT count(*) FROM view.entity_revision WHERE partition = $1 AND \"offset\" = $2",
+            "SELECT count(state) FROM view.entity_revision WHERE partition = $1 AND \"offset\" = $2",
             &[
                 &triplespace_db::ids::partition_to_db(first.0),
                 &i64::try_from(first.1).unwrap(),

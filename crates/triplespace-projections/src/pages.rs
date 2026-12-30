@@ -5,7 +5,8 @@
 //!   revision count, and whether its latest text is a redirect.
 //! - **`view.entity_revision`**: the text after every revision, keyed by the page ID in
 //!   decimal (03 §4.4), so `prop=revisions` at any `oldid` reads one row (18 §2.4). A
-//!   `move` stores the text it kept; a revision whose source withheld the text has no row.
+//!   `move`'s row names the record that holds the text it kept; a revision whose text was
+//!   erased, or withheld by its source, has a row with no text (0006 A78).
 //! - **`view.redirect`**: the target of a redirect's latest text, resolved to a page ID
 //!   where one exists, and kept resolved as pages are created and moved.
 //! - **`view.page_text`**: the words of the title and of the latest text, which
@@ -552,7 +553,7 @@ async fn apply_record(cx: &PgCx, record: &Record) -> Result<Applied, String> {
             let n = cx
                 .execute(
                     "UPDATE view.page SET latest_offset = $3, latest_revid = $4,
-                       len = COALESCE($5, len), latest_at = $6,
+                       len = $5, latest_at = $6,
                        content_model = COALESCE($7, content_model), revisions = revisions + 1
                      WHERE tenant = $1 AND page_id = $2 AND (latest_offset IS NULL OR latest_offset < $3)",
                     &[&tenant, &page_id, &offset, &revid, &len, &at, model],
@@ -593,21 +594,30 @@ async fn apply_record(cx: &PgCx, record: &Record) -> Result<Applied, String> {
         }
     };
 
-    // The text after the revision: its own, or for a move the text it kept.
-    let text = match (&op, page.text) {
-        (PageOp::Move { .. }, _) => latest_text(cx, tenant, page_id).await?,
-        (_, t) => t,
+    // The text after the revision: its own, or for a move that of the record its row names
+    // (0006 A78).
+    let id = page_id.to_string();
+    let partition = scatter_log_postgres::ids::partition_to_db(h.partition);
+    let text = if matches!(op, PageOp::Move { .. }) {
+        if let Some(revid) = revid {
+            rows += crate::revision_state::put_moved(cx, tenant, &id, partition, (revid, offset))
+                .await?;
+        }
+        latest_text(cx, tenant, page_id).await?
+    } else {
+        if let Some(revid) = revid {
+            let text = page.text.as_deref().map(str::as_bytes);
+            rows += crate::revision_state::put_texts(
+                cx,
+                tenant,
+                &id,
+                partition,
+                (&[revid], &[offset], &[text]),
+            )
+            .await?;
+        }
+        page.text
     };
-    if let (Some(text), Some(revid)) = (&text, revid) {
-        rows += crate::revision_state::put_texts(
-            cx,
-            tenant,
-            &page_id.to_string(),
-            scatter_log_postgres::ids::partition_to_db(h.partition),
-            (&[revid], &[offset], &[text.as_bytes()]),
-        )
-        .await?;
-    }
 
     // A page that now holds a title resolves the redirects that name it.
     if matches!(op, PageOp::Create { .. } | PageOp::Move { .. }) {
@@ -621,18 +631,25 @@ async fn apply_record(cx: &PgCx, record: &Record) -> Result<Applied, String> {
     }
 
     touched.insert(crate::reports::title_key(ns, &title));
-    if let Some(text) = &text {
-        rows += index_text(cx, tenant, page_id, ns, &title, text, &mut touched).await?;
-    }
+    rows += index_text(
+        cx,
+        tenant,
+        page_id,
+        ns,
+        &title,
+        text.as_deref(),
+        &mut touched,
+    )
+    .await?;
     crate::reports::queue(cx, tenant, h.partition, h.offset, &touched).await?;
     Ok(Applied::rows(usize::try_from(rows).unwrap_or(usize::MAX)))
 }
 
 /// Applies a run of consecutive revisions of one page as one (0013 A94): a `create` and
 /// the `edit`s after it, or `edit`s alone. What the revisions leave one after another is
-/// the page's row as the last leaves it (the length and model of the last revision that
+/// the page's row as the last leaves it (its length, the model of the last revision that
 /// has one, the revisions counted), each revision's text under its revision ID, and the
-/// redirect, links and categories of the last text; so the row is written once, the
+/// redirect, links and categories of the last one's text; so the row is written once, the
 /// texts in one statement, and the last text indexed once. The report keys queued are
 /// the page's title and the links and categories that the run removes or leaves, at the
 /// run's last offset: a link or category that came and went inside the run changes no
@@ -732,9 +749,9 @@ async fn apply_run(cx: &PgCx, records: &[Record]) -> Result<Applied, String> {
     }
     let edits = usize::from(created)..records.len();
     if !edits.is_empty() {
-        // What the `edit`s leave in turn: the last one's place and time, and the length
-        // and model of the last that carries one.
-        let len = pages[edits.clone()].iter().rev().find_map(len_of);
+        // What the `edit`s leave in turn: the last one's place, time and length, and the
+        // model of the last that carries one.
+        let len = len_of(&pages[records.len() - 1]);
         let model = pages[edits.clone()].iter().rev().find_map(|p| match &p.op {
             Some(PageOp::Edit { model, .. }) => model.clone(),
             _ => None,
@@ -746,7 +763,7 @@ async fn apply_run(cx: &PgCx, records: &[Record]) -> Result<Applied, String> {
         let n = cx
             .execute(
                 "UPDATE view.page SET latest_offset = $3, latest_revid = $4,
-                   len = COALESCE($5, len), latest_at = $6,
+                   len = $5, latest_at = $6,
                    content_model = COALESCE($7, content_model), revisions = revisions + $8
                  WHERE tenant = $1 AND page_id = $2 AND (latest_offset IS NULL OR latest_offset < $9)",
                 &[
@@ -784,12 +801,12 @@ async fn apply_run(cx: &PgCx, records: &[Record]) -> Result<Applied, String> {
     // Each revision's text, under its revision ID.
     let mut revids: Vec<i64> = Vec::new();
     let mut offsets: Vec<i64> = Vec::new();
-    let mut texts: Vec<&[u8]> = Vec::new();
+    let mut texts: Vec<Option<&[u8]>> = Vec::new();
     for (record, page) in records.iter().zip(&pages) {
-        if let (Some(text), Some(revid)) = (&page.text, revid_of(record)) {
+        if let Some(revid) = revid_of(record) {
             revids.push(revid);
             offsets.push(offset_of(record)?);
-            texts.push(text.as_bytes());
+            texts.push(page.text.as_deref().map(str::as_bytes));
         }
     }
     if !revids.is_empty() {
@@ -814,12 +831,11 @@ async fn apply_run(cx: &PgCx, records: &[Record]) -> Result<Applied, String> {
         .map_err(|e| sql(&e))?;
     }
 
-    // What the latest text makes: the last revision that has one.
+    // What the last revision's text makes.
     let mut touched: BTreeSet<String> = BTreeSet::new();
     touched.insert(crate::reports::title_key(ns, &title));
-    if let Some(text) = pages.iter().rev().find_map(|p| p.text.as_ref()) {
-        rows += index_text(cx, tenant, page_id, ns, &title, text, &mut touched).await?;
-    }
+    let text = pages.last().and_then(|p| p.text.as_deref());
+    rows += index_text(cx, tenant, page_id, ns, &title, text, &mut touched).await?;
     crate::reports::queue(
         cx,
         tenant,
@@ -871,7 +887,9 @@ async fn current_title(cx: &PgCx, tenant: &str, page_id: i64) -> Result<(i32, St
     Ok((row.get(0), row.get(1)))
 }
 
-/// The page's newest stored text.
+/// The text the page shows, whoever may read it: its newest revision's that has one of its
+/// own or keeps an earlier record's. `None` where that text is not held, erased or withheld
+/// by its source, and not the text before it (0006 A78).
 pub async fn latest_text<C: PgClient>(
     client: &C,
     tenant: &str,
@@ -879,16 +897,27 @@ pub async fn latest_text<C: PgClient>(
 ) -> Result<Option<String>, String> {
     let row = client
         .query_opt(
-            "SELECT state FROM view.entity_revision WHERE tenant = $1 AND entity_id = $2
-             ORDER BY \"offset\" DESC LIMIT 1",
+            concat!(
+                "SELECT ",
+                crate::stored_state!("r"),
+                " FROM view.entity_revision r WHERE r.tenant = $1 AND r.entity_id = $2
+                 ORDER BY r.\"offset\" DESC LIMIT 1"
+            ),
             &[&tenant, &page_id.to_string()],
         )
         .await
         .map_err(|e| sql(&e))?;
-    Ok(row.map(|r| String::from_utf8_lossy(&r.get::<_, Vec<u8>>(0)).into_owned()))
+    Ok(row.as_ref().and_then(stored_text))
 }
 
-/// The offset of the record that holds the page's newest stored text.
+/// The text in a row's first column, a stored state read as a page's.
+fn stored_text(row: &tokio_postgres::Row) -> Option<String> {
+    row.get::<_, Option<Vec<u8>>>(0)
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+/// The offset of the record that holds the text the page shows, or held it: that of its
+/// newest revision, or the one a move names (0006 A78).
 pub(crate) async fn latest_text_offset(
     cx: &PgCx,
     tenant: &str,
@@ -896,12 +925,13 @@ pub(crate) async fn latest_text_offset(
 ) -> Result<Option<i64>, String> {
     let row = cx
         .query_opt(
-            "SELECT max(\"offset\") FROM view.entity_revision WHERE tenant = $1 AND entity_id = $2",
+            "SELECT COALESCE(text_offset, \"offset\") FROM view.entity_revision
+             WHERE tenant = $1 AND entity_id = $2 ORDER BY \"offset\" DESC LIMIT 1",
             &[&tenant, &page_id.to_string()],
         )
         .await
         .map_err(|e| sql(&e))?;
-    Ok(row.and_then(|r| r.get(0)))
+    Ok(row.map(|r| r.get(0)))
 }
 
 /// At most how many Interface pages a tenant's overrides take, and the longest text one may
@@ -926,13 +956,17 @@ pub async fn interface_pages<C: crate::common::Partitions>(
 ) -> Result<Vec<(String, String)>, String> {
     let rows = client
         .query(
-            "SELECT p.page_id, p.title, r.state FROM view.page p
-             JOIN LATERAL (SELECT state FROM view.entity_revision
-                           WHERE tenant = p.tenant AND entity_id = p.page_id::text
-                           ORDER BY \"offset\" DESC LIMIT 1) r ON true
-             WHERE p.tenant = $1 AND p.ns = $2 AND NOT p.deleted AND NOT p.is_redirect
-               AND p.latest_offset IS NOT NULL
-             ORDER BY p.title LIMIT $3",
+            concat!(
+                "SELECT p.page_id, p.title, t.state FROM view.page p
+                 JOIN LATERAL (SELECT ",
+                crate::stored_state!("r"),
+                " AS state FROM view.entity_revision r
+                               WHERE r.tenant = p.tenant AND r.entity_id = p.page_id::text
+                               ORDER BY r.\"offset\" DESC LIMIT 1) t ON t.state IS NOT NULL
+                 WHERE p.tenant = $1 AND p.ns = $2 AND NOT p.deleted AND NOT p.is_redirect
+                   AND p.latest_offset IS NOT NULL
+                 ORDER BY p.title LIMIT $3"
+            ),
             &[&tenant, &scatter_titles::INTERFACE, &INTERFACE_MAX_PAGES],
         )
         .await
@@ -971,7 +1005,8 @@ pub async fn interface_pages<C: crate::common::Partitions>(
 
 /// The user names a page record's text mentions that the page's text before it did not
 /// (16 §5.2): links to a user page itself, as [`crate::threads::mentions`] reads them, in
-/// a page whose model is wikitext or Markdown. Empty for a record with no text, for a
+/// a page whose model is wikitext or Markdown. The text before it is the newest that is
+/// held, so that a rebuild after an erasure does not tell anyone twice (0006 A78). Empty for a record with no text, for a
 /// revision adopted or imported from elsewhere, which addresses nobody as an imported
 /// post does, and for a page of any other model.
 pub async fn mentioned(
@@ -1009,9 +1044,16 @@ pub async fn mentioned(
     let before: Option<String> = cx
         .conn()
         .query_opt(
-            "SELECT state FROM view.entity_revision
-             WHERE tenant = $1 AND entity_id = $2 AND \"offset\" < $3
-             ORDER BY \"offset\" DESC LIMIT 1",
+            concat!(
+                "SELECT ",
+                crate::stored_state!("r"),
+                " FROM view.entity_revision r
+                 WHERE r.tenant = $1 AND r.entity_id = $2 AND r.\"offset\" < $3
+                   AND ",
+                crate::stored_state!("r"),
+                " IS NOT NULL
+                 ORDER BY r.\"offset\" DESC LIMIT 1"
+            ),
             &[
                 &tenant,
                 &id.to_string(),
@@ -1020,7 +1062,8 @@ pub async fn mentioned(
         )
         .await
         .map_err(|e| sql(&e))?
-        .map(|r| String::from_utf8_lossy(&r.get::<_, Vec<u8>>(0)).into_owned());
+        .as_ref()
+        .and_then(stored_text);
     let names = TenantNames::load(cx.conn(), tenant).await?;
     let config = names.config();
     let page = scatter_wikitext::Title::new(row.get(0), &row.get::<_, String>(1));
@@ -1035,7 +1078,8 @@ pub async fn mentioned(
 
 /// The text of a page after a revision, as anyone may read it: nothing where the
 /// revision's text is hidden (the content bit of `view.activity.visibility`; 0023 §5),
-/// though the text stays stored.
+/// though the text stays stored. A move's text is that of the record it names, and is
+/// hidden or gone where that record's is (0006 A78).
 pub async fn text_at<C: PgClient>(
     client: &C,
     tenant: &str,
@@ -1043,21 +1087,18 @@ pub async fn text_at<C: PgClient>(
 ) -> Result<Option<(String, String)>, String> {
     let row = client
         .query_opt(
-            "SELECT e.entity_id, e.state FROM view.entity_revision e
-             WHERE e.tenant = $1 AND e.revid = $2
-               AND NOT EXISTS (SELECT 1 FROM view.activity a
-                               WHERE a.tenant = e.tenant AND a.revid = e.revid
-                                 AND a.visibility & 1 <> 0)",
+            concat!(
+                "SELECT ",
+                crate::stored_state!("r"),
+                ", r.entity_id FROM view.entity_revision r
+                 WHERE r.tenant = $1 AND r.revid = $2 AND NOT ",
+                crate::stored_text_hidden!("r")
+            ),
             &[&tenant, &i64::try_from(revid).unwrap_or(i64::MAX)],
         )
         .await
         .map_err(|e| sql(&e))?;
-    Ok(row.map(|r| {
-        (
-            r.get::<_, String>(0),
-            String::from_utf8_lossy(&r.get::<_, Vec<u8>>(1)).into_owned(),
-        )
-    }))
+    Ok(row.and_then(|r| stored_text(&r).map(|text| (r.get(1), text))))
 }
 
 /// The most bytes of a page's text whose words are indexed for search (03 §11.6): a
@@ -1088,16 +1129,19 @@ const INDEX_WORDS_SQL: &str = "INSERT INTO view.page_text (tenant, page_id, tsv)
 
 /// Rewrites the rows the page's latest text makes: its words for search, its redirect,
 /// links and categories, adding to `touched` the report keys of every title link and
-/// category it removes or writes (0047 §4.3).
+/// category it removes or writes (0047 §4.3). A page whose latest text is not held, erased
+/// or withheld by its source, is found by the words of its title and has none of the rest:
+/// what an earlier text made is not what the page says (0006 A78).
 async fn index_text(
     cx: &PgCx,
     tenant: &str,
     page_id: i64,
     ns: i32,
     title: &str,
-    text: &str,
+    text: Option<&str>,
     touched: &mut BTreeSet<String>,
 ) -> Result<u64, String> {
+    let text = text.unwrap_or_default();
     let config = TenantNames::load(cx.conn(), tenant).await?.config();
     let page = Title::new(ns, title);
     let ex = scatter_wikitext::extract(text, &config, &page);

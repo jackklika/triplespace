@@ -266,9 +266,10 @@ pub fn text_erased(record: &Record) -> bool {
 }
 
 /// Whether the page record at `offset` of the `pages` partition is its page's latest
-/// revision, whose content an erasure leaves alone (module docs), or the newest record that
-/// holds its text: a file's upload is a revision of its page with no text of its own, so the
-/// text the page shows is an earlier record's (0126 A36).
+/// revision, whose content an erasure leaves alone (module docs), or the record that holds
+/// the text it shows: a move and a file's upload are revisions of the page with no text of
+/// their own, so that text is an earlier record's, however many of them follow it (0126
+/// A36; 0006 A78).
 ///
 /// # Errors
 ///
@@ -845,7 +846,8 @@ mod run {
         Ok(())
     }
 
-    /// The stored revision states: that of a record that lost its text is forgotten, and
+    /// The stored revision states: that of a record that lost its text is forgotten, for
+    /// the record's revision and for each move that kept the text, which names it, and
     /// each entity whose change sets lost their content has its states and its graph
     /// state folded again without them (01 §5.3).
     pub(super) async fn revision_state(

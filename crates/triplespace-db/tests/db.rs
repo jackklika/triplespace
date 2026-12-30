@@ -1025,7 +1025,7 @@ async fn the_signing_key_migration_keeps_the_first_registrant() {
     }
     let sql = triplespace_db::MIGRATIONS
         .iter()
-        .find(|m| m.name == "0090_signing_key_one_owner")
+        .find(|m| m.name == "0091_signing_key_one_owner")
         .expect("the migration is registered")
         .sql;
     client.batch_execute(sql).await.unwrap();

@@ -975,7 +975,9 @@ pub async fn keyed_surrogate<C: PgClient>(
 }
 
 /// The state a key held before a record: the newest stored state of the key below
-/// `offset` (`view.entity_revision`). A revert's read of its target.
+/// `offset` (`view.entity_revision`), a page's text among them. A revert's read of its
+/// target. `None` where the text is not held, erased or withheld, rather than one before
+/// it (0006 A78).
 ///
 /// # Errors
 ///
@@ -988,18 +990,22 @@ pub async fn state_before<C: tokio_postgres::GenericClient>(
 ) -> Result<Option<Vec<u8>>, Error> {
     Ok(client
         .query_opt(
-            "SELECT state FROM view.entity_revision
-             WHERE tenant = $1 AND entity_id = $2 AND \"offset\" < $3
-             ORDER BY \"offset\" DESC LIMIT 1",
+            concat!(
+                "SELECT ",
+                crate::stored_state!("r"),
+                " FROM view.entity_revision r
+                 WHERE r.tenant = $1 AND r.entity_id = $2 AND r.\"offset\" < $3
+                 ORDER BY r.\"offset\" DESC LIMIT 1"
+            ),
             &[&tenant, &key, &offset],
         )
         .await?
-        .map(|r| r.get(0)))
+        .and_then(|r| r.get(0)))
 }
 
 /// The state a record left a key in, within a partition: the newest stored state at or
 /// below `offset`, or the newest of all when `offset` is `None`. A rollback's read of
-/// its target.
+/// its target. `None` where a page's text is not held, as [`state_before`] says.
 ///
 /// # Errors
 ///
@@ -1015,9 +1021,14 @@ pub async fn state_at<C: tokio_postgres::GenericClient>(
         Some(offset) => {
             client
                 .query_opt(
-                    "SELECT state FROM view.entity_revision
-                     WHERE tenant = $1 AND entity_id = $2 AND partition = $3 AND \"offset\" <= $4
-                     ORDER BY \"offset\" DESC LIMIT 1",
+                    concat!(
+                        "SELECT ",
+                        crate::stored_state!("r"),
+                        " FROM view.entity_revision r
+                         WHERE r.tenant = $1 AND r.entity_id = $2 AND r.partition = $3
+                           AND r.\"offset\" <= $4
+                         ORDER BY r.\"offset\" DESC LIMIT 1"
+                    ),
                     &[&tenant, &key, &partition, &offset],
                 )
                 .await?
@@ -1025,15 +1036,19 @@ pub async fn state_at<C: tokio_postgres::GenericClient>(
         None => {
             client
                 .query_opt(
-                    "SELECT state FROM view.entity_revision
-                     WHERE tenant = $1 AND entity_id = $2 AND partition = $3
-                     ORDER BY \"offset\" DESC LIMIT 1",
+                    concat!(
+                        "SELECT ",
+                        crate::stored_state!("r"),
+                        " FROM view.entity_revision r
+                         WHERE r.tenant = $1 AND r.entity_id = $2 AND r.partition = $3
+                         ORDER BY r.\"offset\" DESC LIMIT 1"
+                    ),
                     &[&tenant, &key, &partition],
                 )
                 .await?
         }
     };
-    Ok(row.map(|r| r.get(0)))
+    Ok(row.and_then(|r| r.get(0)))
 }
 
 /// Those of `ids` that a graph of the tenant holds a current record for.

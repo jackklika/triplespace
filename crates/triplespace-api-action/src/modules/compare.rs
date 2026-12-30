@@ -267,7 +267,7 @@ fn comparable_json(json: &str) -> String {
 /// The content after a revision, as compared, or `missingcontent`.
 async fn text_of(ctx: &Ctx, rev: &Rev) -> Result<String, ApiError> {
     let revid = rev.row.revid.unwrap_or(0);
-    if rev.row.visibility & visibility::CONTENT != 0 {
+    if rev.row.text_bits() & visibility::CONTENT != 0 {
         return Err(missing_content(revid));
     }
     let content = content_at(ctx, &rev.ask, rev.row.offset, rev.row.revid)
