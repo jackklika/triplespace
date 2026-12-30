@@ -3063,3 +3063,88 @@ async fn statement_property_namespace_and_graph_acls_reach_the_caches() {
         );
     }
 }
+
+/// 0006 A78: the migration `0090_moved_text` tells a page's move from its edits by the
+/// bytes of its record, since the feed that names it may be behind the log. It does so for
+/// every operation as it is written, in any namespace, and takes neither a title nor a
+/// text that spells one for a move, nor an erased content for anything.
+#[tokio::test]
+async fn a_move_is_told_from_its_records_bytes() {
+    use scatter_pages::PageOp;
+
+    if skipped() {
+        return;
+    }
+    let sql = triplespace_db::MIGRATIONS
+        .iter()
+        .find(|m| m.name == "0090_moved_text")
+        .expect("the migration")
+        .sql;
+    let (_, told) = sql
+        .split_once("encode(substring(r.body FOR 48), 'hex') ~ (")
+        .expect("the bytes it reads");
+    let (pattern, _) = told.split_once(") AS moves").expect("the pattern's end");
+    let told = format!("SELECT encode(substring($1::bytea FOR 48), 'hex') ~ ({pattern})");
+
+    let client = connect(&admin_config().expect("checked above")).await;
+    let told_a_move = async |op: &PageOp, erased: bool| -> bool {
+        let text = Value::text("bopdmove");
+        let mut body = Body::core(&Value::from_json(&op.to_json()), &text, &text).unwrap();
+        if erased {
+            body.erase(0).unwrap();
+        }
+        client
+            .query_one(&told, &[&body.encode()])
+            .await
+            .expect("the pattern")
+            .get(0)
+    };
+    for ns in [
+        0,
+        4,
+        23,
+        24,
+        255,
+        256,
+        2_600,
+        65_535,
+        65_536,
+        i32::MAX,
+        -1,
+        -24,
+        -25,
+        -256,
+        -257,
+        -65_537,
+        i32::MIN,
+    ] {
+        for title in ["A", "bopdmove", &"A long title ".repeat(40)] {
+            for (redirect, displaced) in [(None, None), (Some(7), Some(90_000_000))] {
+                let moved = PageOp::Move {
+                    ns,
+                    title: title.into(),
+                    redirect,
+                    displaced,
+                };
+                assert!(told_a_move(&moved, false).await, "{moved:?}");
+                assert!(!told_a_move(&moved, true).await, "{moved:?}, erased");
+            }
+            let created = PageOp::Create {
+                ns,
+                title: title.into(),
+                model: "wikitext".into(),
+                minor: true,
+                source: None,
+            };
+            assert!(!told_a_move(&created, false).await, "{created:?}");
+        }
+    }
+    for model in [None, Some("bopdmove".to_string())] {
+        let edited = PageOp::Edit {
+            model,
+            minor: false,
+            source: None,
+        };
+        assert!(!told_a_move(&edited, false).await, "{edited:?}");
+    }
+}

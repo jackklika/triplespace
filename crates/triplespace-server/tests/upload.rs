@@ -2843,3 +2843,60 @@ async fn a_hidden_uploader_is_named_to_no_one() {
         "{i}"
     );
 }
+
+/// 16 §2.3; 10 §2.5: a file's page is moved after a version of it was uploaded. The move is
+/// in the page's history and in the move log, from the title it left: the title before a
+/// move is read from the page's own records, and an upload among them is not one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_page_moved_after_an_upload_has_its_move_in_the_feed() {
+    let Some((database, key_file, blobs)) = setup("tsuploadmove_test").await else {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    };
+    let (_app, router) = site_app(&database, &key_file, &blobs).await;
+    let mut owner = Browser {
+        router,
+        cookie: None,
+    };
+    owner.login("Owner", "owner-secret-1234").await;
+    let token = owner.csrf().await;
+    let r = owner
+        .multipart(
+            "upload",
+            &[
+                ("filename", "Before.png"),
+                ("comment", "a scan"),
+                ("ignorewarnings", "1"),
+                ("token", &token),
+            ],
+            Some(&png(81)),
+        )
+        .await;
+    assert_eq!(r["upload"]["result"], "Success", "{r}");
+    let r = owner
+        .post_api(
+            "action=move",
+            &format!(
+                "from=File:Before.png&to=File:After.png&noredirect=1&token={}",
+                enc(&token)
+            ),
+        )
+        .await;
+    assert_eq!(r["move"]["to"], "File:After.png", "{r}");
+    let log = owner
+        .api("action=query&list=logevents&letype=move&leprop=title|details|type")
+        .await;
+    let event = &log["query"]["logevents"][0];
+    assert_eq!(event["title"], "File:Before.png", "{log}");
+    assert_eq!(event["params"]["target_title"], "File:After.png", "{log}");
+    let h = owner
+        .api("action=query&prop=revisions&titles=File:After.png&rvprop=ids|comment&rvlimit=10")
+        .await;
+    let latest = &h["query"]["pages"][0]["revisions"][0];
+    assert!(
+        latest["comment"]
+            .as_str()
+            .is_some_and(|c| c.contains("move")),
+        "the newest revision is the move: {h}"
+    );
+}

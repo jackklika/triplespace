@@ -34,6 +34,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0006 A75](0006-log-integrity-and-erasure.md#a75-the-log-names-the-one-database-it-is-signed-in-and-only-two-commands-make-a-key) | 2026-12-27 | The log names the one database it is signed in, and only two commands make a key |
 | [0006 A76](0006-log-integrity-and-erasure.md#a76-a-bundle-carries-the-records-its-own-rest-on-and-verify-checks-against-them) | 2026-12-28 | A bundle carries the records its own rest on, and `verify` checks against them |
 | [0006 A77](0006-log-integrity-and-erasure.md#a77-chapter-01-says-that-an-erased-uploads-bytes-are-destroyed) | 2026-12-28 | Chapter 01 says that an erased upload's bytes are destroyed |
+| [0006 A78](0006-log-integrity-and-erasure.md#a78-a-move-keeps-no-copy-of-its-pages-text) | 2026-12-29 | A move keeps no copy of its page's text |
 | [0008 A55](0008-namespaces-and-document-pages.md#a55-the-site-is-told-the-wikis-names-for-registered-namespaces) | 2026-12-06 | The site is told the wiki's names for registered namespaces |
 | [0009 A17](0009-keyed-entity-types-and-domain.md#a17-only-same-as-with-a-keyword-or-notation-is-refused) | 2026-11-20 | Only `same-as` with a keyword or notation is refused |
 | [0010 A49](0010-site-ui.md#a49-the-compare-form-and-the-diff-views-the-calls-made-building-them) | 2026-11-04 | The compare form and the diff views: the calls made building them |

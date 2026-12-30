@@ -547,7 +547,8 @@ async fn title_before(cx: &PgCx, record: &Record) -> Result<Option<(i32, String)
         .await
         .map_err(|e| e.to_string())?;
     for (offset, r) in earlier.into_iter().rev() {
-        if offset >= h.offset {
+        // A file's uploads are records under its page's key too (12 §1.3), and name no title.
+        if offset >= h.offset || r.header().payload_type != scatter_pages::PAYLOAD_PAGE {
             continue;
         }
         if let Some(
