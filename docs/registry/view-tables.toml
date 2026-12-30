@@ -47,7 +47,7 @@ owner = "triplespace-projections::revision_state"
 holds = ["content"]
 erase = { rederive = "revision_state" }
 hide = "read-time"
-why = "The local graph's state after each local revision of an entity. An erasure deletes the erased revision's row and folds the entity's later states again without it (`revision_state::refold`); a read takes the viewer, who is refused a hidden revision's content."
+why = "The local graph's state after each local revision of an entity, and the text after each revision of a page. An erasure folds an entity's later states again without the erased revision (`revision_state::refold`), and empties an erased page revision's row (`revision_state::forget_at`), which every move that kept the text names instead of holding a copy (0006 A78). A read takes the viewer, who is refused a hidden revision's content, and a move's where the record it names is hidden."
 
 [[table]]
 name = "page"
@@ -55,7 +55,7 @@ owner = "triplespace-projections::pages"
 holds = ["content"]
 erase = { rederive = "pages" }
 hide = { flag = "moderation" }
-why = "A page's namespace, title and content model, from its records' operations, and where its latest revision is. An erasure of every record of the page takes the row (`pages::clear`); one revision's text cannot be erased while it is the latest. A `read` ACL on the page sets `deleted`, and every list filters by the viewer's index besides."
+why = "A page's namespace, title and content model, from its records' operations, and where its latest revision is. An erasure of every record of the page takes the row (`pages::clear`); the text the page shows cannot be erased, whatever moves and uploads follow its record. A `read` ACL on the page sets `deleted`, and every list filters by the viewer's index besides."
 
 [[table]]
 name = "page_text"

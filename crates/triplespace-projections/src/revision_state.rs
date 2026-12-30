@@ -78,7 +78,7 @@ pub async fn revision_state<C: PgClient>(
     let row = client
         .query_opt(
             "SELECT state, partition, \"offset\" FROM view.entity_revision
-             WHERE tenant = $1 AND revid = $2",
+             WHERE tenant = $1 AND revid = $2 AND state IS NOT NULL",
             &[&tenant, &i64::try_from(revid).unwrap_or(i64::MAX)],
         )
         .await
@@ -102,7 +102,8 @@ pub async fn state_at_record<C: PgClient>(
 ) -> Result<Option<(LocalState, u64)>, String> {
     let row = client
         .query_opt(
-            "SELECT state, revid FROM view.entity_revision WHERE partition = $1 AND \"offset\" = $2",
+            "SELECT state, revid FROM view.entity_revision
+             WHERE partition = $1 AND \"offset\" = $2 AND state IS NOT NULL",
             &[
                 &scatter_log_postgres::ids::partition_to_db(partition),
                 &i64::try_from(offset).unwrap_or(i64::MAX),
@@ -508,9 +509,49 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for RevisionStateProjection {
     }
 }
 
+/// The stored state of a row of `view.entity_revision`, named by the alias given, for a
+/// reader's SQL: the row's own, or for a page's move that of the record it names, which
+/// holds the text the page kept (0006 A78). `NULL` where that text is not held. A literal,
+/// so that a statement written as one can hold it.
+#[macro_export]
+macro_rules! stored_state {
+    ($alias:literal) => {
+        concat!(
+            "COALESCE(",
+            $alias,
+            ".state, (SELECT text_r.state FROM view.entity_revision text_r ",
+            "WHERE text_r.partition = ",
+            $alias,
+            ".partition AND text_r.\"offset\" = ",
+            $alias,
+            ".text_offset))"
+        )
+    };
+}
+
+/// The SQL that is true of a page's row of `view.entity_revision`, named by the alias
+/// given, whose text is hidden (the content bit of `view.activity.visibility`; 0023 §5):
+/// on the revision itself, or for a move on the record that holds its text (0006 A78).
+#[macro_export]
+macro_rules! stored_text_hidden {
+    ($alias:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM view.activity text_a WHERE text_a.partition = ",
+            $alias,
+            ".partition AND text_a.\"offset\" IN (",
+            $alias,
+            ".\"offset\", ",
+            $alias,
+            ".text_offset) AND text_a.visibility & 1 <> 0)"
+        )
+    };
+}
+
 /// Writes the text of a page's revisions as their states, for [`crate::pages`]: a page's
 /// revision is kept where an entity's is, under the page's ID (10 §3). `revisions` is the
-/// revision IDs, their offsets and their texts, in step.
+/// revision IDs, their offsets and their texts, in step. A revision whose text the record
+/// does not hold, erased or withheld by its source, has a row with no state, so that no
+/// reader takes the text before it for the page's (0006 A78).
 ///
 /// # Errors
 ///
@@ -520,7 +561,7 @@ pub(crate) async fn put_texts(
     tenant: &str,
     entity_id: &str,
     partition: i64,
-    revisions: (&[i64], &[i64], &[&[u8]]),
+    revisions: (&[i64], &[i64], &[Option<&[u8]>]),
 ) -> Result<u64, String> {
     let (revids, offsets, texts) = revisions;
     cx.execute(
@@ -534,14 +575,46 @@ pub(crate) async fn put_texts(
     .map_err(|e| sql(&e))
 }
 
-/// Deletes the state one record wrote, when an erasure takes the record's content.
+/// Writes the revision of a page's move, for [`crate::pages`]: a move keeps the page's
+/// text, and its row names the record that holds it instead of storing it again (01 §5.3;
+/// 0006 A78). What that record then loses, or has hidden, the move does too. The row
+/// before it names the record itself where it is a move's. A page with no row before the
+/// move gets none.
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn put_moved(
+    cx: &PgCx,
+    tenant: &str,
+    entity_id: &str,
+    partition: i64,
+    (revid, offset): (i64, i64),
+) -> Result<u64, String> {
+    cx.execute(
+        "INSERT INTO view.entity_revision (tenant, revid, entity_id, partition, \"offset\", text_offset)
+         SELECT $1, $2, $3, $4, $5, COALESCE(r.text_offset, r.\"offset\")
+         FROM view.entity_revision r
+         WHERE r.tenant = $1 AND r.entity_id = $3 AND r.partition = $4 AND r.\"offset\" < $5
+         ORDER BY r.\"offset\" DESC LIMIT 1
+         ON CONFLICT (tenant, revid) DO NOTHING",
+        &[&tenant, &revid, &entity_id, &partition, &offset],
+    )
+    .await
+    .map_err(|e| sql(&e))
+}
+
+/// Forgets the text one record wrote, when an erasure takes it: the row stays, with no
+/// state, as a rebuild writes it from the erased record ([`put_texts`]), and every move
+/// that kept the text names this row.
 ///
 /// # Errors
 ///
 /// The database's.
 pub(crate) async fn forget_at(cx: &PgCx, partition: i64, offset: i64) -> Result<u64, String> {
     cx.execute(
-        "DELETE FROM view.entity_revision WHERE partition = $1 AND \"offset\" = $2",
+        "UPDATE view.entity_revision SET state = NULL
+         WHERE partition = $1 AND \"offset\" = $2 AND state IS NOT NULL",
         &[&partition, &offset],
     )
     .await

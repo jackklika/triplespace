@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-25
-- **Updated:** 2026-12-28 (A77)
+- **Updated:** 2026-12-29 (A78)
 - **Author:** James Hare / Claude Opus
 
 ## Context
@@ -772,3 +772,12 @@ Replaced text: 01 §2.4, §8.1, §8.3, §8.5; 08 §8.7.
 - **Summary:** 01 §5.5 now says that erasing an upload's content destroys its bytes, as 0039 A25 and A26 built it. A61 had written that nothing frees them, the day before A25 was built, and the sentence was left. The expunge is still not built. Chapter text: 01 §5.5.
 
 Replaced text: 01 §5.5.
+
+### A78. A move keeps no copy of its page's text
+
+- **Date:** 2026-12-29
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-29; unconfirmed
+- **Change:** amends §7
+- **Summary:** The stored revision of a page's move names the record that holds the text the page kept, and what that record loses or has hidden, the move does too. Until now a move stored a second copy of the text under its own revision, and an erasure took the text of the record it named and no other. So a text erased after a move and an edit was still read by anyone at the move's revision, in the history, a parse, a comparison and an export, and a text erased after a move alone was erased from under the page, which went on showing it, though the latest text is meant to be refused. A rebuild then wrote the text before the erased one, both at the move and on the page. A hidden text was read at the move too. The review of 2026-12-29 found this. How it is fixed is Claude's, in seven calls. (1) `view.entity_revision` has a column, `text_offset`, which a move's row fills and leaves `state` empty; a constraint refuses a row with both. The other choice was to have the erasure find and empty the copies. It would have closed this case and left the next reader or act to know of the copies as well. The cost is one more read by key for a text at a move, and none for any other revision. (2) A move after a move names the record, not the move, so one step always reaches the text. (3) A revision whose text is erased, or was withheld by the source it was adopted from, has a row with neither, where it had none. A reader of the newest text therefore finds that there is none, rather than the one before. This also changes what a withheld text leaves: a page whose latest revision has one shows no text, and has no length, links, categories or redirect from the text before it, and a rollback or a revert to it is refused instead of putting back an older text. (4) The text the page shows is refused (`ts-erase-current`) by asking which record its newest stored revision reads, so any number of moves and uploads after that record leave it refused. (5) The history flags the move as it flags the record's own revision, `texthidden` with `erased` or `suppressed`, and `GET /activity` says its content is hidden. These bits are read from the record's row when the move's is, and are not written to the move's own, because the move is a log event too and hiding an event's content hides its titles, which are not the text. Showing a hidden text again therefore needs nothing more. (6) An export leaves the text out at the move for a reader who may not read it at the record. (7) The migration `0090_moved_text` repairs what was written before, without a rebuild. Each move names its record and loses its copy. A page whose text was erased from under it shows none until it is edited: its search words, links, categories and redirect from that text go, its reports are built again by the worker, its caches are purged, and the tables are queued for the vacuum. What a reader exported, or a backup took, before the migration still holds the copies; a dump holds no page. The projection of the log's feed also stopped at a move of a file's page that came after an upload, because it read the upload as a page's record when it looked for the title before the move, and it passes over it now. Not covered: a rollback or a revert still puts back a text that is hidden, and `meta=siteinfo` still takes an interface message from a page whose text is hidden, with or without a move. Chapter text: 01 §5.1, §5.3; 03 §4.2; 09 §6.3; 10 §3.2; 18 §1.3.
+
+Replaced text: 01 §5.1; 03 §4.2.

@@ -35,6 +35,8 @@ mod integrity;
 mod l1;
 #[path = "moderation/marker.rs"]
 mod marker;
+#[path = "moderation/moves.rs"]
+mod moves;
 #[path = "moderation/names.rs"]
 mod names;
 #[path = "moderation/viewer.rs"]

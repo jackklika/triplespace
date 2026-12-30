@@ -157,6 +157,10 @@ pub(crate) struct RevisionPlan {
     pub(crate) contributor: Contributor,
     pub(crate) comment: Option<String>,
     pub(crate) minor: bool,
+    /// For a page's move, the record that holds the text it kept (0006 A78).
+    pub(crate) text_offset: Option<u64>,
+    /// What this reader is not shown of it; for a move, the text it kept as well, where
+    /// the reader is not shown that of the record that holds it.
     pub(crate) withhold: Option<Withhold>,
 }
 
@@ -355,7 +359,9 @@ async fn revision_rows<C: Partitions + GenericClient>(
                 (EXTRACT(EPOCH FROM a.time) * 1000000)::bigint,
                 a.actor_key, ac.name, ac.kind, ac.raw, ac.issuer, ac.subject,
                 a.summary_op, a.summary_args, a.log_type, a.log_action, a.comment,
-                coalesce(a.minor, false), coalesce(k.parent, 0), k.total
+                coalesce(a.minor, false), coalesce(k.parent, 0), k.total,
+                (SELECT e.text_offset FROM view.entity_revision e
+                 WHERE e.partition = a.partition AND e.\"offset\" = a.\"offset\")
          FROM kept k
          JOIN view.activity a
            ON a.tenant = $1 AND a.partition = k.partition AND a.\"offset\" = k.\"offset\"
@@ -412,6 +418,9 @@ async fn revision_rows<C: Partitions + GenericClient>(
                 get(16).as_deref(),
             ),
             minor: r.get(17),
+            text_offset: r
+                .get::<_, Option<i64>>(20)
+                .and_then(|o| u64::try_from(o).ok()),
             withhold: None,
         };
         by_target
@@ -420,6 +429,30 @@ async fn revision_rows<C: Partitions + GenericClient>(
             .push(plan);
     }
     Ok(by_target)
+}
+
+/// Whether a reader is not shown the text of a page record of which this is withheld.
+fn withholds_text(withhold: Option<&Withhold>) -> bool {
+    match withhold {
+        None => false,
+        Some(Withhold::Parts(parts)) => parts.contains(&scatter_pages::TEXT_PART),
+        Some(Withhold::AllParts | Withhold::Record) => true,
+    }
+}
+
+/// What a reader is not shown of a move: what is withheld of its own record, and the text
+/// it kept where the record that holds it withholds it (0006 A78). A move has no text part
+/// of its own, and an index past a record's parts is ignored when it is redacted.
+fn with_kept_text(own: Option<Withhold>, holder: Option<&Withhold>) -> Option<Withhold> {
+    if !withholds_text(holder) || withholds_text(own.as_ref()) {
+        return own;
+    }
+    let mut parts = match own {
+        Some(Withhold::Parts(parts)) => parts,
+        _ => Vec::new(),
+    };
+    parts.push(scatter_pages::TEXT_PART);
+    Some(Withhold::Parts(parts))
 }
 
 /// Gives each talk page the revisions of its threads, in the order they were made, each
@@ -517,7 +550,7 @@ pub async fn plan<C: Partitions + GenericClient>(
     let offsets: Vec<u64> = by_target
         .values()
         .flatten()
-        .map(|r| r.offset)
+        .flat_map(|r| std::iter::once(r.offset).chain(r.text_offset))
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
@@ -528,6 +561,10 @@ pub async fn plan<C: Partitions + GenericClient>(
     for revisions in by_target.values_mut() {
         for r in revisions.iter_mut() {
             r.withhold = withhold.get(&(r.partition, r.offset)).cloned();
+            if let Some(holder) = r.text_offset {
+                r.withhold =
+                    with_kept_text(r.withhold.take(), withhold.get(&(r.partition, holder)));
+            }
         }
         // A record withheld whole is not written at all.
         revisions.retain(|r| !matches!(r.withhold, Some(Withhold::Record)));
@@ -687,15 +724,23 @@ pub async fn plan<C: Partitions + GenericClient>(
     })
 }
 
-/// The content of a revision after redaction: the text, or `None` where it is hidden.
+/// The content of a revision after redaction: the text, or `None` where it is hidden or
+/// not held. A move's is that of the record it names (0006 A78).
 pub(crate) async fn content<C: PgClient>(
     client: &C,
     page: &PagePlan,
     r: &RevisionPlan,
 ) -> Result<Option<String>, BuildError> {
+    if withholds_text(r.withhold.as_ref()) {
+        return Ok(None);
+    }
     let row = client
         .query_opt(
-            "SELECT state FROM view.entity_revision WHERE partition = $1 AND \"offset\" = $2",
+            concat!(
+                "SELECT ",
+                triplespace_projections::stored_state!("r"),
+                " FROM view.entity_revision r WHERE r.partition = $1 AND r.\"offset\" = $2"
+            ),
             &[
                 &ids::partition_to_db(r.partition),
                 &i64::try_from(r.offset).unwrap_or(i64::MAX),
@@ -703,10 +748,9 @@ pub(crate) async fn content<C: PgClient>(
         )
         .await
         .map_err(db)?;
-    let Some(row) = row else {
+    let Some(bytes) = row.and_then(|row| row.get::<_, Option<Vec<u8>>>(0)) else {
         return Ok(None);
     };
-    let bytes: Vec<u8> = row.get(0);
     Ok(Some(match &page.kind {
         Kind::Page | Kind::Talk => String::from_utf8_lossy(&bytes).into_owned(),
         Kind::Entity(id) => {

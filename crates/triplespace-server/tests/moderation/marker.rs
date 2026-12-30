@@ -1978,7 +1978,7 @@ pub(super) async fn fixtures(
 }
 
 /// A small image whose bytes no other upload has.
-fn png(fill: u8) -> Vec<u8> {
+pub(super) fn png(fill: u8) -> Vec<u8> {
     let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
     b.extend_from_slice(&[0, 0, 0, 32, 0, 0, 0, 16, 8, 6, 0, 0, 0]);
     b.extend_from_slice(&[fill; 40]);
@@ -1986,7 +1986,7 @@ fn png(fill: u8) -> Vec<u8> {
 }
 
 /// `action=upload` of `bytes` as `filename`, in a multipart body.
-async fn upload(
+pub(super) async fn upload(
     c: &mut Client,
     token: &str,
     filename: &str,
@@ -2000,6 +2000,8 @@ async fn upload(
         ("filename", filename),
         ("comment", comment),
         ("text", text),
+        // A second version of a file is an upload over one that exists.
+        ("ignorewarnings", "1"),
         ("token", token),
     ] {
         body.extend_from_slice(

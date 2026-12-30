@@ -411,6 +411,11 @@ pub struct Row {
     pub delta: Option<i32>,
     /// The visibility bitmask (0023 §5).
     pub visibility: i16,
+    /// For a page's move, the bits that say whether the text it kept can be read: those of
+    /// the record that holds the text, where its text is hidden or erased (0006 A78), and 0
+    /// otherwise. They are kept apart from the row's own, since the move is a log event
+    /// too, whose content is its titles.
+    pub text_visibility: i16,
     /// Patrolled.
     pub patrolled: bool,
     /// A log event's type.
@@ -424,6 +429,13 @@ pub struct Row {
 }
 
 impl Row {
+    /// The visibility bits of the revision's text: the row's own, and for a move those of
+    /// the record that holds the text it kept (0006 A78).
+    #[must_use]
+    pub fn text_bits(&self) -> i16 {
+        self.visibility | self.text_visibility
+    }
+
     /// The sort key, for the cursor of the next page.
     #[must_use]
     pub fn cursor(&self) -> Cursor {
@@ -651,7 +663,11 @@ fn build_in(tenant: &str, feed: &Feed, viewer: &Viewer, window: Option<&Window>)
                 a.log_type, a.log_action, a.params, a.changes,
                 ac.name, ac.kind, ac.iri, ac.status,
                 e.type, e.page_id, p.ns, p.title, t.lang, t.text, ac.raw AS actor_raw,
-                coalesce(p.latest_offset, e.local_offset) = a.\"offset\" AS top
+                coalesce(p.latest_offset, e.local_offset) = a.\"offset\" AS top,
+                CASE WHEN a.log_type = 'move' AND a.target_kind = 2 AND a.revid IS NOT NULL THEN
+                  (SELECT x.visibility FROM view.entity_revision r
+                   JOIN view.activity x ON x.partition = r.partition AND x.\"offset\" = r.text_offset
+                   WHERE r.tenant = a.tenant AND r.revid = a.revid) END AS text_visibility
          FROM view.activity a
          LEFT JOIN LATERAL (
            SELECT x.name, x.kind, x.iri, x.status, x.raw FROM view.actor x
@@ -918,6 +934,18 @@ fn build_in(tenant: &str, feed: &Feed, viewer: &Viewer, window: Option<&Window>)
     Built { sql, params }
 }
 
+/// Of the visibility bits of the record that holds a move's text, those about the text:
+/// none while it can be read.
+fn of_text(bits: Option<i16>) -> i16 {
+    use crate::activity::erased;
+    use crate::moderation::bits;
+    let of = bits.unwrap_or(0);
+    if of & bits::CONTENT == 0 {
+        return 0;
+    }
+    of & (bits::CONTENT | bits::SUPPRESSED | erased::CONTENT)
+}
+
 fn row_of(r: &tokio_postgres::Row) -> Result<Row, String> {
     let u = |v: Option<i64>| -> Result<Option<u64>, String> {
         v.map(|n| from_db(n).map_err(|e| e.to_string())).transpose()
@@ -988,6 +1016,7 @@ fn row_of(r: &tokio_postgres::Row) -> Result<Row, String> {
         size: r.get(21),
         delta: r.get(22),
         visibility: r.get(23),
+        text_visibility: of_text(r.get("text_visibility")),
         patrolled: r.get(24),
         log_type: r.get(25),
         log_action: r.get(26),

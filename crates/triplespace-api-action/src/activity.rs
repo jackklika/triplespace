@@ -653,7 +653,9 @@ pub fn ts_row(tenant: &Tenant, namespaces: &scatter_titles::Namespaces, row: &Ro
         m.insert("log".into(), Value::Object(l));
     }
     let mut vis = Vec::new();
-    if row.visibility & visibility::CONTENT != 0 {
+    // A move whose text is hidden with the record that holds it (0006 A78) says so as the
+    // revision does; its event, below `log`, keeps its titles.
+    if row.text_bits() & visibility::CONTENT != 0 {
         vis.push("content");
     }
     if hidden_comment {
@@ -662,7 +664,7 @@ pub fn ts_row(tenant: &Tenant, namespaces: &scatter_titles::Namespaces, row: &Ro
     if hidden_user {
         vis.push("user");
     }
-    if row.visibility & visibility::SUPPRESSED != 0 {
+    if row.text_bits() & visibility::SUPPRESSED != 0 {
         vis.push("suppressed");
     }
     m.insert("visibility".into(), json!(vis));
@@ -757,6 +759,7 @@ mod tests {
             size: Some(400),
             delta: Some(20),
             visibility: 0,
+            text_visibility: 0,
             patrolled: false,
             log_type: None,
             log_action: None,
