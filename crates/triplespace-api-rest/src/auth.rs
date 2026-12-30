@@ -18,6 +18,8 @@
 //!   `303` to the provider, which returns to the callback above.
 //! - `DELETE /account/links/{target}?token=…`: unlinks, by erasing the link's record.
 //!
+//! The last two are counted in the `link` rate class, each as one act (07 §6.2).
+//!
 //! Every answer is `no-store`.
 
 use std::collections::BTreeMap;
@@ -37,6 +39,7 @@ use triplespace_api_action::auth::{Caller, set_cookie};
 use triplespace_api_action::external::{self, Conclusion, Scope};
 use triplespace_api_action::forwarded::Origin;
 use triplespace_api_action::http_cache::{self, Class};
+use triplespace_api_action::rate;
 use triplespace_api_action::tenant::{self, Tenant};
 use triplespace_api_action::{QUERY, TITLE_SEGMENT};
 use triplespace_api_ingest::links;
@@ -202,6 +205,23 @@ pub async fn link_start(
     .await
 }
 
+/// Counts one act of the `link` class by the caller, who holds an account, or answers
+/// `429` with `Retry-After` (07 §6.2, §6.3). A removal is an erasure, with a record, a
+/// purge and a `VACUUM` of its own, so it is counted as making the link was (0126 A74).
+async fn charge_link(app: &App, tenant: &Tenant, caller: &Caller) -> Result<(), Response> {
+    let Err(wait) = rate::charge(app, rate::LINK, &tenant.slug, caller, None, 1).await else {
+        return Ok(());
+    };
+    let mut r = error(
+        StatusCode::TOO_MANY_REQUESTS,
+        "ratelimited",
+        "too many links made or removed: wait and try again",
+    );
+    r.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(wait));
+    Err(r)
+}
+
 /// Begins a flow in the caller's session, checking the token its purpose takes.
 async fn begin(
     app: &App,
@@ -229,6 +249,11 @@ async fn begin(
         && (caller.identity.actor_key.is_none() || caller.identity.operator.is_some())
     {
         return refused(purpose, "ts-oauth-state", returnto.as_deref());
+    }
+    if purpose == Purpose::AccountLink
+        && let Err(r) = charge_link(app, tenant, caller).await
+    {
+        return r;
     }
     let scope = Scope {
         app,
@@ -556,6 +581,9 @@ pub async fn unlink(
         .map(|t| serde_json::Map::from_iter([("token".to_string(), Value::String(t.clone()))]))
         .unwrap_or_default();
     if let Err(r) = crate::settings::check_token(&app, &caller, &headers, &token) {
+        return r;
+    }
+    if let Err(r) = charge_link(&app, &tenant, &caller).await {
         return r;
     }
     let none = || {

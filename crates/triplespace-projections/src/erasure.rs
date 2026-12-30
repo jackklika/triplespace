@@ -59,7 +59,7 @@ use triplespace_cache_control::{Subject, Tag, tags_of};
 use triplespace_db::stores::Part;
 
 use crate::backend::PgCx;
-use crate::common::{PAYLOAD_CHANGESET, content, to_jsonb};
+use crate::common::{PAYLOAD_CHANGESET, PAYLOAD_LOGEVENT, content, to_jsonb};
 
 /// The payload type of an `erase` record (payloads.md §6).
 pub const PAYLOAD: &str = "scatter:v0/erase";
@@ -329,6 +329,98 @@ pub struct Erasure<'a> {
     /// The entity each header key among the targets names (`entities_named`): an erased
     /// change set says what it was about in its key alone.
     pub entities: BTreeMap<String, EntityId>,
+    /// What of the tenant's may hold what went, beside what the targets were about.
+    pub reach: Reach,
+}
+
+/// What of its tenant's may hold what an erasure took where nothing the erasure changed
+/// is named (03 §9.10): what [`dispatch`] reaches as a whole, since no tag, generation or
+/// row says which of it does. It is read from what the erased record is, never from who
+/// asked for the erasure or by which route, so a record erased by its holder reaches what
+/// the same record erased by an oversighter does. A record of a kind no arm of
+/// [`Reach::of`] names reaches everything, until its arm says what cannot hold it.
+///
+/// 0126 §2 (A54, A55, A74).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Reach {
+    /// The answers that carry the tenant's tag and no narrower one that is queued: a list
+    /// or a feed, the RDF of another item, the render of a page that shows a label. With
+    /// them the `ETag`s readers keep and the texts of the work queue's errors.
+    pub answers: bool,
+    /// The kept files of finished export jobs (03 §9.9).
+    pub exports: bool,
+    /// What came in and is not written yet: the file an import job was submitted with,
+    /// and the lines a source's follower refused today (03 §9.9).
+    pub incoming: bool,
+}
+
+impl Reach {
+    /// Everything.
+    pub const ALL: Self = Self {
+        answers: true,
+        exports: true,
+        incoming: true,
+    };
+    /// Nothing: only what the record was about.
+    pub const NONE: Self = Self {
+        answers: false,
+        exports: false,
+        incoming: false,
+    };
+
+    /// What may hold a part of `record`, a record of a partition that no export reads
+    /// where `private`.
+    #[must_use]
+    pub fn of(record: &Record, private: bool) -> Self {
+        use crate::actors::payload;
+        match record.header().payload_type.as_str() {
+            // An account's public link shows on its profile and on the holder's own page,
+            // which nothing stores for anybody; it is in no list, no feed and no RDF, an
+            // export writes no link and an import reads none.
+            payload::LINK => Self::NONE,
+            // A surrogate's raw value, whatever its partition: a history and a feed name
+            // the actor, an export writes it as the contributor of its revisions, and a
+            // waiting import's file holds it (0126 A61).
+            payload::ACTOR => Self::ALL,
+            // The logins and the accounts are the instance's, and in no answer (0126 A30).
+            _ if private => Self::NONE,
+            // A setting: the site's name is in every answer's head and in an export's
+            // `<siteinfo>`. An import takes no setting from its file, and a follower's
+            // refusal is about an entity.
+            scatter_log::registry::PAYLOAD_CONFIG => Self {
+                incoming: false,
+                ..Self::ALL
+            },
+            // An event of the log, which an export does not write. Where its content went,
+            // it may have been the lines a job refused, which are the lines of its file or
+            // of the source a follower reads: what a job's event was, its key says once its
+            // content is gone.
+            PAYLOAD_LOGEVENT => Self {
+                answers: true,
+                exports: false,
+                incoming: record.body().content().is_erased()
+                    && crate::jobs::job_of(record).is_some(),
+            },
+            // A membership, a block, an ACL or a signing key loses its comment alone
+            // (0126 A29), which the log and the feeds show.
+            payload::MEMBERSHIP | payload::BLOCK | payload::ACL | payload::KEY => Self {
+                answers: true,
+                ..Self::NONE
+            },
+            // What an entity, a page, a thread or a file said, and any kind added since.
+            _ => Self::ALL,
+        }
+    }
+
+    /// What either reaches.
+    #[must_use]
+    fn and(self, other: Self) -> Self {
+        Self {
+            answers: self.answers || other.answers,
+            exports: self.exports || other.exports,
+            incoming: self.incoming || other.incoming,
+        }
+    }
 }
 
 impl Erasure<'_> {
@@ -1033,7 +1125,9 @@ mod run {
         if e.targets.iter().any(named) {
             crate::reports::unname_queued(cx, e.tenant).await?;
         }
-        crate::backend::forget_errors(cx, e.tenant).await?;
+        if e.reach.answers {
+            crate::backend::forget_errors(cx, e.tenant).await?;
+        }
         crate::reports::recompute(cx, e.tenant, &changed.reported).await
     }
 }
@@ -1046,8 +1140,9 @@ mod run {
 /// changed: the generation of every subject bumped and its tags queued, each record's
 /// own among them, so that L1 deletes the record's `d:` keys by it and the erased bytes
 /// leave memory rather than wait out the TTL (03 §9.6 items 1 to 3; 0014 §5); the
-/// tenant's own tag queued and its L0 epoch moved, for what no subject's tag or generation
-/// names (`reach_the_tenant`; 0126 A54, A55); an entity's public form queued for the
+/// tenant's own tag queued and its L0 epoch moved, its kept exports void and what came in
+/// and waits taken, each where it may hold what went ([`Reach`]; `reach_the_tenant`; 0126
+/// A54, A55, A74); an entity's public form queued for the
 /// update stream (item 6); and the tables this unit of work left old row versions in
 /// queued for the erasure worker's `VACUUM` (`crate::vacuum`; 01 §5.2). The handlers of
 /// the crates above this one that are due are named in the result, for the entry point to
@@ -1077,6 +1172,15 @@ pub async fn dispatch(
         }
     }
     let entities = entities_named(cx, &targets).await?;
+    let private = scatter_log_postgres::registry::describe(&*cx, partition)
+        .await
+        .map_err(|e| crate::common::describe(&e))?
+        .is_some_and(|p| p.export == "private");
+    let reach = targets
+        .iter()
+        .map(|r| Reach::of(r, private))
+        .reduce(Reach::and)
+        .unwrap_or(Reach::ALL);
     let erasure = Erasure {
         tenant,
         partition,
@@ -1084,6 +1188,7 @@ pub async fn dispatch(
         gone,
         targets,
         entities,
+        reach,
     };
     let mut changed = Changed::default();
     // What the answers that showed each target are about, read before any handler runs,
@@ -1139,29 +1244,22 @@ pub async fn dispatch(
     // What the erasure took may stand where nothing it changed is named: in the RDF of
     // another item or the render of a page that shows an erased label, in a list or a feed,
     // which carries its tenant's tag alone, in an export's kept file, and behind an `ETag` a
-    // reader keeps. A partition no export reads (`export = "private"`: the logins, the
-    // accounts) is in none of them: a login is the instance's, and erasing one would
-    // otherwise take every tenant's files for a record none of them holds (0126 A30). A
-    // surrogate's raw value is the one thing of such a partition that they hold: a history,
-    // a feed and a list of changes name the actor under their subjects' tags and the
-    // tenant's, an export writes it as the contributor of its revisions, and a waiting
-    // import's file holds it (0126 A61).
+    // reader keeps. Which of them can hold it follows from what the record was ([`Reach`]):
+    // one that none holds costs the tenant nothing, so that an account that removes its
+    // own links does not keep the tenant's caches empty (0126 A74).
     tags.extend(changed.actors.iter().cloned().map(Tag::Actor));
-    let exported = !changed.actors.is_empty()
-        || scatter_log_postgres::registry::describe(&*cx, partition)
-            .await
-            .map_err(|e| crate::common::describe(&e))?
-            .is_none_or(|p| p.export != "private");
     // A mirror's takedown is in the partition of no tenant, and every tenant serves what it
     // took: [`rederive_mirror`] reaches each.
-    if exported && !tenant.is_empty() {
+    if reach.answers && !tenant.is_empty() {
         reach_the_tenant(cx, tenant, &mut tags).await?;
     }
     queue(cx, tenant, &tags, partition, erase_offset).await?;
     // An export job's kept file is rewritten by none of the above: the erasure takes the
     // tenant's kept files with it, here, in its unit of work (03 §9.9; 0126 A20, A25).
-    if exported {
+    if reach.exports {
         crate::export_epoch::void(cx, tenant).await?;
+    }
+    if reach.incoming {
         // Nor is the file a job was submitted with, claimed or not, which a run of the
         // job would write from again (0126 A38, A48).
         crate::jobs::take_files(cx, tenant).await?;
@@ -1474,6 +1572,7 @@ pub(crate) mod tests {
             gone: None,
             targets,
             entities,
+            reach: Reach::ALL,
         }
     }
 
@@ -1547,6 +1646,56 @@ pub(crate) mod tests {
         for h in handlers().filter(|h| h.rederive.is_some()) {
             assert!(called.contains(&h.name), "{} is never called", h.name);
         }
+    }
+
+    // 03 §9.10; 0126 A74: what an erased record reaches beside what it was about follows
+    // from what the record is: a link nothing, whatever its partition; what an act's
+    // record can lose, the answers that show it; and what an entity, a page or an unknown
+    // kind of record said, everything.
+    #[test]
+    fn what_an_erasure_reaches_follows_from_what_the_record_is() {
+        use crate::actors::payload;
+        let of = |payload: &str, erased: &[usize]| Reach::of(&target(payload, None, erased), false);
+        let all = [CONTENT, COMMENT, ATTESTATION];
+        assert_eq!(of(payload::LINK, &all), Reach::NONE);
+        for said in [
+            PAYLOAD_CHANGESET,
+            scatter_pages::PAYLOAD_PAGE,
+            scatter_threads::PAYLOAD_THREAD,
+            crate::files::PAYLOAD,
+            payload::ACTOR,
+            "scatter:v0/not-yet",
+        ] {
+            assert_eq!(of(said, &[COMMENT]), Reach::ALL, "{said}");
+        }
+        let (answers, exports) = (true, false);
+        for act in [
+            payload::MEMBERSHIP,
+            payload::BLOCK,
+            payload::ACL,
+            payload::KEY,
+            PAYLOAD_LOGEVENT,
+        ] {
+            let incoming = false;
+            let reach = Reach {
+                answers,
+                exports,
+                incoming,
+            };
+            assert_eq!(of(act, &[COMMENT]), reach, "{act}");
+        }
+        // The lines a job refused are its file's, and a job's event is under its number.
+        assert!(!of(PAYLOAD_LOGEVENT, &[CONTENT]).incoming);
+        let refused = target(PAYLOAD_LOGEVENT, Some("17"), &[CONTENT]);
+        assert!(Reach::of(&refused, false).incoming);
+        // A setting is in an export's head and in no import.
+        let setting = of(scatter_log::registry::PAYLOAD_CONFIG, &[CONTENT]);
+        assert!(setting.answers && setting.exports && !setting.incoming);
+        // A record of a partition nothing reads reaches nothing, but a surrogate's.
+        let private = |payload: &str| Reach::of(&target(payload, None, &all), true);
+        assert_eq!(private("scatter:v0/login"), Reach::NONE);
+        assert_eq!(private(payload::ACTOR), Reach::ALL);
+        assert_eq!(Reach::NONE.and(setting), setting);
     }
 
     // 0126 §2 (A4): a key an erasure queued before it composed in its own unit of work

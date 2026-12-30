@@ -280,6 +280,10 @@ pub fn read_key(tenant: &str, caller: &Caller, client: Option<IpAddr>) -> Option
 /// The class of expansions a client asks for directly, and of purges (07 §6.2).
 pub const PARSE: &str = "parse";
 
+/// The class of making a link and of removing one, an account's public links among them
+/// (07 §6.2; 0126 A74).
+pub const LINK: &str = "link";
+
 /// The share of the `read` limit an authenticated caller's reads are counted in process
 /// before each is also counted in Valkey: a quarter (0024 A16; 0119 A3).
 const LAZY_SHARE: u64 = 4;

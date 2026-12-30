@@ -342,7 +342,7 @@ As built: `triplespace logins delete <name>` deletes a login (`accounts::delete_
 
 ### 3.1 Linking is opt-in
 
-*Sources: [0007](../decisions/0007-actor-identity.md) §7; [0122](../decisions/0122-credential-registries.md) §4, A5.*
+*Sources: [0007](../decisions/0007-actor-identity.md) §7; [0122](../decisions/0122-credential-registries.md) §4, A5; [0024](../decisions/0024-subsidiary-accounts.md) A40; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A74.*
 
 A user can **link** their local account to a foreign account they control, so that their attribution carries across sources. Nothing links accounts except the user's own request. The one link made without a separate request is a tenant account's link to the farm account it was created from, by the consent given once at farm signup ([0028](../decisions/0028-tenancy-policy.md) §2).
 
@@ -391,7 +391,7 @@ The first form holds the foreign account's actor key. The second, with no `forei
 - **A link is made through a binding.** An identity that signs in to another login is refused (`ts-oauth-bound-elsewhere`): the account is that person's to link. One that signs in to no login becomes a sign-in method of the holder's login in the same act, since the binding is what keeps the central ID and what a later login refreshes the link from; under strict names, where a login holds one identity (§2.10), it is refused (`ts-strict-identity`). Since a subject is bound to one login and a login has one account on a tenant, a foreign account is linked to at most one local account; a row that says otherwise is refused (`ts-link-taken`).
 - **Anyone reads an account's links at `GET /actor/{key}`,** its public profile ([18](18-api.md) §3.2), in the shape `GET /account` gives the holder: the target, the issuer and its label, the username and display name, and the account's page. The profile carries nothing private. Where the account's name is hidden from the reader ([09](09-security-and-moderation.md) §6.3) it answers `actor-not-found`, as for an account that does not exist, since a link would name the person the hide was meant to cover; an operator or a bot whose name is hidden is left out of another account's profile.
 - **One live record stands for a link.** When the profile gives another username or display name, at the holder's next login with that provider or the next time they link it, the link's record is erased and written again, never amended by a second record: unlinking then erases all there is, and no history keeps a name the holder has dropped. A link by name moves to the new username the same way.
-- **Unlinking.** `DELETE /account/links/{target}`, where the target is the link's as `GET /account` lists it: the foreign actor key, or `{issuer}:{username}` for a link by name. It erases the record as above and leaves the sign-in method.
+- **Unlinking.** `DELETE /account/links/{target}`, where the target is the link's as `GET /account` lists it: the foreign actor key, or `{issuer}:{username}` for a link by name. It erases the record as above and leaves the sign-in method. The erasure reaches the link's own record and no answer of the wiki's, since none but the two that are kept nowhere shows a link ([03](03-storage-caches-and-search.md) §9.10), and it is counted in the `link` rate class as making a link is (§6.2): over the limit both answer `429` with `Retry-After`.
 
 **Actor links are not identity clusters.** [0004](../decisions/0004-identity-clusters-and-equivalence.md) clusters content entities and rewrites them to a canonical ID ([04](04-entities-and-identifiers.md)). Actor links do neither:
 
@@ -587,14 +587,14 @@ A request made with an OAuth token is limited as the **subsidiary** is limited: 
 
 ### 6.2 The class catalogue
 
-*Sources: [0024](../decisions/0024-subsidiary-accounts.md) §5; [0025](../decisions/0025-oauth-server.md) §6; [0027](../decisions/0027-preferences-and-portability.md) §3; [0039](../decisions/0039-files-and-media.md) §15; [0042](../decisions/0042-template-expansion-and-parsoid.md) §16; [0053](../decisions/0053-mirrored-pages.md) §11; [0054](../decisions/0054-forking-a-mirrored-page.md) §8; [0075](../decisions/0075-mcp-server.md) §5; [0083](../decisions/0083-write-path-in-three-tiers.md) §1; [0087](../decisions/0087-account-registration-and-challenges.md) §4; [0100](../decisions/0100-email-addresses-and-verification-codes.md) §2.*
+*Sources: [0024](../decisions/0024-subsidiary-accounts.md) §5, A40; [0025](../decisions/0025-oauth-server.md) §6; [0027](../decisions/0027-preferences-and-portability.md) §3; [0039](../decisions/0039-files-and-media.md) §15; [0042](../decisions/0042-template-expansion-and-parsoid.md) §16; [0053](../decisions/0053-mirrored-pages.md) §11; [0054](../decisions/0054-forking-a-mirrored-page.md) §8; [0075](../decisions/0075-mcp-server.md) §5; [0083](../decisions/0083-write-path-in-three-tiers.md) §1; [0087](../decisions/0087-account-registration-and-challenges.md) §4; [0100](../decisions/0100-email-addresses-and-verification-codes.md) §2.*
 
 | Class | Counts | Default (`user` / `bot`) |
 |---|---|---|
 | `edit` | Local change sets and page and thread records | 90 / 3,000 per minute |
 | `create` | New entities, pages and threads | 30 / 1,000 per minute |
 | `move` | Page and thread renames and moves | 8 / 100 per minute |
-| `link` | `same-as`, `different-from`, `equivalent-property` | 30 / 1,000 per minute |
+| `link` | `same-as`, `different-from`, `equivalent-property`; an account's public links, each begun and each removed (§3.1; [0024](../decisions/0024-subsidiary-accounts.md) A40) | 30 / 1,000 per minute |
 | `job` | Bulk-job submissions ([0002](../decisions/0002-source-graphs-and-mass-ingest.md) §8.1); an administrator starts a Nuke or a job revert through a subsidiary they operate (§4.1) | 0 / 10 per hour |
 | `read` | API requests of any kind, by key or session; token refreshes, against the subsidiary ([0025](../decisions/0025-oauth-server.md) §6); every MCP tool call ([0075](../decisions/0075-mcp-server.md) §5). Counted for authenticated principals only once a per-process count passes a fraction of the limit, and never for a response served from L0 or L1 (§6.3) | 5,000 / 50,000 per minute |
 | `stream`, `atom` | Open streams and Atom fetches ([0020](../decisions/0020-change-feeds.md) §4) | 5 / 20 concurrent; 60 / 600 per hour |

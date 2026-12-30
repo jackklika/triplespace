@@ -311,7 +311,7 @@ pub fn carries_rejects(record: &Record) -> bool {
 
 /// The job a log event with no content is about: its key, which is all an erased event
 /// keeps of its job.
-fn job_of(record: &Record) -> Option<i64> {
+pub(crate) fn job_of(record: &Record) -> Option<i64> {
     record
         .header()
         .key

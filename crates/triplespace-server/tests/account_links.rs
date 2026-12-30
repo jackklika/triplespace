@@ -139,6 +139,7 @@ struct Browser {
 struct Reply {
     status: StatusCode,
     location: Option<String>,
+    retry_after: Option<String>,
     body: Value,
 }
 
@@ -186,12 +187,17 @@ impl Browser {
             .headers()
             .get(header::LOCATION)
             .map(|v| v.to_str().unwrap().to_string());
+        let retry_after = response
+            .headers()
+            .get(header::RETRY_AFTER)
+            .map(|v| v.to_str().unwrap().to_string());
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         let body = serde_json::from_slice(&bytes)
             .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
         Reply {
             status,
             location,
+            retry_after,
             body,
         }
     }
@@ -304,7 +310,11 @@ impl Browser {
         let query = token.map_or_else(String::new, |t| format!("?token={}", enc(t)));
         self.send(
             "DELETE",
-            &format!("{REST}/account/links/{}{query}", enc(target)),
+            // `enc` writes a space as a form does, which a path does not read.
+            &format!(
+                "{REST}/account/links/{}{query}",
+                enc(target).replace('+', "%20")
+            ),
             None,
             None,
         )
@@ -341,6 +351,122 @@ async fn records(db: &tokio_postgres::Client) -> i64 {
     .await
     .unwrap()
     .get(0)
+}
+
+/// What the removal of a link leaves alone (0126 A74): the caches of the whole tenant, the
+/// file of somebody else's waiting import job, the tenant's kept export files and the
+/// lines a follower refused, none of which can hold a link.
+struct Kept {
+    /// The newest row of the purge queue.
+    purge: i64,
+    /// The tenant's L0 epoch.
+    l0: i64,
+    /// The tenant's export epoch.
+    exports: u64,
+}
+
+impl Kept {
+    /// Puts a waiting import job of another account's and a follower's open refusals
+    /// beside what the tenant has, and marks where it stands.
+    async fn beside(pool: &triplespace_db::pool::Pools) -> Self {
+        let views = pool.server.get().await.unwrap();
+        views
+            .execute(
+                "INSERT INTO ops.job_queue (tenant, job_id, partition, kind, params, payload, actor_key)
+                 SELECT $1, 900001, partition, 'import', '{}', 'the file', 'local:1'
+                   FROM log.partition WHERE tenant = $1 AND name = 'pages'",
+                &[&TENANT],
+            )
+            .await
+            .unwrap();
+        views
+            .execute(
+                "INSERT INTO ops.repo_cursor (tenant, kind, name, job)
+                 VALUES ($1, 'source', 'lb', '{\"open\": {\"rejects\": [\"refused\"]}}')",
+                &[&TENANT],
+            )
+            .await
+            .unwrap();
+        let purge = views
+            .query_one("SELECT coalesce(max(id), 0) FROM ops.purge", &[])
+            .await
+            .unwrap()
+            .get(0);
+        Self {
+            purge,
+            l0: triplespace_projections::common::l0_epoch(&**views, TENANT)
+                .await
+                .unwrap(),
+            exports: triplespace_projections::export_epoch::current(&**views, TENANT)
+                .await
+                .unwrap(),
+        }
+    }
+
+    /// Asserts that all of it stands, and takes away what [`Kept::beside`] put there.
+    async fn stands(self, pool: &triplespace_db::pool::Pools, when: &str) {
+        let views = pool.server.get().await.unwrap();
+        let tags: Vec<String> = views
+            .query(
+                "SELECT DISTINCT tag FROM ops.purge WHERE id > $1 ORDER BY tag",
+                &[&self.purge],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        let l0 = triplespace_projections::common::l0_epoch(&**views, TENANT)
+            .await
+            .unwrap();
+        let exports = triplespace_projections::export_epoch::current(&**views, TENANT)
+            .await
+            .unwrap();
+        let file: bool = views
+            .query_one(
+                "SELECT payload IS NOT NULL FROM ops.job_queue WHERE tenant = $1 AND job_id = 900001",
+                &[&TENANT],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let refused: String = views
+            .query_one(
+                "SELECT job::text FROM ops.repo_cursor WHERE tenant = $1 AND name = 'lb'",
+                &[&TENANT],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(
+            json!({
+                "tags beside the link's own record's": tags
+                    .iter()
+                    .filter(|t| !t.starts_with("record:"))
+                    .collect::<Vec<_>>(),
+                "the link's own record's": tags.iter().any(|t| t.starts_with("record:")),
+                "the tenant's stored answers are still current": l0 == self.l0,
+                "kept exports are still served": exports == self.exports,
+                "another's import job keeps its file": file,
+                "a follower keeps what it refused": refused.contains("refused"),
+            }),
+            json!({
+                "tags beside the link's own record's": [],
+                "the link's own record's": true,
+                "the tenant's stored answers are still current": true,
+                "kept exports are still served": true,
+                "another's import job keeps its file": true,
+                "a follower keeps what it refused": true,
+            }),
+            "{when}"
+        );
+        for gone in [
+            "DELETE FROM ops.job_queue WHERE tenant = $1 AND job_id = 900001",
+            "DELETE FROM ops.repo_cursor WHERE tenant = $1 AND name = 'lb'",
+        ] {
+            views.execute(gone, &[&TENANT]).await.unwrap();
+        }
+    }
 }
 
 fn codes_of(account: &Value, field: &str) -> Vec<String> {
@@ -666,9 +792,11 @@ async fn account_links() {
     let r = carol.unlink("github:583231", Some(&carols)).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
     let token = bob2.token("csrf").await;
+    let kept = Kept::beside(&pool).await;
     let r = bob2.unlink("github:583231", Some(&token)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(r.body, json!({"unlinked": "github:583231"}));
+    kept.stands(&pool, "after the unlink").await;
     // 0126 §2; 03 §9.10: a link is erased through the path an edit's erasure takes, so
     // the erased record's tag is queued for the caches and its table for the VACUUM.
     let views = pool.server.get().await.unwrap();
@@ -1231,5 +1359,54 @@ async fn account_links() {
         "the registry's log is not a published partition: {}",
         r.body
     );
+
+    // 07 §6.2; 0126 A74: making a link and removing one are both counted in the `link`
+    // class, over the limit both are refused with how long to wait, and a refused removal
+    // removes nothing. A request without the session's token is not counted.
+    let few = App::with_upstream(
+        pool.clone(),
+        secret.clone(),
+        ServerConfig {
+            mode: Mode::Production,
+            trusted_proxies: vec![],
+            dev_tenant: None,
+            farm: triplespace_cli::common::farm_at(&database).await.unwrap(),
+            auth_base: None,
+            generator: "Triplespace test".into(),
+            version: None,
+        },
+        fake.clone(),
+    )
+    .unwrap();
+    let mut limits = scatter_actors::ratelimit::RateLimitPolicy::defaults();
+    // The one row of the class: the most permissive of a caller's groups applies, and
+    // everyone is of `universe`.
+    let two = scatter_actors::ratelimit::Limit::per_hour(2);
+    limits
+        .rows
+        .insert("link".into(), [("user".to_string(), two)].into());
+    assert!(few.set_rate_limits(limits));
+    dana.router = router_with(few, triplespace_api_rest::routes());
+    let held = dana.account().await["links"].clone();
+    let target = held[0]["target"].as_str().unwrap().to_string();
+    for _ in 0..3 {
+        let r = dana.unlink(&target, Some("wrong")).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    }
+    let token = dana.token("csrf").await;
+    let r = dana.link_start("github", &token).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    let r = dana.unlink("github:1", Some(&token)).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    for r in [
+        dana.unlink(&target, Some(&token)).await,
+        dana.link_start("github", &token).await,
+    ] {
+        assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.body);
+        assert_eq!(r.body["code"], "ratelimited", "{}", r.body);
+        let wait: u64 = r.retry_after.as_deref().unwrap().parse().unwrap();
+        assert!((1..=3600).contains(&wait), "{wait}");
+    }
+    assert_eq!(dana.account().await["links"], held, "nothing was removed");
     let _ = std::fs::remove_dir_all(&dir);
 }
