@@ -694,8 +694,9 @@ pub struct TextSearch<'a> {
 /// The pages this viewer may read that match a search, by their words and by their title
 /// (03 §11.2): an exact title first, then a title that begins with the text, then by
 /// rank. A page whose latest text is hidden (0023 §5) is found by the words of its title
-/// alone (weight A of its row), and no text is read for it. That text is the one its
-/// indexed words are of: a move's or an upload's page keeps an earlier record's (0006 A78).
+/// alone, the only ones its row has (0126 A69), and no text is read for it. That text is
+/// the one its indexed words are of: a move's or an upload's page keeps an earlier record's
+/// (0006 A78).
 ///
 /// # Errors
 ///
@@ -730,9 +731,7 @@ pub async fn text_hits<C: PgClient>(
                    AND ",
                 crate::page_visible!("p", "$10", "$4"),
                 "
-                   AND (($8 AND x.tsv @@ q
-                         AND (h.text_hidden IS NOT TRUE OR ts_filter(x.tsv, '{a}') @@ q))
-                        OR ($9 AND lower(p.title) LIKE $5))
+                   AND (($8 AND x.tsv @@ q) OR ($9 AND lower(p.title) LIKE $5))
                  ORDER BY (lower(p.title) = $6) DESC, (lower(p.title) LIKE $5) DESC,
                           ts_rank('{0.1, 0.1, 0.1, 1.0}', x.tsv, q) DESC NULLS LAST,
                           p.ns, p.title COLLATE \"C\"

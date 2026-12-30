@@ -530,7 +530,8 @@ macro_rules! handlers {
 // tables, before the entities they joined are folded, their cursors set back and their
 // rows composed; a page's rows; and the stored reports last, from the keys the others
 // left. A hiding calls the handlers of one step at a time, in this order too: at the
-// registry step what the ACL's targets project, then the reports.
+// registry step what the ACL's targets project, then the reports; at the sources step the
+// flags, then the rows of a page, which ask them.
 handlers! {
     activity: true, false;
     actors: true, false;
@@ -542,10 +543,10 @@ handlers! {
     revision_state: true, false;
     sources: true, false;
     entities: true, false;
-    pages: true, false;
+    moderation: false, Sources;
+    pages: true, Sources;
     inverse: false, Registry;
     reports: true, Registry;
-    moderation: false, Sources;
 }
 
 /// The handlers of the crates above this one, which own what they rewrite: the accounts

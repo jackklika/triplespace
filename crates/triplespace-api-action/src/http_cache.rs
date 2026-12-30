@@ -3,9 +3,9 @@
 //! - A `GET` answered for a request without credentials (no session, no bearer), with no
 //!   `Set-Cookie` and no error, is the public form, and is sent `public` with
 //!   `s-maxage=60`: a proxy keeps it for a minute and a client revalidates every time.
-//! - A response no purge, erasure or moderation can change (`meta=siteinfo` alone) is
-//!   [`Class::Stable`]: it also carries `max-age`, so the web tier may reuse it without
-//!   revalidating (0057 §5).
+//! - A response no purge, erasure or moderation can change (`meta=siteinfo` alone, on a
+//!   wiki that overrides no message) is [`Class::Stable`]: it also carries `max-age`, so
+//!   the web tier may reuse it without revalidating (0057 §5; 0126 A68).
 //! - Everything else is `private, no-cache`, which [`private_unless_said`] also gives any
 //!   response that says nothing of its caching, such as an extractor's refusal.
 //!

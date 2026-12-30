@@ -3,7 +3,9 @@
 //! them beside the messages the build ships.
 //!
 //! The instance's pages are the primary tenant's (0046); a wiki's own page for the same
-//! key and language replaces the instance's. Only pages anyone may read count (0095 §5).
+//! key and language replaces the instance's. Only pages anyone may read count (0095 §5),
+//! by the text they show: one whose text is hidden overrides nothing (0126 A68). Nothing
+//! here is kept from one request to the next.
 
 use std::collections::BTreeMap;
 

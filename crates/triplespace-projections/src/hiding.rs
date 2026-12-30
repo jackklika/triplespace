@@ -18,7 +18,7 @@
 //! out of the stream in the same unit of work, so that no reader is answered with it for
 //! the worker's lag (0126 A51).
 //!
-//! implements 0126 §2 (A66)
+//! implements 0126 §2 (A69)
 
 use std::collections::BTreeSet;
 
@@ -115,6 +115,9 @@ pub struct Shown {
     /// Whether everything under the tenant may have changed, so that its visibility
     /// epoch moves in place of each subject's generation (03 §9.6).
     pub epoch: bool,
+    /// The other tenants whose answers held what was hidden: each one's own tag is queued
+    /// as its own, and its L0 epoch moves, under which its L1 keeps the posts it drew.
+    pub others: Vec<String>,
     /// Whether the update stream begins a new epoch, in place of taking each entity
     /// (0118 A11).
     pub refill: bool,
@@ -210,6 +213,11 @@ pub async fn dispatch(cx: &PgCx, step: Step, hiding: &Hiding<'_>) -> Result<Show
     let mut tags = shown.tags.clone();
     tags.extend(tags_of(&shown.subjects));
     crate::moderation::queue_acl_purges(cx, hiding.tenant, &tags, hiding.record).await?;
+    for other in &shown.others {
+        crate::common::bump_l0_epoch(cx, other).await?;
+        let tag = [Tag::Tenant(other.clone())];
+        crate::moderation::queue_acl_purges(cx, other, &tag, hiding.record).await?;
+    }
     Ok(shown)
 }
 
@@ -217,6 +225,7 @@ pub async fn dispatch(cx: &PgCx, step: Step, hiding: &Hiding<'_>) -> Result<Show
 /// [`crate::erasure`] fails to compile when one it gives a step has no function here.
 pub(crate) mod run {
     use scatter_actors::acl::Target;
+    use triplespace_cache_control::Tag;
 
     use super::{Hiding, Shown};
     use crate::backend::PgCx;
@@ -262,9 +271,9 @@ pub(crate) mod run {
             | Target::Entity(_)
             | Target::Statement(_)
             | Target::Property(_)
-            // A page is listed or not by what restricts it whole. A part of a record that
-            // is hidden, the text of the latest revision among them, takes neither the
-            // page's row nor the links and categories the entries are counted from.
+            // A page is listed or not by what restricts it whole. A hidden text takes the
+            // links and categories the entries are counted from, and `pages`, which takes
+            // them, queues their keys.
             | Target::Record { .. }
             // No entry names an account or a file.
             | Target::Actor(_)
@@ -272,6 +281,47 @@ pub(crate) mod run {
         };
         let h = hiding.record.header();
         crate::reports::queue(cx, hiding.tenant, h.partition, h.offset, &[key].into()).await
+    }
+
+    /// What the views draw from the text a page shows (09 §6.3; 0126 A69): its length, its
+    /// words, its links and categories and where it redirects. They are taken while the text
+    /// is hidden, and written again once it is shown, so that no reader of them asks
+    /// whether it is. The reports that count them are read live until the worker has
+    /// recomputed them, as after a restriction (0126 A51).
+    ///
+    /// Answers that carry no tag of the page's drew the text: a page that transcludes it or
+    /// marks its links to a redirect, the lists of links and members, and, of an Interface
+    /// page, the wiki's messages. The tenant's tag reaches them all; the messages of the
+    /// instance's primary wiki are every wiki's (0095 §2; 0126 A68).
+    pub async fn pages(cx: &PgCx, hiding: &Hiding<'_>, shown: &mut Shown) -> Result<(), String> {
+        let Target::Record { partition, offset } = &hiding.target else {
+            return Ok(());
+        };
+        let tenant = hiding.tenant;
+        let Some(mut page) = crate::pages::hide_text(cx, tenant, *partition, *offset).await? else {
+            return Ok(());
+        };
+        shown.rows += usize::try_from(page.rows).unwrap_or(0);
+        if !page.turned {
+            return Ok(());
+        }
+        page.touched.insert(format!("page:{}", page.page_id));
+        let h = hiding.record.header();
+        crate::reports::queue(cx, tenant, h.partition, h.offset, &page.touched).await?;
+        shown.tags.push(Tag::Tenant(tenant.to_owned()));
+        if page.ns == scatter_titles::INTERFACE {
+            let sql = |e: tokio_postgres::Error| crate::common::describe(&e);
+            let primary = crate::tenants::primary(cx.conn()).await.map_err(sql)?;
+            if primary.is_some_and(|p| p == tenant) {
+                let tenants = crate::tenants::tenants(cx.conn()).await.map_err(sql)?;
+                shown.others = tenants
+                    .into_iter()
+                    .map(|t| t.slug)
+                    .filter(|slug| slug != tenant)
+                    .collect();
+            }
+        }
+        Ok(())
     }
 
     /// The flags of a page, an entity, a record and a file version (09 §6.2, §6.3).
@@ -328,10 +378,10 @@ mod tests {
             (Step::Registry, Step::Sources, Step::Clusters)
         );
         assert_eq!(names(Step::Registry), ["inverse", "reports"]);
-        assert_eq!(names(Step::Sources), ["moderation"]);
+        assert_eq!(names(Step::Sources), ["moderation", "pages"]);
         assert_eq!(names(Step::Clusters), ["identity"]);
         let here: usize = Step::ALL.iter().map(|s| due(*s).count()).sum();
-        assert_eq!(here, 4, "no handler is at a step no projection applies");
+        assert_eq!(here, 5, "no handler is at a step no projection applies");
         for step in [
             Step::Resolution,
             Step::Activity,
@@ -346,7 +396,7 @@ mod tests {
             .map(|h| h.name)
             .collect();
         assert_eq!(queued, ["updates"]);
-        // And every handler an entry names for a hiding is one of the five.
+        // And every handler an entry names for a hiding is one of the six.
         let flagged = handlers().filter(|h| h.flag.is_some()).count();
         assert_eq!(flagged, here + queued.len());
     }

@@ -314,14 +314,14 @@ pub(crate) async fn left_text_at(
 
 /// A page's latest text, as anyone may read it: its newest revision's that has one, which
 /// on a file's page may be older than the page's newest record, an upload
-/// ([`triplespace_projections::pages::latest_shown_text`]). `None` where it is hidden or
-/// erased.
+/// ([`triplespace_projections::pages::latest_text`]). `None` where it is hidden or erased.
 pub async fn latest_text(
     db: &Client,
     tenant: &str,
     page: &Page,
 ) -> Result<Option<String>, ApiError> {
-    triplespace_projections::pages::latest_shown_text(db, tenant, page.page_id)
+    let page_id = i64::try_from(page.page_id).map_err(ApiError::internal)?;
+    triplespace_projections::pages::latest_text(db, tenant, page_id)
         .await
         .map_err(ApiError::internal)
 }

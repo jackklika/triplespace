@@ -20,6 +20,10 @@
 //! Links and categories are read with `scatter-wikitext`'s extraction from the stored
 //! text, over the tenant's names: the registry's namespaces under the tenant's local
 //! names (0008 A37), with the tenant's own namespaces (10 §1.3 rule 4; 0008 A54).
+//!
+//! All of these are what anyone may read. While the text a page shows is hidden, its rows
+//! are those of a page whose text is not held ([`hide_text`]; 09 §6.3; 0126 A69), so a
+//! reader of them asks no hiding; `view.entity_revision` keeps the text, and its readers do.
 
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
@@ -595,7 +599,7 @@ async fn apply_record(cx: &PgCx, record: &Record) -> Result<Applied, String> {
     };
 
     // The text after the revision: its own, or for a move that of the record its row names
-    // (0006 A78).
+    // (0006 A78), where that is hidden from nobody (0126 A69). A new record is not hidden.
     let id = page_id.to_string();
     let partition = scatter_log_postgres::ids::partition_to_db(h.partition);
     let text = if matches!(op, PageOp::Move { .. }) {
@@ -887,37 +891,15 @@ async fn current_title(cx: &PgCx, tenant: &str, page_id: i64) -> Result<(i32, St
     Ok((row.get(0), row.get(1)))
 }
 
-/// The text the page shows, whoever may read it: its newest revision's that has one of its
-/// own or keeps an earlier record's. `None` where that text is not held, erased or withheld
-/// by its source, and not the text before it (0006 A78).
+/// The text the page shows anyone: its newest revision's that has one of its own or keeps an
+/// earlier record's. `None` where that text is not held, erased or withheld by its source,
+/// or is hidden, and not the text before it (0006 A78; 0126 A69).
+/// It is asked for by the page and not by its newest record's ID, since that record may be
+/// an upload's, which holds no text (0039 §2).
 pub async fn latest_text<C: PgClient>(
     client: &C,
     tenant: &str,
     page_id: i64,
-) -> Result<Option<String>, String> {
-    let row = client
-        .query_opt(
-            concat!(
-                "SELECT ",
-                crate::stored_state!("r"),
-                " FROM view.entity_revision r WHERE r.tenant = $1 AND r.entity_id = $2
-                 ORDER BY r.\"offset\" DESC LIMIT 1"
-            ),
-            &[&tenant, &page_id.to_string()],
-        )
-        .await
-        .map_err(|e| sql(&e))?;
-    Ok(row.as_ref().and_then(stored_text))
-}
-
-/// [`latest_text`] as anyone may read it: nothing where the text the page shows is hidden
-/// (the content bit of `view.activity.visibility`; 0023 §5), and not the text before it.
-/// It is asked for by the page and not by the page's newest record's ID, since that record
-/// may be an upload's, which holds no text (0039 §2).
-pub async fn latest_shown_text<C: PgClient>(
-    client: &C,
-    tenant: &str,
-    page_id: u64,
 ) -> Result<Option<String>, String> {
     let row = client
         .query_opt(
@@ -934,6 +916,124 @@ pub async fn latest_shown_text<C: PgClient>(
         .await
         .map_err(|e| sql(&e))?;
     Ok(row.as_ref().and_then(stored_text))
+}
+
+/// What a hiding, or its end, made of the page that shows a record's text ([`hide_text`]).
+#[derive(Debug)]
+pub(crate) struct Reshown {
+    /// The page.
+    pub page_id: i64,
+    /// Its namespace.
+    pub ns: i32,
+    /// Whether the page shows a text where it showed none, or the other way.
+    pub turned: bool,
+    /// The rows written.
+    pub rows: u64,
+    /// The report keys of what the page named and names (0047 §4.3).
+    pub touched: BTreeSet<String>,
+}
+
+/// Derives the rows of a page from the text it shows, once an ACL on the record at
+/// `offset` hid that text or showed it again (0126 §2, A69; 09 §6.3): where it is hidden,
+/// those of a page whose text is not held. `None` where the page does not show the
+/// record's text, or no page does: a later revision has its own, a thread's posts are read
+/// from their records, and an entity's change set is no page's.
+///
+/// The page's row is locked first. An ACL is written under the lock of another partition
+/// than the page's, so a page record may be applied at the same time: the one that comes
+/// second sees what the first wrote, the text it brings or the text it finds hidden.
+pub(crate) async fn hide_text(
+    cx: &PgCx,
+    tenant: &str,
+    partition: u64,
+    offset: u64,
+) -> Result<Option<Reshown>, String> {
+    let offset = i64::try_from(offset).map_err(|e| e.to_string())?;
+    let Some(row) = cx
+        .query_opt(
+            "SELECT entity_id FROM view.entity_revision
+              WHERE partition = $1 AND \"offset\" = $2 AND tenant = $3",
+            &[
+                &scatter_log_postgres::ids::partition_to_db(partition),
+                &offset,
+                &tenant,
+            ],
+        )
+        .await
+        .map_err(|e| sql(&e))?
+    else {
+        return Ok(None);
+    };
+    if partition_info(cx, partition).await?.name != "pages" {
+        return Ok(None);
+    }
+    let page_id: i64 = row
+        .get::<_, String>(0)
+        .parse()
+        .map_err(|e| format!("the page of a record: {e}"))?;
+    let Some(page) = cx
+        .query_opt(
+            "SELECT ns, title, len IS NOT NULL FROM view.page
+              WHERE tenant = $1 AND page_id = $2 FOR UPDATE",
+            &[&tenant, &page_id],
+        )
+        .await
+        .map_err(|e| sql(&e))?
+    else {
+        return Ok(None);
+    };
+    let shows = cx
+        .query_one(
+            "SELECT $3 IN (\"offset\", text_offset) IS TRUE FROM view.entity_revision
+              WHERE tenant = $1 AND entity_id = $2 ORDER BY \"offset\" DESC LIMIT 1",
+            &[&tenant, &page_id.to_string(), &offset],
+        )
+        .await
+        .map_err(|e| sql(&e))?;
+    if !shows.get::<_, bool>(0) {
+        return Ok(None);
+    }
+    let (ns, title, showed): (i32, String, bool) = (page.get(0), page.get(1), page.get(2));
+    let text = latest_text(cx, tenant, page_id).await?;
+    let mut touched = BTreeSet::from([crate::reports::title_key(ns, &title)]);
+    let mut rows = index_text(
+        cx,
+        tenant,
+        page_id,
+        ns,
+        &title,
+        text.as_deref(),
+        &mut touched,
+    )
+    .await?;
+    if text.is_none() {
+        // What a render of the text added, the refresh job's class of rows, says it too.
+        for q in [
+            "DELETE FROM view.page_link WHERE tenant = $1 AND from_page = $2 AND from_render",
+            "DELETE FROM view.page_category WHERE tenant = $1 AND page_id = $2 AND from_render",
+        ] {
+            cx.execute(q, &[&tenant, &page_id])
+                .await
+                .map_err(|e| sql(&e))?;
+        }
+    }
+    let len = text
+        .as_ref()
+        .map(|t| i32::try_from(t.len()).unwrap_or(i32::MAX));
+    rows += cx
+        .execute(
+            "UPDATE view.page SET len = $3 WHERE tenant = $1 AND page_id = $2",
+            &[&tenant, &page_id, &len],
+        )
+        .await
+        .map_err(|e| sql(&e))?;
+    Ok(Some(Reshown {
+        page_id,
+        ns,
+        turned: showed != text.is_some(),
+        rows,
+        touched,
+    }))
 }
 
 /// The text in a row's first column, a stored state read as a page's.
@@ -969,9 +1069,10 @@ pub const INTERFACE_MAX_CHARS: usize = 2000;
 /// A tenant's Interface pages (0095 §2, §5) that anyone may read, as `(title, text)` by
 /// title, the title without its namespace: the overrides of interface messages and the
 /// names of IDs. A page under a read restriction (its own, its namespace's or the `pages`
-/// graph's), a redirect, or one longer than [`INTERFACE_MAX_CHARS`] is left out. Whether
-/// the tenant itself is private is not asked here: `meta=siteinfo` and `meta=allmessages`
-/// give outsiders of a private tenant none of this.
+/// graph's), one whose text is hidden (0126 A68), a redirect, or one longer than
+/// [`INTERFACE_MAX_CHARS`] is left out. Whether the tenant itself is private is not asked
+/// here: `meta=siteinfo` and `meta=allmessages` give outsiders of a private tenant none of
+/// this.
 ///
 /// # Errors
 ///
@@ -986,9 +1087,12 @@ pub async fn interface_pages<C: crate::common::Partitions>(
                 "SELECT p.page_id, p.title, t.state FROM view.page p
                  JOIN LATERAL (SELECT ",
                 crate::stored_state!("r"),
-                " AS state FROM view.entity_revision r
+                " AS state, ",
+                crate::stored_text_hidden!("r"),
+                " AS text_hidden FROM view.entity_revision r
                                WHERE r.tenant = p.tenant AND r.entity_id = p.page_id::text
-                               ORDER BY r.\"offset\" DESC LIMIT 1) t ON t.state IS NOT NULL
+                               ORDER BY r.\"offset\" DESC LIMIT 1) t
+                   ON t.state IS NOT NULL AND NOT t.text_hidden
                  WHERE p.tenant = $1 AND p.ns = $2 AND NOT p.deleted AND NOT p.is_redirect
                    AND p.latest_offset IS NOT NULL
                  ORDER BY p.title LIMIT $3"
@@ -1180,8 +1284,8 @@ const INDEX_WORDS_SQL: &str = "INSERT INTO view.page_text (tenant, page_id, tsv)
 /// Rewrites the rows the page's latest text makes: its words for search, its redirect,
 /// links and categories, adding to `touched` the report keys of every title link and
 /// category it removes or writes (0047 §4.3). A page whose latest text is not held, erased
-/// or withheld by its source, is found by the words of its title and has none of the rest:
-/// what an earlier text made is not what the page says (0006 A78).
+/// or withheld by its source, or is hidden, is found by the words of its title and has none
+/// of the rest: what an earlier text made is not what the page says (0006 A78; 0126 A69).
 async fn index_text(
     cx: &PgCx,
     tenant: &str,

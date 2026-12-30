@@ -3182,7 +3182,7 @@ const BETA_HOST: &str = "beta.example";
 
 /// Another tenant of the instance, `beta`, with an owner of its own, and that owner's
 /// session at the tenant's host.
-async fn second_tenant(database: &str, name: &str) -> Client {
+pub(super) async fn second_tenant(database: &str, name: &str) -> Client {
     use triplespace_cli::tenant;
     const AUTH: &str = "https://auth.example";
     let pw = std::env::temp_dir().join(format!(

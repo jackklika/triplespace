@@ -78,8 +78,8 @@ audience = "public"
 stored = "view.page_text"
 holds = ["content"]
 erase = { rederive = "pages" }
-hide = "read-time"
-why = "The search vector of each page's latest text. Postgres is the only index; the table is declared in `view-tables.toml`."
+hide = { flag = "pages" }
+why = "The search vector of each page's title and latest text. Postgres is the only index; the table is declared in `view-tables.toml`. A page whose text is hidden is found by the words of its title alone (0126 A69), and a restriction on the page is filtered at the read."
 
 [[output]]
 name = "search-terms"
@@ -97,7 +97,7 @@ stored = "view.report_entry"
 holds = ["content"]
 erase = { rederive = "reports" }
 hide = { flag = "reports" }
-why = "The stored reports' rows: titles and categories with counts. An erasure recomputes them in its unit of work. A page put behind a read restriction leaves the rows once the worker has applied the key the ACL queued, and until then a report is read from the query that builds its rows, under the restriction, and gives no count of them (`reports::read`; 0126 A51)."
+why = "The stored reports' rows: titles and categories with counts. An erasure recomputes them in its unit of work. A page put behind a read restriction, and what a page's text named once it is hidden (0126 A69), leave the rows once the worker has applied the keys the ACL queued, and until then a report is read from the query that builds its rows, under the restriction, and gives no count of them (`reports::read`; 0126 A51)."
 
 [[output]]
 name = "statistics"
@@ -163,7 +163,7 @@ stored = "the reverse proxy or CDN in front of the instance, and readers' browse
 holds = ["content", "comment", "name"]
 erase = "purge"
 hide = "purge"
-why = "Whole anonymous responses, kept by `Cache-Control` and named by `Cache-Tag`. The purge hook sends the queued tags to the proxy. An erasure queues its tenant's tag beside its subjects', and a mirror's takedown every tenant's, so that an answer about something else that holds what was erased, and a list or a feed, goes too (0126 A54). A confidential read restriction and a suppression queue the tenant's tag beside the target's for the same reason, an answer about one subject holding another's label and a list carrying the tenant's tag alone (0126 A53). An ordinary deletion or hiding of a part queues its subjects' tags and not the tenant's, being routine and reversible: an answer about another subject may show the hidden title or label until its `s-maxage` ends, and a list for six minutes at most, its `s-maxage` of 60 seconds and the 300 of `stale-while-revalidate`. A proxy that cannot purge is given a short `s-maxage` instead (03 §9.6 step 3), which media bytes and a named dump file then have too, their long life being given only where a purge address is set (0127 A10). A browser keeps those two a day, which no purge reaches and is accepted (0126 A20)."
+why = "Whole anonymous responses, kept by `Cache-Control` and named by `Cache-Tag`. The purge hook sends the queued tags to the proxy. An erasure queues its tenant's tag beside its subjects', and a mirror's takedown every tenant's, so that an answer about something else that holds what was erased, and a list or a feed, goes too (0126 A54). A confidential read restriction and a suppression queue the tenant's tag beside the target's for the same reason, an answer about one subject holding another's label and a list carrying the tenant's tag alone (0126 A53). Hiding the text a page shows queues it too, and every tenant's where the page is an interface message of the primary wiki (0126 A68, A69). An ordinary deletion or hiding of a part queues its subjects' tags and not the tenant's, being routine and reversible: an answer about another subject may show the hidden title or label until its `s-maxage` ends, and a list for six minutes at most, its `s-maxage` of 60 seconds and the 300 of `stale-while-revalidate`. A proxy that cannot purge is given a short `s-maxage` instead (03 §9.6 step 3), which media bytes and a named dump file then have too, their long life being given only where a purge address is set (0127 A10). A browser keeps those two a day, which no purge reaches and is accepted (0126 A20)."
 
 [[output]]
 name = "web-cache"

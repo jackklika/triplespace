@@ -244,8 +244,9 @@ impl CachePolicy {
     }
 
     /// [`CachePolicy::tenant_wide`] for an answer no purge, erasure or moderation can
-    /// change (`meta=siteinfo`, the version): clients keep it too, for
-    /// [`STABLE_MAX_AGE`], so the web tier reuses it without revalidating (0057 §5).
+    /// change (`meta=siteinfo` where it holds no page's text, the version): clients keep
+    /// it too, for [`STABLE_MAX_AGE`], so the web tier reuses it without revalidating
+    /// (0057 §5; 0126 A68).
     #[must_use]
     pub fn stable(_: Cacheable, tenant: &str, why: TenantWide) -> Self {
         Self {

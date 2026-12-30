@@ -28,10 +28,11 @@ use super::battery::{
 };
 use super::erasure::drain;
 use super::marker::{
-    self, FIRST_BODY, FIRST_CATEGORY, FIRST_LINK, Hiding, ITEM_ALIAS, ITEM_DESCRIPTION,
+    self, FILE_TEXT, FIRST_BODY, FIRST_CATEGORY, FIRST_LINK, Hiding, ITEM_ALIAS, ITEM_DESCRIPTION,
     ITEM_EXTERNAL, ITEM_FIRST_DESC, ITEM_FIRST_LABEL, ITEM_LABEL, ITEM_SUMMARY, ITEM_VALUE,
-    REPLY_TEXT, SEALED_BODY, SEALED_CATEGORY, SEALED_SECOND, SEALED_SUMMARY, SEALED_TITLE,
-    SEALED_WANTED, SEALED_WORD, SUB_BODY, SUB_TITLE, THREAD_LINK, THREAD_SUBJECT, THREAD_TEXT,
+    MESSAGE_BODY, REPLY_TEXT, SEALED_BODY, SEALED_CATEGORY, SEALED_SECOND, SEALED_SUMMARY,
+    SEALED_TITLE, SEALED_WANTED, SEALED_WORD, SUB_BODY, SUB_TITLE, THREAD_LINK, THREAD_SUBJECT,
+    THREAD_TEXT,
 };
 use super::*;
 use scatter_actors::acl::Target;
@@ -1660,6 +1661,102 @@ async fn the_hidden_parts_of_a_record_are_in_no_answer() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     user.withheld(&mut b.alice, "erased, the owner").await;
     let _ = std::fs::remove_dir_all(&dumps);
+}
+
+/// What the newest texts of the page, of a file's description and of an interface's
+/// message say, in their words, their links and their categories. [`SEALED_WORD`] is not
+/// here: a read asks for it, and a suggestion list kept in L1 repeats what was asked for.
+const SHOWN: &[&str] = &[
+    SEALED_BODY,
+    SEALED_SECOND,
+    SEALED_WANTED,
+    SEALED_CATEGORY,
+    FILE_TEXT,
+    MESSAGE_BODY,
+];
+
+/// 0126 §2 (A68, A69), §3; 03 §9.11 step 2, hide, the text a page shows: the newest text of
+/// a page, of a file and of an interface's message is hidden by `action=revisiondelete`,
+/// with the page's revision before it, which says the same.
+/// No answer to a reader with no account says it, the title it links to that no page has
+/// and the category it alone names among it, in the reports and the lists of links and
+/// members, nor the message in place of the one the build ships. Every answer that held
+/// one carried a tag the hiding queued: a list and `meta=siteinfo` carry the tenant's
+/// alone, so it is queued. The group the hiding names reads the text at its revision, and
+/// shown again it is everyone's.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_hidden_texts_pages_show_are_in_no_answer() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (mut b, p) = planted("hideshown").await;
+    let t = enc(&b.alice.csrf().await);
+    let db = direct(&b.database).await;
+    // Each page with the revisions that say it, the one whose text it shows last.
+    let held: Vec<(i64, i64)> = db
+        .query(
+            "SELECT p.page_id, r.revid FROM view.page p JOIN view.entity_revision r
+                 ON r.tenant = p.tenant AND r.entity_id = p.page_id::text
+              WHERE p.tenant = $1
+                AND (p.page_id = $2 OR p.ns = 6 AND p.title LIKE $3 || '%'
+                     OR p.ns = 8 AND p.title = 'Ts-new')
+              ORDER BY r.\"offset\"",
+            &[
+                &TENANT,
+                &i64::try_from(p.page).unwrap(),
+                &marker::FILE_TITLE,
+            ],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    let pages: BTreeSet<u64> = held
+        .iter()
+        .map(|(p, _)| u64::try_from(*p).unwrap())
+        .collect();
+    let pages: Vec<u64> = pages.into_iter().collect();
+    assert_eq!((held.len(), pages.len()), (4, 3), "{held:?}");
+    let revs = held
+        .iter()
+        .map(|(_, r)| r.to_string())
+        .collect::<Vec<_>>()
+        .join("%7C");
+    let filled = fill(&mut b, &p, SHOWN).await;
+    let tags = tags_of(&b.database, &[], &pages).await;
+    let hide = |how: &str| {
+        format!(
+            "action=revisiondelete&type=revision&ids={revs}&{how}=content&reason=test&token={t}"
+        )
+    };
+    let r = b.alice.api_post(&hide("hide")).await;
+    assert!(r.get("error").is_none(), "{r}");
+    let reached = hidden(&b, &filled, SHOWN, &tags, TenantTag::Queued, InL1::Gone).await;
+    found(&reached, &[], &[]);
+    let word = format!("action=query&list=search&srnamespace=*&srsearch={SEALED_WORD}");
+    let r = marker::ask(
+        &b.alice.router,
+        None,
+        "GET",
+        &format!("/w/api.php?{word}&format=json&formatversion=2"),
+        None,
+    )
+    .await;
+    assert!(r.text.contains("\"totalhits\":0"), "{}", r.text);
+    let of_page = format!(
+        "action=query&prop=revisions&revids={}&rvprop=content&rvslots=main",
+        held.iter()
+            .rfind(|(id, _)| u64::try_from(*id).ok() == Some(p.page))
+            .unwrap()
+            .1
+    );
+    admitted(&mut b, &of_page, SEALED_BODY).await;
+    let r = b.alice.api_post(&hide("show")).await;
+    assert!(r.get("error").is_none(), "{r}");
+    let again = open(&b, &page_text(&p)).await;
+    assert!(again.text.contains(SEALED_BODY), "{}", again.text);
 }
 
 /// 0126 §3; 03 §9.11 step 2, hide, an actor: `action=block` with `hidename` writes an ACL

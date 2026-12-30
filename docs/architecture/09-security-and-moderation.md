@@ -582,7 +582,7 @@ Only local entities can be deleted: the ID must be in the local form of [04](04-
 
 ### 6.3 What hiding does
 
-*Sources: [0006](../decisions/0006-log-integrity-and-erasure.md) A78; [0023](../decisions/0023-moderation.md) §5, A16, A22, A23, A24, A26, A27, A28; [0056](../decisions/0056-security-model.md) A25; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A62, A63, A67; [0128](../decisions/0128-actors-and-credentials-reach-a-response-through-checked-types.md) A6, A10.*
+*Sources: [0006](../decisions/0006-log-integrity-and-erasure.md) A78; [0023](../decisions/0023-moderation.md) §5, A16, A22, A23, A24, A26, A27, A28; [0056](../decisions/0056-security-model.md) A25; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A62, A63, A67, A68, A69; [0128](../decisions/0128-actors-and-credentials-reach-a-response-through-checked-types.md) A6, A10.*
 
 **Hiding one revision's parts.** A `record` ACL with `parts` sets the visibility bits that the API and `view.activity.visibility` carry:
 
@@ -605,9 +605,19 @@ A thread's read gives the group a hidden post on the same terms, and a block its
 
 - A page's text is read through one function, which returns nothing for a revision whose text is hidden, but for the read above. So `action=parse` (by `oldid`, or of a page whose latest revision is the hidden one) answers `permissiondenied`, a transclusion of that page expands as a missing page does, and an edit that adds to it (`appendtext`, `prependtext`) is refused as `missingcontent-pageid` rather than saved without the text or with it.
 - A move keeps its page's text, so a text that is hidden at the revision that wrote it is hidden at every move that kept it, with the same flags, and is shown there again with it ([0006](../decisions/0006-log-integrity-and-erasure.md) A78; [01](01-log-and-records.md) §5.3). `prop=revisions` and `prop=deletedrevisions` give it at the move to the group that the hiding of that revision's record names, though the move's own record hides nothing, and to those both leave it to where the move's record is hidden as well (0126 A63); the record of a move holds no text, so `GET /record/{partition}/{offset}` gives it at the record that does. The move's log event keeps its titles.
-- Search finds a page whose latest text is hidden by the words of its title only, and shows no snippet of it.
+- What the text said of its page goes with it, where the text is the one the page shows (below): search finds the page by the words of its title only, and shows no snippet of it.
 - A record is published without it. The content of a record is its core content part and every part after the core three, so a page record's text part is withheld with it from `GET /record/{partition}/{offset}`, but for the group above, and from both export formats ([01](01-log-and-records.md) §8; 0023 A23).
 - A diff with a hidden content on either side is shown to nobody: `action=compare` answers `missingcontent`, and `GET /entity/{id}/compare` and `GET /entity/{id}/changes/{partition}/{offset}` answer 404 `content-hidden`, the second also when the hidden revision is the one before the record, since the diff shows that state as what was removed. Where only the summary or the actor is hidden, both routes answer with `comment` or `actor` null and `commenthidden` or `userhidden` set.
+
+**What derives from the text a page shows goes while it is hidden** (0126 A69). Links, categories, where a page redirects, its length and the words it is found by are drawn from the text of its newest revision, and are told to anyone. An erasure cannot take that text ([01](01-log-and-records.md) §5.3), and a hiding can. So when it is hidden, at the record that wrote it or at a move that kept it, the page has none of them, in the transaction that hides it:
+
+- `list=backlinks`, *What links here*, `list=categorymembers` and the reports name neither the page for what it linked nor a title that only it linked;
+- the page is no redirect: a request that follows redirects stays on it, the lists of redirects leave it out, a link to it is drawn as one to a page, and an export writes no `<redirect>`;
+- `prop=info` gives a `length` of 0. The size of the revision stays in the history, as it does for any hidden text.
+
+Showing the text brings all of it back, under the title the page has by then. A move of the page meanwhile does not bring it back, and an edit is indexed as any other, which is the usual way out: the text is replaced, then hidden. Hiding an older revision changes none of this. A page that no other act hides stays listed under its title, with its history.
+
+**A page that others use is used by nobody while its text is hidden** (0126 A68). A template transcludes as a missing page. An Interface page overrides no message: `meta=siteinfo`, `meta=allmessages`, `{{int:}}` and mail give the message the build ships, or the instance's under the wiki's own ([11](11-rendering-templates-and-modules.md) §2.3), and never the page's text from before the hidden one. A module and a page's style will read their page by the same function. Hiding the text a page shows takes every public answer of the wiki out of the caches, and for a message of the instance's primary wiki every wiki's ([03](03-storage-caches-and-search.md) §9.6).
 
 **No act puts a hidden text back** (0126 A67). A new record is public, so an act that writes an earlier text or state again would undo a hiding, and whoever is in the group may do that only by showing the text. It is so whoever asks:
 

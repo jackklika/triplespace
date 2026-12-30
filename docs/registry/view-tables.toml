@@ -18,7 +18,8 @@
 #   erase  where `holds` is not empty: { rederive = "<handler>" }, the handler that
 #          rewrites its rows from the log in the erasure's unit of work (03 §9.10).
 #   hide   where `holds` is not empty: "read-time", filtered by the viewer at every read
-#          (09 §9.3), or { flag = "<handler>" }, the handler that sets a stored flag.
+#          (09 §9.3), or { flag = "<handler>" }, the handler that sets a stored flag, or
+#          that takes the rows while the part is hidden (0126 A69).
 #   why    required with `holds = []`, optional otherwise.
 #
 # 09 §9.8 rule 1 puts a table's reading in the same entry (covered by the reader role's
@@ -55,39 +56,39 @@ owner = "triplespace-projections::pages"
 holds = ["content"]
 erase = { rederive = "pages" }
 hide = { flag = "moderation" }
-why = "A page's namespace, title and content model, from its records' operations, and where its latest revision is. Its column `owner_actor` is written and read by nothing, and is null in every row. An erasure of every record of the page takes the row (`pages::clear`); the text the page shows cannot be erased, whatever moves and uploads follow its record. A `read` ACL on the page sets `deleted`, and every list filters by the viewer's index besides."
+why = "A page's namespace, title and content model, from its records' operations, and where its latest revision is. Its column `owner_actor` is written and read by nothing, and is null in every row. An erasure of every record of the page takes the row (`pages::clear`); the text the page shows cannot be erased, whatever moves and uploads follow its record. A `read` ACL on the page sets `deleted` (`moderation`), and every list filters by the viewer's index besides. What it says of the text the page shows, `len` and `is_redirect`, goes while that text is hidden, by the handler that takes the links (`pages`; 0126 A69)."
 
 [[table]]
 name = "page_text"
 owner = "triplespace-projections::pages"
 holds = ["content"]
 erase = { rederive = "pages" }
-hide = "read-time"
-why = "The search vector of a page's latest text. It goes with the page (`pages::clear`); a search joins the page and filters by the viewer."
+hide = { flag = "pages" }
+why = "The search vector of a page's title and latest text. It goes with the page (`pages::clear`). While the text the page shows is hidden, the row holds the title's words alone, and is written again from the text when it is shown (`pages::hide_text`; 0126 A69). A restriction on the page is filtered at the read: a search joins the page and asks the viewer's index."
 
 [[table]]
 name = "page_link"
 owner = "triplespace-projections::pages"
 holds = ["content"]
 erase = { rederive = "pages" }
-hide = "read-time"
-why = "The links a page's latest text makes. They go with the page (`pages::clear`); a list of links filters the page they are from by the viewer."
+hide = { flag = "pages" }
+why = "The links a page's latest text makes. They go with the page (`pages::clear`), and while the text the page shows is hidden there is none (`pages::hide_text`; 0126 A69). A restriction on the page is filtered at the read: a list of links filters the page they are from by the viewer. A thread's row here is written by its posts' records, and stays while a post is hidden."
 
 [[table]]
 name = "page_category"
 owner = "triplespace-projections::pages"
 holds = ["content"]
 erase = { rederive = "pages" }
-hide = "read-time"
-why = "The categories a page's latest text puts it in, with their sort keys. They go with the page (`pages::clear`); a category's members are filtered by the viewer."
+hide = { flag = "pages" }
+why = "The categories a page's latest text puts it in, with their sort keys. They go with the page (`pages::clear`), and while the text the page shows is hidden there is none (`pages::hide_text`; 0126 A69). A restriction on the page is filtered at the read: a category's members are filtered by the viewer."
 
 [[table]]
 name = "redirect"
 owner = "triplespace-projections::pages"
 holds = ["content"]
 erase = { rederive = "pages" }
-hide = "read-time"
-why = "Where a redirect's latest text points. The row goes with the page, and a redirect to an erased page no longer resolves (`pages::clear`); following one answers a hidden target as it answers none."
+hide = { flag = "pages" }
+why = "Where a redirect's latest text points. The row goes with the page, and a redirect to an erased page no longer resolves (`pages::clear`). While the text the page shows is hidden the page is no redirect (`pages::hide_text`; 0126 A69). A restriction on the page is filtered at the read: following a redirect answers a hidden target as it answers none."
 
 [[table]]
 name = "thread"

@@ -67,7 +67,8 @@ pub enum Erase {
 pub enum Hide {
     /// Filtered by the viewer at every read (09 §9.3).
     ReadTime,
-    /// The handler that sets a stored flag.
+    /// The handler that sets a stored flag, or takes the rows while the part they are
+    /// made from is hidden and writes them again once it is shown (0126 A69).
     Flag(String),
     /// A table of `ops` alone, as [`Erase::Expires`].
     Expires(String),

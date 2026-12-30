@@ -43,6 +43,8 @@ mod names;
 mod put_back;
 #[path = "moderation/queues.rs"]
 mod queues;
+#[path = "moderation/shown_text.rs"]
+mod shown_text;
 #[path = "moderation/viewer.rs"]
 mod viewer;
 
