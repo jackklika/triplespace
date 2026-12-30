@@ -141,6 +141,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0046 A16](0046-primary-tenant.md#a16-how-the-append-checks-its-attestor) | 2026-12-14 | How the append checks its attestor |
 | [0047 A46](0047-special-pages.md#a46-an-erasure-recomputes-the-reports-entries-in-its-own-unit-of-work) | 2026-12-23 | An erasure recomputes the reports' entries in its own unit of work |
 | [0047 A47](0047-special-pages.md#a47-a-pages-restriction-reaches-the-reports-through-the-threads-it-is-home-to) | 2026-12-29 | A page's restriction reaches the reports through the threads it is home to |
+| [0047 A48](0047-special-pages.md#a48-a-pages-restriction-reaches-the-reports-through-its-talk-page-too) | 2026-12-29 | A page's restriction reaches the reports through its talk page too |
 | [0048 A7](0048-notation.md#a7-a-notation-propertys-only-scheme-is-filled-in) | 2026-11-30 | A notation property's only scheme is filled in |
 | [0051 A8](0051-page-redirects.md#a8-actionmove-the-calls-made-building-it) | 2026-10-30 | `action=move`: the calls made building it |
 | [0051 A10](0051-page-redirects.md#a10-a-move-over-a-redirect-is-logged-as-movemoveredir-and-its-record-names-what-it-displaced) | 2026-12-06 | A move over a redirect is logged as `move/move_redir`, and its record names what it displaced |
@@ -270,6 +271,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0127 A12](0127-one-cache-policy-for-every-response.md#a12-every-route-says-why-its-answer-is-the-tenants-alone-and-a-public-class-holds-its-proof) | 2026-12-28 | Every route says why its answer is the tenant's alone, and a public class holds its proof |
 | [0127 A13](0127-one-cache-policy-for-every-response.md#a13-what-reaches-an-entity-purges-the-page-it-is-filed-under) | 2026-12-29 | What reaches an entity purges the page it is filed under |
 | [0127 A14](0127-one-cache-policy-for-every-response.md#a14-what-encloses-a-page-is-purged-with-it-and-a-records-answer-with-what-it-was-written-to) | 2026-12-29 | What encloses a page is purged with it, and a record's answer with what it was written to |
+| [0127 A15](0127-one-cache-policy-for-every-response.md#a15-a-restriction-on-a-page-always-queues-its-talk-pages-tag) | 2026-12-29 | A restriction on a page always queues its talk page's tag |
 | [0128 A1](0128-actors-and-credentials-reach-a-response-through-checked-types.md#a1-a-record-names-no-actor-hidden-from-anyone) | 2026-12-20 | A record names no actor hidden from anyone |
 | [0128 A2](0128-actors-and-credentials-reach-a-response-through-checked-types.md#a2-the-checked-credential-types-as-built) | 2026-12-22 | The checked credential types as built |
 | [0128 A3](0128-actors-and-credentials-reach-a-response-through-checked-types.md#a3-shownactor-and-the-viewers-makers-before-the-lists-use-them) | 2026-12-22 | `ShownActor` and the viewer's makers, before the lists use them |
@@ -281,6 +283,12 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0129 A1](0129-one-owner-per-table-and-one-type-per-normal-form.md#a1-emailkey-is-built) | 2026-12-22 | `EmailKey` is built |
 | [0129 A2](0129-one-owner-per-table-and-one-type-per-normal-form.md#a2-username-is-built-and-the-talk-parsers-normalizer-is-left) | 2026-12-22 | `UserName` is built, and the talk parser's normalizer is left |
 | [0129 A4](0129-one-owner-per-table-and-one-type-per-normal-form.md#a4-the-owners-are-named-and-checked-and-the-talk-parsers-normalizer-agrees-with-username) | 2026-12-26 | The owners are named and checked, and the talk parser's normalizer agrees with `UserName` |
+| [0129 A6](0129-one-owner-per-table-and-one-type-per-normal-form.md#a6-the-record-slice-is-a-type-nine-handlers-stand-outside-their-owner-and-the-rules-across-rows-are-audited) | 2026-12-29 | The record slice is a type, nine handlers stand outside their owner, and the rules across rows are audited |
+| [0129 A7](0129-one-owner-per-table-and-one-type-per-normal-form.md#a7-keyid-is-built-with-two-makers) | 2026-12-29 | `KeyId` is built, with two makers |
+| [0129 A8](0129-one-owner-per-table-and-one-type-per-normal-form.md#a8-a-lookup-by-name-takes-a-username-a-names-key-is-namekey-and-valuekey-no-longer-becomes-text) | 2026-12-29 | A lookup by name takes a `UserName`, a name's key is `NameKey`, and `ValueKey` no longer becomes text |
+| [0129 A9](0129-one-owner-per-table-and-one-type-per-normal-form.md#a9-title-is-built-in-scatter-titles-and-the-servers-lookups-by-title-take-it) | 2026-12-29 | `Title` is built in `scatter-titles`, and the server's lookups by title take it |
+| [0129 A10](0129-one-owner-per-table-and-one-type-per-normal-form.md#a10-the-site-takes-title-where-it-compares-a-title-and-a-titles-underscores-are-read-in-one-function) | 2026-12-29 | The site takes `Title` where it compares a title, and a title's underscores are read in one function |
+| [0129 A11](0129-one-owner-per-table-and-one-type-per-normal-form.md#a11-every-read-of-an-identifiers-key-is-a-valuekey) | 2026-12-29 | Every read of an identifier's key is a `ValueKey` |
 | [0130 A1](0130-leaving-for-mediawiki.md#a1-the-readers-file-has-the-revisions-the-publics-file-lacks-of-a-page-both-hold) | 2026-12-29 | The reader's file has the revisions the public's file lacks of a page both hold |
 
 ## Open questions

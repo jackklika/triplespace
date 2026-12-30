@@ -237,11 +237,11 @@ Reports about templates are listed on every tenant, since the Template namespace
 
 ### 2.5 Who sees what
 
-*Sources: [0047](../decisions/0047-special-pages.md) §4.5, A47.*
+*Sources: [0047](../decisions/0047-special-pages.md) §4.5, A47, A48.*
 
 **Report entries are stored in their public form** ([0014](../decisions/0014-caches-and-search.md) §1, principle 3). Nothing behind a `read` ACL becomes an entry: deleted pages and entities, hidden names, and pages in a namespace with a read ACL.
 
-A report never lists what an anonymous reader could not see. Every viewer sees the same report, as on MediaWiki. When a restriction is written on a page or lifted, the entries recomputed are those of the page, of its subpages and of the threads homed on it or on them, each one's title, link targets and categories: a thread is a page of its own that is hidden and shown with its home ([09](09-security-and-moderation.md) §4.4), and a title that only its posts link to leaves the reports with it ([0047](../decisions/0047-special-pages.md) A47). On a tenant whose graphs are private, the report page itself is behind the graph ACL ([0016](../decisions/0016-permissions-and-access-control.md) §4).
+A report never lists what an anonymous reader could not see. Every viewer sees the same report, as on MediaWiki. When a restriction is written on a page or lifted, the entries recomputed are those of the page, of its subpages, of their talk pages (0047 A48) and of the threads homed on any of them, each one's title, link targets and categories: a thread is a page of its own that is hidden and shown with its home ([09](09-security-and-moderation.md) §4.4), and a title that only its posts link to leaves the reports with it ([0047](../decisions/0047-special-pages.md) A47). On a tenant whose graphs are private, the report page itself is behind the graph ACL ([0016](../decisions/0016-permissions-and-access-control.md) §4).
 
 ### 2.6 Reports that are not special pages: template-mapping runs
 

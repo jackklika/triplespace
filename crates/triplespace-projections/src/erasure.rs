@@ -1082,8 +1082,8 @@ pub async fn dispatch(
         .is_none_or(|p| p.export != "private");
     if exported {
         crate::export_epoch::void(cx, tenant).await?;
-        // Nor is the file a claimed job was submitted with, which a later run of the job
-        // would write from again (0126 A38).
+        // Nor is the file a job was submitted with, claimed or not, which a run of the job
+        // would write from afterwards (0126 A38, A48).
         crate::jobs::take_files(cx, tenant).await?;
     }
     crate::vacuum::queue(cx, Some(partition)).await?;

@@ -493,6 +493,51 @@ async fn a_talk_page_made_confidential_is_in_no_answer() {
     );
 }
 
+/// 0126 §3; 09 §4.4; 0127 A15: a confidential restriction on a page that takes its talk
+/// page with it (`talk`) hides the talk page and the threads it is home to, whose answers
+/// carry their own tags and not the subject's: each is queued, and no read with no
+/// credential answers with a text of the thread again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_talk_page_taken_with_its_page_is_in_no_answer() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (mut b, p) = planted("hidetaken").await;
+    let db = direct(&b.database).await;
+    let talk = p.fixtures.talk_id;
+    let info = b
+        .alice
+        .api("action=query&prop=info&titles=Project:Hush")
+        .await;
+    let subject = info["query"]["pages"][0]["pageid"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("the thread's subject page: {info}"));
+    assert_ne!(subject, talk);
+    let filled = fill(&mut b, &p, THREAD).await;
+    let (talk_tag, thread_tag) = (format!("page:{talk}"), format!("page:{}", p.thread));
+    let tags = tags_of(&b.database, &[], &[subject, talk, p.thread]).await;
+    let at = b.alice.csrf().await;
+    let r = b
+        .alice
+        .rest(
+            "PUT",
+            &format!("/acl/page/{subject}"),
+            Some(json!({"restrictions": {"read": {"group": "board"}},
+                "talk": true, "token": at})),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["acl"]["talk"], true, "{}", r.body);
+    let queued = queued_since(&db, filled.since).await;
+    assert!(
+        queued.contains(&talk_tag) && queued.contains(&thread_tag),
+        "a restriction that takes the talk page queues its tag and its thread's: {queued:?}"
+    );
+    let reached = hidden(&b, &filled, THREAD, &tags, InL1::Gone).await;
+    found(&reached, &[REPORTS], &[]);
+}
+
 /// 0126 §3; 03 §9.11 step 2, hide, a page deleted: `action=delete` hides a page's texts
 /// and its revisions' summaries from a reader with no account, in every answer, with a tag
 /// queued for each answer that held one; its title stays in the public log, and the

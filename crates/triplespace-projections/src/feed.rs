@@ -996,12 +996,6 @@ fn row_of(r: &tokio_postgres::Row) -> Result<Row, String> {
     })
 }
 
-/// The clause that leaves a deleted target's changes out of a list (see [`query`]): a row
-/// that is a change (`edit`, `sync`, `erased`) whose page or local entity is deleted now,
-/// or whose page is a thread homed on a deleted talk page or board, which goes with its
-/// home in a list as at its own address (09 §4.4, §9.2;
-/// [`crate::acl_read::HOME_STANDS`]). The page ID is cast only for a page target, inside
-/// `CASE`, since SQL does not promise to evaluate the target kind's test first.
 /// The rows that are an account's to a reader: those it performed whose record's user is
 /// not hidden (0023 §5; [`crate::moderation::bits::USER`]). A row whose user is hidden
 /// names no actor to anyone ([`withhold`]), so a feed asked for by its actor does not
@@ -1012,6 +1006,12 @@ const BY_ACTOR: &str = "(a.actor_key = $n AND a.visibility & 4 = 0)";
 /// stays, since a feed without it would say whose it is ([`BY_ACTOR`]; 0020 A27).
 const NOT_BY_ACTOR: &str = "(a.actor_key IS NULL OR a.actor_key <> $n OR a.visibility & 4 <> 0)";
 
+/// The clause that leaves a deleted target's changes out of a list (see [`query`]): a row
+/// that is a change (`edit`, `sync`, `erased`) whose page or local entity is deleted now,
+/// or whose page is a thread homed on a deleted talk page or board, which goes with its
+/// home in a list as at its own address (09 §4.4, §9.2;
+/// [`crate::acl_read::HOME_STANDS`]). The page ID is cast only for a page target, inside
+/// `CASE`, since SQL does not promise to evaluate the target kind's test first.
 const DELETED_TARGETS_LEFT_OUT: &str = "
      AND NOT (a.kind IN ('edit', 'sync', 'erased') AND (
           EXISTS (SELECT 1 FROM view.page dp
