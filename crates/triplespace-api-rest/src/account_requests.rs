@@ -122,7 +122,7 @@ pub async fn list(
         .map(|r| {
             let mut v = json!({
                 "id": r.id,
-                "name": r.name,
+                "name": r.name.as_str(),
                 "statement": r.statement,
                 "filed": r.filed,
                 "expires": r.expires,
@@ -176,7 +176,7 @@ pub async fn approve(
             &mut cx,
             app.secret(),
             &tenant.slug,
-            &request.name,
+            request.name.as_str(),
             match &credential {
                 RequestCredential::Hash(hash) => Credential::Hash(hash),
                 RequestCredential::External { issuer, subject } => Credential::External {
@@ -208,7 +208,7 @@ pub async fn approve(
             ),
             other => internal(&other),
         })?;
-        Ok(Some((request.name, key)))
+        Ok(Some((request.name.into_string(), key)))
     }
     .await;
     match result {

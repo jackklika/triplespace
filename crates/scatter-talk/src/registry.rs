@@ -134,11 +134,7 @@ pub fn normalize_template_name(name: &str) -> String {
         space = false;
         out.push(c);
     }
-    let mut chars = out.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => out,
-    }
+    scatter_ucfirst::ucfirst(&out)
 }
 
 impl Markup {

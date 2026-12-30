@@ -116,6 +116,33 @@ async fn tenant_entry(cx: &PgCx, slug: &str) -> Result<crate::tenants::TenantEnt
 
 // --- actors and account links --------------------------------------------------------
 
+/// Whether an account of the tenant's own has this name, compared in lower case: the
+/// check, where a name is chosen, that it differs from every other by more than case
+/// (19 §2.3). An account request's check that the name it asks for is free.
+///
+/// This is a rule across the rows of `view.actor` that the database does not state, so
+/// it is a function of the table's owner (22 §1.2 rule 13; 0129 §1): `actor_local_name`
+/// is unique over the exact name, since a wiki that is adopted may hold two names that
+/// differ in case alone. It is a read: two names chosen at once that differ in case alone
+/// both find the other absent (0129 A6).
+///
+/// # Errors
+///
+/// The database's.
+pub async fn name_taken<C: tokio_postgres::GenericClient>(
+    client: &C,
+    tenant: &str,
+    key: &scatter_actors::NameKey,
+) -> Result<bool, tokio_postgres::Error> {
+    Ok(client
+        .query_opt(
+            "SELECT 1 FROM view.actor WHERE tenant = $1 AND lower(name) = $2 AND local LIMIT 1",
+            &[&tenant, &key.as_str()],
+        )
+        .await?
+        .is_some())
+}
+
 /// Drops the row of the link whose record has just lost its content, as the projection
 /// does when it replays the erased record (0007 §7): the erasure's handler for
 /// `view.account_link` (03 §9.10; 0126 §2), so that no caller deletes the row itself.
@@ -612,9 +639,10 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for BlockProjection {
 // --- signing keys -------------------------------------------------------------------
 
 /// `view.signing_key` from the `key` records of an `actors` partition (07 §5.4;
-/// 0015 §1; 0024 §4): one row per actor and key ID, the latest record's validity, and the
-/// time of the record that revoked it. A revoked key keeps its row, so a key ID resolves
-/// to its public key and the window it was valid in for as long as the record stands.
+/// 0015 §1; 0024 §4): one row per key ID, its owner's (0129 §1, A5), with the latest
+/// record's validity and the time of the record that revoked it. A revoked key keeps its
+/// row, so a key ID resolves to its public key and the window it was valid in for as long
+/// as the record stands.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SigningKeyProjection;
 
@@ -651,15 +679,20 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for SigningKeyProjection {
             let micros = |t: u64| i64::try_from(t).unwrap_or(i64::MAX);
             let revoked_at = key.revoked.then(|| micros(h.appended_at));
             let offset = offset_db(record)?;
+            // One actor owns a key (22 §1.2 rule 13; 0129 §1, A5): the unique index on
+            // `(tenant, key_id)` states it, so the first actor's record of a key makes its
+            // row, that actor's later records change it, and another actor's record of a
+            // key that is held writes nothing (0024 A32: such a copy signs for nobody).
             let rows = cx
                 .execute(
                     "INSERT INTO view.signing_key (tenant, actor_key, key_id, alg, public_key,
                                                    valid_from, valid_until, revoked_at,
                                                    registered, \"offset\")
                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
-                     ON CONFLICT (tenant, actor_key, key_id) DO UPDATE
+                     ON CONFLICT (tenant, key_id) DO UPDATE
                      SET valid_from = EXCLUDED.valid_from, valid_until = EXCLUDED.valid_until,
-                         revoked_at = EXCLUDED.revoked_at, \"offset\" = EXCLUDED.\"offset\"",
+                         revoked_at = EXCLUDED.revoked_at, \"offset\" = EXCLUDED.\"offset\"
+                     WHERE view.signing_key.actor_key = EXCLUDED.actor_key",
                     &[
                         &tenant,
                         &actor,

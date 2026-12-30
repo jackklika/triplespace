@@ -242,7 +242,7 @@ pub async fn info(ctx: &Ctx, query: &mut Map<String, Value>) -> Result<(), ApiEr
                 .unwrap_or_default()
                 .to_string();
             let prefixed = prefixed.as_str();
-            let text = crate::pages::resolve_title(&site, prefixed).map(|t| t.text);
+            let text = crate::pages::resolve_title(&site, prefixed).map(|t| t.text().to_string());
             let reserved = match (i32::try_from(ns), text) {
                 (Ok(ns), Some(text)) => triplespace_projections::acl_read::reservation(
                     ctx.db(),
@@ -376,7 +376,7 @@ pub async fn templates(ctx: &Ctx, query: &mut Map<String, Value>) -> Result<(), 
         .list("tltemplates")
         .iter()
         .filter_map(|t| crate::pages::resolve_title(&site, t))
-        .map(|t| site.prefixed(t.namespace, &t.text))
+        .map(|t| site.prefixed(t.namespace(), t.text()))
         .collect();
     let tenant = ctx.tenant.slug.as_str();
     let mut entries = Vec::new();
@@ -463,7 +463,7 @@ pub async fn allpages(
             .map_err(|_| ApiError::bad_value("aplimit", v))?
             .clamp(1, MAX_LIMIT),
     };
-    let title = |name: &str| name.replace('_', " ");
+    let title = |name: &str| scatter_titles::spaced(name);
     let descending = match ctx.params.get("apdir").unwrap_or("ascending") {
         "ascending" | "newer" => false,
         "descending" | "older" => true,
@@ -530,7 +530,7 @@ pub async fn allpages(
         if i64::try_from(i).unwrap_or(i64::MAX) == limit {
             body.insert(
                 "continue".into(),
-                json!({"apcontinue": t.replace(' ', "_"), "continue": "-||"}),
+                json!({"apcontinue": scatter_titles::underscored(t), "continue": "-||"}),
             );
             break;
         }

@@ -41,11 +41,10 @@ pub fn normalize_subject(subject: &str) -> Result<String, SubjectError> {
         .filter(|w| !w.is_empty())
         .collect();
     let joined = words.join(" ");
-    let mut chars = joined.chars();
-    let Some(first) = chars.next() else {
+    if joined.is_empty() {
         return Err(SubjectError::Empty);
-    };
-    let out: String = first.to_uppercase().chain(chars).collect();
+    }
+    let out = scatter_ucfirst::ucfirst(&joined);
     if out.len() + RESERVED > scatter_pages::MAX_TITLE_BYTES {
         return Err(SubjectError::TooLong);
     }

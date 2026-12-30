@@ -133,15 +133,15 @@ pub async fn resolve(ctx: &Ctx, site: &Site) -> Result<PageSet, ApiError> {
                 "invalidreason": "The requested page title is empty or contains only the name of a namespace."}));
             continue;
         };
-        let prefixed = site.prefixed(title.namespace, &title.text);
+        let prefixed = site.prefixed(title.namespace(), title.text());
         if prefixed != *t {
             set.normalized.push(json!({"from": t, "to": prefixed}));
         }
-        match pages::by_title(ctx.db(), tenant, &hidden, title.namespace, &title.text).await? {
+        match pages::by_title(ctx.db(), tenant, &hidden, &title).await? {
             Some(p) => docs.push((p, None)),
             None => set
                 .missing
-                .push(json!({"ns": title.namespace, "title": prefixed, "missing": flag(ctx)})),
+                .push(json!({"ns": title.namespace(), "title": prefixed, "missing": flag(ctx)})),
         }
     }
     for p in &pageids {

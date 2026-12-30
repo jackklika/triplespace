@@ -9,10 +9,11 @@
 //! trip. Most of these hash nothing themselves; they are refused all the same, so that the
 //! rule reads without exception.
 //!
-//! [`slice()`] is the one read that another crate's statement holds as a part: the rows of
-//! some partitions' records, for a statement that sets them against `view`. That
-//! statement joins the registry ([`crate::registry::join`]) for the rows' partitions and
-//! hands each row's name and function to [`check_hash`].
+//! [`Slice`] is the one read that another crate's statement holds as a part: the rows of
+//! some partitions' records, for a statement that sets them against `view`. It is a type,
+//! not text (22 §1.2 rule 13; 0129 §1): the statement is given to [`Slice::query`], which
+//! alone runs it, on the registry's rows of the partitions the slice names, and checks
+//! each one's hash function whether or not the statement found a record in it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,17 +26,6 @@ use crate::client::PgClient;
 use crate::ids::{from_db, partition_to_db, to_db};
 use crate::log::{computes, record_from};
 use crate::storage_error;
-
-/// Refuses a partition whose registry row names a hash function this release does not
-/// compute (01 §1.2): for a statement that reads records through [`slice()`] and has the
-/// row's `name` and `hash` beside each.
-///
-/// # Errors
-///
-/// [`StoreError::Refused`] for any other function.
-pub fn check_hash(name: &str, hash: &str) -> Result<(), StoreError> {
-    computes(name, hash)
-}
 
 /// Checks the hash function on each row, whose first two columns are the partition's name
 /// and function, and keeps the rows that found something: those `found` holds of.
@@ -228,9 +218,8 @@ pub async fn keys_before<C: PgClient>(
     Ok(checked(rows, text(2))?.iter().map(|r| r.get(2)).collect())
 }
 
-/// The statement of [`page_id_of`] (`$1` the key, `$2` the tenant or null), for a test of
-/// its plan.
-pub const PAGE_ID_OF: &str = "SELECT p.name, p.hash, x.page_id FROM log.partition p
+/// The statement of [`page_id_of`] (`$1` the key, `$2` the tenant or null).
+const PAGE_ID_OF: &str = "SELECT p.name, p.hash, x.page_id FROM log.partition p
            LEFT JOIN LATERAL (
              SELECT r.page_id FROM log.record r
               WHERE r.partition = p.partition AND r.key = $1 AND r.page_id IS NOT NULL
@@ -238,12 +227,43 @@ pub const PAGE_ID_OF: &str = "SELECT p.name, p.hash, x.page_id FROM log.partitio
           WHERE p.tenant IS NOT DISTINCT FROM $2 OR p.tenant IS NULL";
 
 /// The statement of [`page_ids_of`] (`$1` the keys, `$2` the tenant or null).
-pub const PAGE_IDS_OF: &str = "SELECT p.name, p.hash, x.key, x.page_id FROM log.partition p
+const PAGE_IDS_OF: &str = "SELECT p.name, p.hash, x.key, x.page_id FROM log.partition p
            LEFT JOIN LATERAL (
              SELECT r.key, r.page_id FROM log.record r
               WHERE r.partition = p.partition AND r.key = ANY($1) AND r.page_id IS NOT NULL
               OFFSET 0) x ON true
           WHERE p.tenant IS NOT DISTINCT FROM $2 OR p.tenant IS NULL";
+
+/// The plans of the statements of [`page_id_of`] and [`page_ids_of`] for one key, each as
+/// `EXPLAIN (ANALYZE)` prints it, for a test of which record tables they open
+/// (0013 A109). The statements are not exported as text: one that reads `log.record` is
+/// run by this module, which checks the hash function (22 §1.2 rule 13; 0129 §1).
+///
+/// # Errors
+///
+/// The database's.
+pub async fn page_id_plans<C: PgClient>(
+    client: &C,
+    tenant: Option<&str>,
+    key: &str,
+) -> Result<[String; 2], StoreError> {
+    const EXPLAIN: &str = "EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF)";
+    let lines = |rows: Vec<tokio_postgres::Row>| {
+        rows.iter()
+            .map(|r| r.get::<_, String>(0))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let one = query(client, &format!("{EXPLAIN} {PAGE_ID_OF}"), &[&key, &tenant]).await?;
+    let keys = vec![key.to_owned()];
+    let several = query(
+        client,
+        &format!("{EXPLAIN} {PAGE_IDS_OF}"),
+        &[&keys, &tenant],
+    )
+    .await?;
+    Ok([lines(one), lines(several)])
+}
 
 /// The page ID a key's records carry, among a tenant's partitions and the instance's
 /// (none: the instance's alone). `log.record` is partitioned by `partition`: the lateral
@@ -378,19 +398,109 @@ pub async fn highest_numbered<C: PgClient>(
         .transpose()
 }
 
-/// The rows of some partitions' records, as a part of another crate's statement: each
-/// record's `partition`, `"offset"`, `payload_type`, `key` and `page_id`, from the
-/// partitions the `bigint[]` `partitions` names, at offsets from `from` up to `to` (each a
-/// `bigint` that may be null) or at those the `bigint[]` `at` names (which may be null).
-/// The statement joins the registry for each row's partition and passes its name and hash
-/// function to [`check_hash`].
-#[must_use]
-pub fn slice(partitions: &str, from: &str, to: &str, at: &str) -> String {
-    format!(
-        "(SELECT r.partition, r.\"offset\", r.payload_type, r.key, r.page_id FROM log.record r
-          WHERE r.partition = ANY({partitions})
-            AND ({from}::bigint IS NULL OR r.\"offset\" >= {from})
-            AND ({to}::bigint IS NULL OR r.\"offset\" < {to})
-            AND ({at}::bigint[] IS NULL OR r.\"offset\" = ANY({at})))"
-    )
+/// The rows of some partitions' records, as a part of another crate's statement (22 §1.2
+/// rule 13; 0129 §1): each record's `partition`, `"offset"`, `payload_type`, `key` and
+/// `page_id`.
+///
+/// It is not text. It has no `Display`, `Deref` or `AsRef<str>`, and nothing returns its
+/// SQL: a statement holds it only inside [`Slice::query`], which runs the statement and
+/// checks the hash function of every partition the slice names (01 §1.2; 0006 A62). So a
+/// statement that reads `log.record` through a slice cannot be run without the check.
+///
+/// ```
+/// use scatter_log::store::StoreError;
+/// use scatter_log_postgres::PgClient;
+/// use scatter_log_postgres::reads::Slice;
+///
+/// async fn keys<C: PgClient>(client: &C, records: Slice) -> Result<usize, StoreError> {
+///     let rows = records
+///         .query(client, |r| format!("SELECT r.partition, r.key FROM {r} r"), &[])
+///         .await?;
+///     Ok(rows.len())
+/// }
+/// ```
+///
+/// The same statement, built around the slice and run without it, does not compile:
+///
+/// ```compile_fail
+/// use scatter_log::store::StoreError;
+/// use scatter_log_postgres::PgClient;
+/// use scatter_log_postgres::reads::Slice;
+///
+/// async fn keys<C: PgClient>(client: &C, records: Slice) -> Result<usize, StoreError> {
+///     let rows = client
+///         .query(&format!("SELECT r.partition, r.key FROM {records} r"), &[])
+///         .await
+///         .map_err(|e| StoreError::Storage(e.to_string()))?;
+///     Ok(rows.len())
+/// }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Slice {
+    /// The number of the `bigint[]` parameter that names the partitions.
+    partitions: usize,
+    /// The parenthesized `SELECT` over `log.record`.
+    records: String,
+}
+
+impl Slice {
+    /// The index, in a row [`Slice::query`] returns, of the first column of the statement
+    /// it ran: the partition's name and hash function come before it.
+    pub const FIRST: usize = 2;
+
+    /// The records of the partitions the statement's parameter `partitions` names (a
+    /// `bigint[]`), at offsets from parameter `from` up to parameter `to` (each a `bigint`
+    /// that may be null) or at those parameter `at` names (a `bigint[]` that may be null).
+    /// Each argument is a parameter's number: `2` for `$2`.
+    #[must_use]
+    pub fn new(partitions: usize, from: usize, to: usize, at: usize) -> Self {
+        Self {
+            partitions,
+            records: format!(
+                "(SELECT r.partition, r.\"offset\", r.payload_type, r.key, r.page_id FROM log.record r
+          WHERE r.partition = ANY(${partitions})
+            AND (${from}::bigint IS NULL OR r.\"offset\" >= ${from})
+            AND (${to}::bigint IS NULL OR r.\"offset\" < ${to})
+            AND (${at}::bigint[] IS NULL OR r.\"offset\" = ANY(${at})))"
+            ),
+        }
+    }
+
+    /// Runs the statement `statement` writes around the slice, which it is given as the
+    /// text to put after a `FROM` or `JOIN`, and returns the statement's rows. The
+    /// statement must have a column named `partition`, the partition of the record a row
+    /// is about, and `params` must hold the parameters the slice was made with.
+    ///
+    /// The statement runs as a part of one whose root is the registry: one row for each
+    /// partition the slice names, joined to the statement's rows for it. Each partition's
+    /// hash function is checked, so a partition whose row names a function this release
+    /// does not compute is refused whether or not the statement found a record in it, as
+    /// the other reads of this module are. A partition the registry does not hold has no
+    /// record and gives no row.
+    ///
+    /// Each row returned leads with the partition's name and its hash function; the
+    /// statement's own columns follow, from [`Slice::FIRST`]. The rows are in no order,
+    /// whatever order the statement asks for.
+    ///
+    /// # Errors
+    ///
+    /// The database's, or a hash function this release does not compute.
+    pub async fn query<C: PgClient>(
+        &self,
+        client: &C,
+        statement: impl FnOnce(&str) -> String,
+        params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+    ) -> Result<Vec<tokio_postgres::Row>, StoreError> {
+        let partitions = self.partitions;
+        let statement = statement(&self.records);
+        let sql = format!(
+            "SELECT slice_p.name, slice_p.hash, slice_q.*,
+                    slice_q.partition IS NOT NULL AS slice_found
+               FROM log.partition slice_p
+               LEFT JOIN ({statement}) slice_q ON slice_q.partition = slice_p.partition
+              WHERE slice_p.partition = ANY(${partitions})"
+        );
+        let rows = query(client, &sql, params).await?;
+        checked(rows, |r| r.get::<_, bool>(r.len() - 1))
+    }
 }

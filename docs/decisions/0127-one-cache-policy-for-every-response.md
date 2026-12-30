@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-18
-- **Updated:** 2026-12-29 (A14)
+- **Updated:** 2026-12-29 (A15)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0039](0039-files-and-media.md), [0056](0056-security-model.md), [0057](0057-web-tier.md), [0118](0118-enforcement-below-the-handler.md)
 
@@ -183,3 +183,12 @@ Replaced text: 03 §10.4, the paragraph *Two things are looser than the rule*.
 - **Source:** Direct: Claude, while building the completion of 0126, 2026-12-29; unconfirmed
 - **Change:** extends §2
 - **Summary:** A restriction on a page queues the tags of the subpages it encloses and of the threads homed on it or on them; a restriction on a set queues for each member what the member's own would, and so do the members a set gains or loses; and the answer that shows a record carries the tag of the page or entity the record was written to beside the record's. The hiding tests' first runs found each as an answer that held a marker and carried no tag the restriction queued (0126 A46): a subpage's history, render and comparison under a restriction on the page above; `action=compare` of the page a set's member entity is filed under, which A13 had closed for a restriction on the entity itself; and `GET /record/{partition}/{offset}`, whose only narrow tag was the record's, which a restriction on a page or entity never queues. A proxy kept each for its `s-maxage` after the restriction. Three calls of Claude's: the subpages and threads are added where the purge is decided (`purges::enclosed`, called by `moderation::stale` and by the dispatch for a set's moved members), since the restriction's own subjects were already bumped there; the record's answer is made to carry the subject's tag, read from its activity row, where the alternative was for every restriction to queue the tag of every record written to its target; and an answer that is the record's leaf alone carries the record's tag only, since the page's tag in its header would name a target the body withholds, which the marker test found when the first form of this put it there. No run found a thread's answer unreached under a restriction on its home, since no first run restricted a thread's home: the threads' half of `purges::enclosed` was written with the subpages' and is held by the hiding test of a talk page (0126 A46), in which an answer that held a text of the thread carried the thread's tag and not the talk page's. The claim for §2 moves to this entry. 03 §10.5 gains the paragraph.
+
+### A15. A restriction on a page always queues its talk page's tag
+
+- **Date:** 2026-12-29
+- **Source:** Direct: Claude, while fixing a finding of the daily review of 2026-12-29, 2026-12-29; unconfirmed
+- **Change:** corrects §2
+- **Summary:** A read restriction written on a page, changed or lifted bumps and tags the page's talk page, with the subpages and threads the talk page encloses, whether or not it changed whether the talk page is deleted. The text of A14 already said the talk page's tag is queued, and the code queued it only where the talk page's deletion changed: a confidential restriction that takes the talk page (`talk`) left the talk page, its subpages and its threads in a proxy until they expired, which the daily review of 2026-12-29 found. The talk page is queued for every restriction on its subject and not only for one that takes it, since what the restriction before this one took is not kept where the purge is decided: a restriction that leaves the talk page alone purges answers that then fill again unchanged. A test restricts a thread's subject page with `talk` and finds the talk page's tag and the thread's queued. Changed: 03 §10.5.
+
+Replaced text: 03 §10.5.

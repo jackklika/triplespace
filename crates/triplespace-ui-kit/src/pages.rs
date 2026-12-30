@@ -944,34 +944,38 @@ pub fn unknown_region(region: &str) -> Response {
 /// The main page's title when the API does not say (a stock Wikibase says `Main Page`).
 pub const DEFAULT_MAINPAGE: &str = "Project:Home";
 
-/// A title from a URL: underscores as spaces; empty for the main page.
+/// A title from a URL, as text as written ([`crate::titles::from_url`]): underscores as
+/// spaces; empty for the main page. The site does not know the wiki yet where it reads
+/// one, so this is no [`scatter_titles::Title`]: [`canonical`] and
+/// [`crate::titles::title`] make one once it does.
+#[must_use]
 pub fn display_title(raw: &str) -> String {
-    raw.replace('_', " ").trim().to_string()
+    crate::titles::from_url(raw)
 }
 
-/// A title with its first letter upper-cased, as MediaWiki's titles have it.
-fn first_upper(t: &str) -> String {
-    let mut c = t.chars();
-    c.next()
-        .map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
-}
-
-/// A title with the project namespace written canonically: `librarybase:Home` and
-/// `project:home` are `Project:Home`.
-pub fn canonical(title: &str, sitename: &str) -> String {
-    let t = title.replace('_', " ");
-    if let Some((ns, rest)) = t.split_once(':')
-        && (ns.trim().eq_ignore_ascii_case("project") || ns.trim().eq_ignore_ascii_case(sitename))
-    {
-        return format!("Project:{}", first_upper(rest.trim()));
-    }
-    first_upper(t.trim())
+/// A title written canonically ([`crate::titles::page`]; 0129 §2): the wiki's
+/// [`scatter_titles::Title`] of it under the registry's name for its namespace, so
+/// `librarybase:Home` and `project:home` are `Project:Home`.
+#[must_use]
+pub fn canonical(title: &str, site: &SiteInfo) -> String {
+    crate::titles::page(title, site)
 }
 
 /// Whether a title is the main page's.
 #[must_use]
 pub fn is_mainpage(title: &str, site: &SiteInfo) -> bool {
-    canonical(title, &site.sitename) == canonical(&site.mainpage, &site.sitename)
+    crate::titles::same(title, &site.mainpage, site)
+}
+
+/// Whether a missing page's title is the stock main page's, `Main Page` in any case, on a
+/// wiki whose main page is another: the site sends its reader to the wiki's. This is
+/// looser than a title on purpose (`Main page` and `Main Page` are two titles, and both
+/// go to the main page), so it is no comparison of [`scatter_titles::Title`]s (0129 A10);
+/// the spelling is still read as a title's, so `main__page` is it too.
+#[must_use]
+pub fn is_stock_mainpage(title: &str, site: &SiteInfo) -> bool {
+    !is_mainpage("Main Page", site)
+        && crate::titles::page(title, site).eq_ignore_ascii_case("Main Page")
 }
 
 /// A `302` to a page, cached as its inputs allow.
@@ -1007,7 +1011,7 @@ pub fn redirect_to_with(cx: &Context, title: &str, query: &BTreeMap<String, Stri
 /// where the API serves no pages, any other title (0008).
 pub fn no_page(cx: &Context, headers: &HeaderMap, title: String) -> Response {
     let special = title.starts_with("Special:");
-    if cx.site.mainpage != "Main Page" && title.eq_ignore_ascii_case("Main Page") {
+    if is_stock_mainpage(&title, &cx.site) {
         return redirect_to(cx, &cx.site.mainpage.clone());
     }
     respond(cx, headers, StatusCode::NOT_FOUND, |m| {
@@ -1405,5 +1409,18 @@ mod tests {
         }
         assert!(!is_mainpage("Home", &site));
         assert!(!is_mainpage("Main Page", &site));
+        // 0129 A10: the stock main page's title in any case, looser than a title.
+        for t in ["Main Page", "main page", "MAIN_PAGE", "Main  page"] {
+            assert!(is_stock_mainpage(t, &site), "{t}");
+        }
+        assert!(!is_stock_mainpage("Project:Main Page", &site));
+        assert!(!is_stock_mainpage("Main Pages", &site));
+        assert!(!is_stock_mainpage(
+            "Main Page",
+            &SiteInfo {
+                mainpage: "Main_Page".into(),
+                ..SiteInfo::default()
+            }
+        ));
     }
 }

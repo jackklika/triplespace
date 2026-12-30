@@ -138,11 +138,24 @@ def oldest_allowed(meta, versions):
     """For each publishable crate, the oldest published version each of its requirements on a
     publishable crate allows: `{crate: {dependency: version}}`. A crate with no such
     requirement, or with one no published version meets (which `unmet_requirements` reports),
-    is left out."""
+    is left out. So is a crate that depends on a publishable crate crates.io does not have
+    yet, with a line saying so: its package cannot be resolved outside the workspace until
+    that crate is published, and the dry run has built it with the workspace's (0115 A10)."""
     out = {}
     names = {p["name"] for p in publishable_packages(meta)}
     for p in publishable_packages(meta):
         pins = {}
+        new = sorted(
+            d["name"]
+            for d in p["dependencies"]
+            if d.get("kind") != "dev" and d["name"] in names and not versions.get(d["name"])
+        )
+        if new and versions.get(p["name"]):
+            print(
+                f"{p['name']}: not checked against the oldest versions it allows until "
+                f"{', '.join(new)} is published"
+            )
+            continue
         for d in p["dependencies"]:
             name, req = d["name"], d.get("req", "*")
             if d.get("kind") == "dev" or name not in names or not versions.get(name):

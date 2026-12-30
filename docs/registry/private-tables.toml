@@ -8,8 +8,8 @@
 # An entry:
 #   name   the table, without its schema.
 #   owner  the one module that writes it, as `crate::module` (22 §1.2 rule 13; 0129 §1):
-#          `cargo xtask sql` fails for an INSERT, UPDATE, DELETE or TRUNCATE on the table
-#          anywhere else. Absent only for a table nothing writes yet, which holds
+#          `cargo xtask sql` fails for an INSERT, UPDATE, DELETE, TRUNCATE, MERGE or
+#          COPY … FROM on the table anywhere else. Absent only for a table nothing writes yet, which holds
 #          nothing: an entry with no owner and a part in `holds` does not parse (0126 A39).
 #   holds  the parts of a record it can keep a copy of, or something derived from one:
 #          "content", "comment", "attestation" (what an erasure takes, 01 §5.3) and

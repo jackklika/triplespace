@@ -16,7 +16,7 @@ use ed25519_dalek::{Signature, Verifier as _, VerifyingKey};
 use scatter_log::cbor::{self, Value};
 use scatter_log::hash::{self, Hash};
 use scatter_log::record::Record;
-use scatter_log::registry::ALG_ED25519;
+use scatter_log::registry::{ALG_ED25519, KeyId};
 
 /// What an attestation carries, as far as signatures go.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -340,7 +340,7 @@ impl Attestation {
     pub fn verify(
         &self,
         record: &Record,
-        lookup: impl Fn(&str) -> Option<[u8; 32]>,
+        lookup: impl Fn(&KeyId) -> Option<[u8; 32]>,
     ) -> Result<bool, AttestError> {
         let Some(field) = self.signature() else {
             return Ok(false);
@@ -351,8 +351,12 @@ impl Attestation {
         if field.alg != ALG_ED25519 {
             return Err(AttestError::Algorithm(field.alg.clone()));
         }
-        let public =
-            lookup(&field.key).ok_or_else(|| AttestError::UnknownKey(field.key.clone()))?;
+        // The signature's `key` is text as the record gives it; text that is no key ID
+        // names no key (0129 §2).
+        let public = KeyId::parse(&field.key)
+            .ok()
+            .and_then(|id| lookup(&id))
+            .ok_or_else(|| AttestError::UnknownKey(field.key.clone()))?;
         let key = VerifyingKey::from_bytes(&public)
             .map_err(|_| AttestError::PublicKey(field.key.clone()))?;
         let sig = Signature::from_slice(&field.sig).map_err(|_| AttestError::Field)?;
@@ -367,7 +371,7 @@ impl Attestation {
 #[must_use]
 pub fn client_signature(
     key: &ed25519_dalek::SigningKey,
-    key_id: &str,
+    key_id: &KeyId,
     content: &[u8],
     comment: &[u8],
 ) -> Value {
@@ -381,7 +385,7 @@ pub fn client_signature(
 #[must_use]
 pub fn instance_signature(
     key: &ed25519_dalek::SigningKey,
-    key_id: &str,
+    key_id: &KeyId,
     content: &[u8],
     comment: &[u8],
     authority: &[u8],
@@ -391,9 +395,9 @@ pub fn instance_signature(
     signature_value(key_id, &sig.to_bytes())
 }
 
-fn signature_value(key_id: &str, sig: &[u8; 64]) -> Value {
+fn signature_value(key_id: &KeyId, sig: &[u8; 64]) -> Value {
     Value::map(vec![
-        (Value::text("key"), Value::text(key_id)),
+        (Value::text("key"), Value::text(key_id.as_str())),
         (Value::text("alg"), Value::text(ALG_ED25519)),
         (Value::text("sig"), Value::Bytes(sig.to_vec())),
     ])
@@ -447,7 +451,7 @@ mod tests {
         let sk = SigningKey::from_bytes(&[5; 32]);
         let pk = sk.verifying_key().to_bytes();
         let id = key_id(&pk);
-        let lookup = |k: &str| (k == id).then_some(pk);
+        let lookup = |k: &KeyId| (*k == id).then_some(pk);
         let (content, comment) = parts();
 
         // The instance's founding record: no actor, no authority.
@@ -514,7 +518,7 @@ mod tests {
         ]));
         let a = Attestation::of(&r).unwrap();
         assert!(matches!(a, Attestation::Client { .. }));
-        let lookup = |k: &str| (k == id).then_some(pk);
+        let lookup = |k: &KeyId| (*k == id).then_some(pk);
         assert_eq!(a.verify(&r, lookup), Ok(true));
         assert!(matches!(
             a.verify(&r, |_| None),

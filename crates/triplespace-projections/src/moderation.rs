@@ -258,7 +258,7 @@ async fn read_before(
 /// no entity or page is the account, and queues the tenant's tag beside its own, since
 /// the answers that show an account carry their own subjects' tags and none the
 /// account's (0014 A50). `talk` is the talk page whose deletion the ACL changed with its
-/// page, if any.
+/// page, if any; a page's talk page is bumped and tagged either way (0127 A15).
 async fn stale(
     cx: &PgCx,
     tenant: &str,
@@ -270,6 +270,16 @@ async fn stale(
     match target {
         Target::Page(p) => {
             let mut subjects = vec![Subject::Page(*p)];
+            // Its talk page too, whether or not its deletion changed: a restriction may
+            // take the talk page with the page (`talk`; 09 §4.4), and one written,
+            // changed or retired then hides or shows the talk page, its subpages and
+            // its threads, whose answers carry their own tags. It is bumped and tagged
+            // for every restriction on its subject, since what the restriction before
+            // this one took is not kept here (0127 A15).
+            let talk = match talk {
+                Some(t) => Some(t),
+                None => talk_page_of(cx, tenant, *p).await?,
+            };
             subjects.extend(talk.and_then(|t| u64::try_from(t).ok()).map(Subject::Page));
             // The subpages and the threads the page encloses are hidden or shown with
             // it, and answer under their own tags (03 §10.5; 0127 A14).
@@ -412,6 +422,20 @@ pub(crate) async fn bump_epoch(cx: &PgCx, tenant: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The talk page of page `id`, where it has one that is not itself.
+async fn talk_page_of(cx: &PgCx, tenant: &str, id: u64) -> Result<Option<i64>, String> {
+    let page = i64::try_from(id).map_err(|e| e.to_string())?;
+    Ok(cx
+        .query_opt(
+            "SELECT page_id FROM view.talk_page WHERE tenant = $1 AND target_kind = 1 AND target_id = $2",
+            &[&tenant, &id.to_string()],
+        )
+        .await
+        .map_err(|e| sql(&e))?
+        .map(|r| r.get::<_, i64>(0))
+        .filter(|t| *t != page))
+}
+
 /// Applies a page ACL; returns the rows changed, and the talk page whose deletion changed
 /// with it, if any.
 async fn page(
@@ -425,15 +449,7 @@ async fn page(
     let deleted = acl.is_some_and(deletes);
     rows += crate::pages::set_deleted(cx, tenant, page, deleted).await?;
     // The talk page goes with it, or comes back unless its own ACL deletes it.
-    let talk = cx
-        .query_opt(
-            "SELECT page_id FROM view.talk_page WHERE tenant = $1 AND target_kind = 1 AND target_id = $2",
-            &[&tenant, &id.to_string()],
-        )
-        .await
-        .map_err(|e| sql(&e))?
-        .map(|r| r.get::<_, i64>(0))
-        .filter(|t| *t != page);
+    let talk = talk_page_of(cx, tenant, id).await?;
     if let Some(t) = talk {
         let talk_deleted = if deleted {
             acl.is_some_and(|a| a.talk)

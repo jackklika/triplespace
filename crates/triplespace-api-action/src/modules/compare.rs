@@ -193,7 +193,7 @@ async fn side(ctx: &Ctx, site: &Site, prefix: &str) -> Result<Option<Rev>, ApiEr
                 .ok_or_else(|| ApiError::new("invalidtitle", format!("Bad title \"{t}\".")))?;
             pageset::document_ask(
                 site,
-                pages::by_title(ctx.db(), tenant, &hidden, title.namespace, &title.text)
+                pages::by_title(ctx.db(), tenant, &hidden, &title)
                     .await?
                     .ok_or_else(missing_title)?,
             )
@@ -221,9 +221,7 @@ async fn talk_side(ctx: &Ctx, site: &Site, prefix: &str) -> Result<Option<PageAs
     let hidden = pages::hidden(ctx).await?;
     let page = if let Some(t) = ctx.params.get(&format!("{prefix}title")) {
         match pages::resolve_title(site, t) {
-            Some(title) => {
-                pages::by_title(ctx.db(), tenant, &hidden, title.namespace, &title.text).await?
-            }
+            Some(title) => pages::by_title(ctx.db(), tenant, &hidden, &title).await?,
             None => None,
         }
     } else if let Some(id) = ctx.params.get(&format!("{prefix}id")) {

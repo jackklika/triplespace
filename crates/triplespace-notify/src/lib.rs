@@ -101,7 +101,11 @@ async fn local_inbox(cx: &PgCx, tenant: &str, key: &str) -> Result<Option<String
 }
 
 /// The local accounts with these names on the tenant, by name.
-async fn by_name(cx: &PgCx, tenant: &str, names: &[String]) -> Result<Vec<String>, String> {
+async fn by_name(
+    cx: &PgCx,
+    tenant: &str,
+    names: &[triplespace_projections::queries::actors::UserName],
+) -> Result<Vec<String>, String> {
     if names.is_empty() {
         return Ok(Vec::new());
     }

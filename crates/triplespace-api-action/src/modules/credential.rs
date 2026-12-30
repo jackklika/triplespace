@@ -179,7 +179,13 @@ async fn keys_of(
             if keys.contains_key(&id) {
                 continue;
             }
-            let found = match queries::actors::signing_key(ctx.db(), tenant, &id).await? {
+            // A proof names its key as text, which `triplespace-credentials` keeps; text
+            // that is no key ID is no key's (22 §1.2 rule 14; 0129 §2).
+            let registered = match scatter_actors::KeyId::parse(&id) {
+                Ok(key) => queries::actors::signing_key(ctx.db(), tenant, &key).await?,
+                Err(_) => None,
+            };
+            let found = match registered {
                 Some((actor, key)) => {
                     let issuer = queries::actors::memberships(ctx.db(), tenant, &actor, now)
                         .await?
@@ -411,7 +417,7 @@ fn method(
         .and_then(|bytes| ed25519_dalek::VerifyingKey::from_bytes(&bytes).ok())?;
     let revoked = key.revoked_at.map(triplespace_projections::feed::iso8601);
     Some(triplespace_credentials::multibase::multikey(
-        &registry.key(&key.key_id),
+        &registry.key(key.key_id.as_str()),
         &registry.issuer(),
         &public,
         revoked.as_deref(),
@@ -471,11 +477,10 @@ pub async fn issuer(ctx: &mut Ctx) -> Result<Stored, ApiError> {
 pub async fn key(ctx: &mut Ctx, key_id: &str) -> Result<Stored, ApiError> {
     ctx.caller.require("read").map_err(|_| missing())?;
     let settings = settings(ctx).await?;
-    if key_id.is_empty() || !key_id.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return Err(missing());
-    }
+    // The path's text is a key ID or it names nothing (22 §1.2 rule 14; 0129 §2).
+    let key_id = scatter_actors::KeyId::parse(key_id).map_err(|_| missing())?;
     let tenant = &ctx.tenant.slug;
-    let (actor, key) = queries::actors::signing_key(ctx.db(), tenant, key_id)
+    let (actor, key) = queries::actors::signing_key(ctx.db(), tenant, &key_id)
         .await?
         .ok_or_else(missing)?;
     let now = i64::try_from(crate::edit::now_micros()).unwrap_or(i64::MAX);

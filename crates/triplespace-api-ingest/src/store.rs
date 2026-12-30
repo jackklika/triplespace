@@ -939,7 +939,7 @@ impl IngestStore for PgIngest {
                         property,
                         triplespace_projections::resolvers::bound(),
                     );
-                    let found = entities::by_identifier(cx, tenant, property.as_str(), k.as_str())
+                    let found = entities::by_identifier(cx, tenant, property.as_str(), &k)
                         .await
                         .map_err(db)?;
                     if let Some(id) = found {

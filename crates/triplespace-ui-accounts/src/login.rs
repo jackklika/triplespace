@@ -230,15 +230,20 @@ fn login_model(
     }
 }
 
+/// Whether a title names a special page whose name starts with one of `heads` (lower
+/// case), in any spelling of the title (0129 §2): `special:userLogin`, `Special :UserLogout`.
+pub(crate) fn special_starts(title: &str, heads: &[&str]) -> bool {
+    triplespace_ui_kit::titles::special_name(title).is_some_and(|n| {
+        let n = n.to_lowercase();
+        heads.iter().any(|h| n.starts_with(h))
+    })
+}
+
 /// The page to return to: `returnto` where it is a title, else the main page; never the
 /// login or logout page itself.
 fn returnto(cx: &Context, value: Option<&String>) -> String {
-    let t = value.map_or("", |v| v.trim()).replace('_', " ");
-    if t.is_empty()
-        || t.contains("://")
-        || t.starts_with('/')
-        || t.to_ascii_lowercase().starts_with("special:userlog")
-    {
+    let t = triplespace_ui_kit::titles::spaced(value.map_or("", |v| v.trim()));
+    if t.is_empty() || t.contains("://") || t.starts_with('/') || special_starts(&t, &["userlog"]) {
         cx.site.mainpage.clone()
     } else {
         t

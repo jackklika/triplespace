@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scatter_log::record::Record;
 use scatter_log_postgres::PgClient as _;
+use scatter_normalize::ValueKey;
 use scatter_wikibase_fusion::key::value_key;
 use scatter_wikibase_ids::TriplespaceId as _;
 use scatter_wikibase_model::entity::Entity;
@@ -32,8 +33,10 @@ fn sql(e: &tokio_postgres::Error) -> String {
     crate::common::describe(e)
 }
 
-/// A value of an inference property: the property, as stored, and the normalized key.
-pub(crate) type Value = (String, String);
+/// A value of an inference property: the property, as stored, and the normalized key,
+/// which stays the [`ValueKey`] the index's key function made or the column was read
+/// into (0129 §2; 22 §1.2 rule 14).
+pub(crate) type Value = (String, ValueKey);
 
 /// The inference values of a block's entities, by entity: as `view.identifier` had them
 /// when the block began, then as each record leaves them.
@@ -59,7 +62,7 @@ pub(crate) fn values_of(entity: &Entity, infer: &[String]) -> BTreeSet<Value> {
                     &s.mainsnak.property,
                     crate::resolvers::bound(),
                 );
-                (property.to_string(), key.as_str().to_string())
+                (property.to_string(), key)
             })
         })
         .collect()
@@ -85,9 +88,12 @@ pub(crate) async fn held(
         .await
         .map_err(|e| sql(&e))?
     {
-        out.entry(r.get(0))
-            .or_default()
-            .insert((r.get(1), r.get(2)));
+        // The column is read into its type. A row whose text is no key the key function
+        // makes holds no value an entity's state can be compared with, and is left out.
+        let Some(key) = crate::resolvers::stored_key(r.get(2)) else {
+            continue;
+        };
+        out.entry(r.get(0)).or_default().insert((r.get(1), key));
     }
     Ok(out)
 }
@@ -116,7 +122,7 @@ pub(crate) async fn relink(
             .query(
                 "SELECT DISTINCT entity_id FROM view.identifier
                   WHERE tenant = '' AND property = $1 AND value_key = $2 AND NOT (entity_id = ANY($3))",
-                &[property, key, &known],
+                &[property, &key.as_str(), &known],
             )
             .await
             .map_err(|e| sql(&e))?
@@ -193,6 +199,36 @@ pub fn links_of_value(holders: &[String]) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 0129 §2; 22 §1.2 rule 14: an inference value's key is the `ValueKey` the index's
+    // key function makes, and that key's text reads back into the same key. The reads
+    // of the column and of a link's source are tested against the database, in
+    // `tests/steps.rs`.
+    #[test]
+    fn an_inference_value_is_keyed_as_the_index_keys_it() {
+        let doi = crate::resolvers::bound()
+            .properties("doi")
+            .next()
+            .expect("a property bound to doi");
+        let entity: Entity = serde_json::from_value(serde_json::json!({
+            "type": "item", "id": "Q1",
+            "claims": { doi: [{
+                "type": "statement", "rank": "normal", "id": "Q1$6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+                "mainsnak": { "snaktype": "value", "property": doi, "datatype": "external-id",
+                    "datavalue": { "type": "string", "value": "https://doi.org/10.1000/ABC" } }
+            }] }
+        }))
+        .unwrap();
+        let held = values_of(&entity, &[doi.to_string()]);
+        let (property, key): &Value = held.iter().next().expect("one value");
+        assert_eq!(property, doi);
+        assert_eq!(key.as_str(), "external-id\u{1f}10.1000/abc");
+        assert_eq!(
+            crate::resolvers::stored_key(key.as_str()).as_ref(),
+            Some(key)
+        );
+        assert!(values_of(&entity, &[]).is_empty());
+    }
 
     fn ids(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| (*s).to_string()).collect()

@@ -3120,6 +3120,7 @@ dependencies = [
  "ed25519-dalek",
  "getrandom 0.4.4",
  "oxrdf",
+ "scatter-ucfirst",
  "scatter-zbase32",
  "serde",
  "serde_json",
@@ -3178,6 +3179,7 @@ name = "scatter-files"
 version = "0.1.0"
 dependencies = [
  "quick-xml 0.43.0",
+ "scatter-ucfirst",
  "serde",
  "serde_json",
  "toml",
@@ -3336,6 +3338,7 @@ dependencies = [
  "bzip2",
  "flate2",
  "quick-xml 0.43.0",
+ "scatter-ucfirst",
  "scatter-wikitext",
  "serde",
  "serde_json",
@@ -3360,6 +3363,7 @@ name = "scatter-threads"
 version = "0.1.0"
 dependencies = [
  "scatter-pages",
+ "scatter-ucfirst",
  "serde",
  "serde_json",
  "toml",
@@ -3370,9 +3374,14 @@ name = "scatter-titles"
 version = "0.1.0"
 dependencies = [
  "scatter-pages",
+ "scatter-ucfirst",
  "serde",
  "toml",
 ]
+
+[[package]]
+name = "scatter-ucfirst"
+version = "0.1.0"
 
 [[package]]
 name = "scatter-vocab"
@@ -3482,6 +3491,7 @@ dependencies = [
  "ammonia",
  "html5ever",
  "markup5ever_rcdom",
+ "scatter-ucfirst",
  "scatter-wikitext-expand",
  "scatter-wikitext-parse",
  "serde_json",
@@ -3491,6 +3501,7 @@ dependencies = [
 name = "scatter-wikitext-expand"
 version = "0.2.1"
 dependencies = [
+ "scatter-ucfirst",
  "serde",
  "toml",
 ]
@@ -4543,6 +4554,7 @@ dependencies = [
  "redis",
  "reqwest",
  "scatter-log",
+ "scatter-titles",
  "scatter-zbase32",
  "serde",
  "serde_json",
@@ -4672,6 +4684,7 @@ dependencies = [
  "scatter-pages",
  "scatter-projection",
  "scatter-providers",
+ "scatter-titles",
  "scatter-wikibase-changeset",
  "scatter-wikibase-ids",
  "scatter-wikibase-model",

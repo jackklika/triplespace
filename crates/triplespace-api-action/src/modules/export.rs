@@ -84,7 +84,7 @@ pub async fn export(
     let base = format!(
         "{}/wiki/{}",
         ctx.tenant.public_base.trim_end_matches('/'),
-        super::query::MAIN_PAGE.replace(' ', "_")
+        scatter_titles::underscored(super::query::MAIN_PAGE)
     );
     let site_info = xml::site_info(
         &names,
@@ -266,14 +266,13 @@ pub async fn categorymembers(
     } = asked(ctx)?;
     let site = crate::pages::Site::load(ctx).await?;
     let Some(category) =
-        crate::pages::resolve_title(&site, title).filter(|t| t.namespace == NS_CATEGORY)
+        crate::pages::resolve_title(&site, title).filter(|t| t.namespace() == NS_CATEGORY)
     else {
         return Err(ApiError::new(
             "invalidcategory",
             "The category name you entered is not valid.",
         ));
     };
-    let name = xml::category_name(&category.text);
     let props = ctx.params.list("cmprop");
     let shows = |p: &str| {
         if generator || props.is_empty() {
@@ -292,7 +291,7 @@ pub async fn categorymembers(
         let members = xml::category_members_after(
             ctx.db(),
             &ctx.tenant.slug,
-            &name,
+            &category,
             after.as_ref().map(|(key, id)| (key.as_str(), *id)),
             batch,
         )

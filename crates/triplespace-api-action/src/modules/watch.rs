@@ -185,7 +185,7 @@ pub async fn raw(ctx: &Ctx, body: &mut Map<String, Value>) -> Result<(), ApiErro
     let descending = ctx.params.get("wrdir") == Some("descending");
     let from = ctx.params.get("wrcontinue").map(|c| {
         let (ns, t) = c.split_once('|').unwrap_or(("0", c));
-        (ns.parse::<i32>().unwrap_or(0), t.replace('_', " "))
+        (ns.parse::<i32>().unwrap_or(0), scatter_titles::spaced(t))
     });
     let watches = watch::list(ctx.accounts().await?, &holder, watching::MAX_WATCHES, None).await?;
     let mut entries: Vec<(i32, String, Option<i64>)> = Vec::new();

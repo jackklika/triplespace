@@ -17,7 +17,7 @@
 
 use scatter_log::cbor::Value;
 use scatter_log::record::Record;
-use scatter_log::registry::{ALG_ED25519, KeyEntry, PAYLOAD_CONFIG};
+use scatter_log::registry::{ALG_ED25519, KeyEntry, KeyId, PAYLOAD_CONFIG};
 
 use crate::attest::{AttestError, Attestation};
 use crate::note::NoteVerifier;
@@ -50,6 +50,13 @@ impl ChainKey {
     #[must_use]
     pub fn public_key(&self) -> Option<[u8; 32]> {
         self.entry.public_key.as_slice().try_into().ok()
+    }
+
+    /// The key's ID: that of its public key, which is the one its entry gives
+    /// ([`KeyChain::push`] takes no other).
+    #[must_use]
+    pub fn id(&self) -> KeyId {
+        KeyId::of(&self.entry.public_key)
     }
 }
 
@@ -284,23 +291,25 @@ impl KeyChain {
     /// that is one key at any moment; until a late copy is made, the key before it, which
     /// the tenant still went by, is accepted beside it (01 §4.3; 0006 A73).
     #[must_use]
-    pub fn signs_at(&self, key_id: &str, at: u64) -> bool {
+    pub fn signs_at(&self, key_id: &KeyId, at: u64) -> bool {
         self.keys.iter().enumerate().any(|(i, k)| {
-            k.entry.key_id == key_id
+            k.entry.key_id == key_id.as_str()
                 && k.since <= at
                 && self.keys[i + 1..].iter().all(|later| later.taken > at)
         })
     }
 
-    /// The key with an ID.
+    /// The key with an ID. A chain holds only entries whose ID is their public key's
+    /// ([`KeyChain::push`]), so the entry's text is compared with a [`KeyId`] as it stands
+    /// (0129 §2).
     #[must_use]
-    pub fn get(&self, key_id: &str) -> Option<&ChainKey> {
-        self.keys.iter().find(|k| k.entry.key_id == key_id)
+    pub fn get(&self, key_id: &KeyId) -> Option<&ChainKey> {
+        self.keys.iter().find(|k| k.entry.key_id == key_id.as_str())
     }
 
     /// The public key for an ID, in the form [`Attestation::verify`] takes.
     #[must_use]
-    pub fn lookup(&self, key_id: &str) -> Option<[u8; 32]> {
+    pub fn lookup(&self, key_id: &KeyId) -> Option<[u8; 32]> {
         self.get(key_id).and_then(ChainKey::public_key)
     }
 
@@ -343,7 +352,7 @@ mod tests {
         if let Some((sk, id)) = signer {
             attestation.push((
                 Value::text("signature"),
-                client_signature(sk, id, &content, &comment),
+                client_signature(sk, &KeyId::parse(id).unwrap(), &content, &comment),
             ));
         }
         let body = Body::core(
@@ -388,10 +397,13 @@ mod tests {
             (1001, [false, true, false]),
             (1002, [false, false, true]),
         ] {
-            let ids = [&ea.key_id, &eb.key_id, &ec.key_id];
-            assert_eq!(ids.map(|id| chain.signs_at(id, at)), signs, "{at}");
+            let ids = [&ea, &eb, &ec].map(|e| e.id().unwrap());
+            assert_eq!(ids.map(|id| chain.signs_at(&id, at)), signs, "{at}");
         }
-        assert_eq!(chain.lookup(&ea.key_id), Some(a.verifying_key().to_bytes()));
+        assert_eq!(
+            chain.lookup(&ea.id().unwrap()),
+            Some(a.verifying_key().to_bytes())
+        );
         assert_eq!(chain.verifiers("h/log/config").len(), 3);
 
         // Signed by the wrong key.
@@ -498,7 +510,7 @@ mod tests {
             (1050, [false, false, false, true]),
         ] {
             assert_eq!(
-                [0, 1, 2, 3].map(|n: usize| chain.signs_at(&e[n].key_id, at)),
+                [0, 1, 2, 3].map(|n: usize| chain.signs_at(&e[n].id().unwrap(), at)),
                 signs,
                 "{at}"
             );

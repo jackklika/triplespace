@@ -32,7 +32,7 @@ fn subject_of(title: &str) -> Option<String> {
     title
         .strip_prefix("Special:")
         .and_then(|t| t.split_once('/'))
-        .map(|(_, rest)| rest.replace('_', " ").trim().to_string())
+        .map(|(_, rest)| triplespace_ui_kit::titles::spaced(rest).trim().to_string())
         .filter(|s| !s.is_empty())
 }
 

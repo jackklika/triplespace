@@ -214,13 +214,13 @@ pub async fn serve(
     let subpage = title
         .strip_prefix("Special:")
         .and_then(|t| t.split_once('/'))
-        .map(|(_, rest)| rest.replace('_', " ").trim().to_string())
+        .map(|(_, rest)| triplespace_ui_kit::titles::spaced(rest).trim().to_string())
         .filter(|s| !s.is_empty());
     let arg = subpage.clone().or_else(|| {
         ["page", "target"]
             .iter()
             .filter_map(|k| params.map.get(*k))
-            .map(|v| v.replace('_', " ").trim().to_string())
+            .map(|v| triplespace_ui_kit::titles::spaced(v).trim().to_string())
             .find(|v| !v.is_empty())
     });
     let mut keep: BTreeMap<String, String> = params
@@ -234,7 +234,10 @@ pub async fn serve(
         Which::MyPage | Which::MyTalk | Which::MyContributions | Which::MyLog => {
             let Some(user) = cx.user.clone() else {
                 let mut q = BTreeMap::new();
-                q.insert("returnto".to_string(), title.replace('_', " "));
+                q.insert(
+                    "returnto".to_string(),
+                    triplespace_ui_kit::titles::spaced(title),
+                );
                 return pages::redirect_to_with(&cx, "Special:UserLogin", &q);
             };
             let sub = arg.map(|a| format!("/{a}")).unwrap_or_default();
@@ -472,7 +475,7 @@ fn diff_of(arg: &str) -> Option<(Option<u64>, String, u64)> {
 /// A title a page could have: written canonically, not empty, and not in `Special:` or
 /// `Media:`.
 fn page_title(cx: &Context, raw: &str) -> Option<String> {
-    let t = pages::canonical(raw, &cx.site.sitename);
+    let t = pages::canonical(raw, &cx.site);
     let (ns, rest) = split(&t)?;
     (ns.kind != NsKind::Virtual && !rest.is_empty()).then_some(t)
 }

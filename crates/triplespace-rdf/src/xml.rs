@@ -27,6 +27,7 @@ use mwdump::{Namespace, PageHeader, Revision, SiteInfo};
 use scatter_integrity::bundle::Withhold;
 use scatter_log::body::{ATTESTATION, COMMENT, CONTENT};
 use scatter_log_postgres::{PgClient, ids, log};
+use scatter_titles::{FirstLetterOnly, Namespaces, Title};
 use scatter_wikibase_model::EntityId;
 use tokio_postgres::GenericClient;
 use triplespace_projections::common::Partitions;
@@ -885,9 +886,9 @@ pub async fn pages_in_namespace<C: GenericClient>(
         .collect())
 }
 
-/// The pages in a category, up to [`PAGELIST_LIMIT`]: what `addcat` adds. The name is
-/// taken without its `Category:` prefix, with spaces for underscores and its first
-/// letter upper-cased, as the category rows are kept.
+/// The pages in a category, up to [`PAGELIST_LIMIT`]: what `addcat` adds. The category
+/// is a title of the Category namespace ([`category_title`]), whose text is the name the
+/// category rows are kept under.
 ///
 /// # Errors
 ///
@@ -895,9 +896,9 @@ pub async fn pages_in_namespace<C: GenericClient>(
 pub async fn pages_in_category<C: GenericClient>(
     client: &C,
     tenant: &str,
-    category: &str,
+    category: &Title,
 ) -> Result<Vec<(u64, i32, String)>, BuildError> {
-    let name = category_name(category);
+    let name = category.text();
     let rows = client
         .query(
             concat!(
@@ -942,7 +943,7 @@ pub struct Member {
 
 /// Up to `limit` members of a category by sort key and then page ID, each page once,
 /// starting after `after` (a member's sort key and page ID) where one is given: one page
-/// of `list=categorymembers` (0038 §13, A19). `category` is as [`category_name`] gives it.
+/// of `list=categorymembers` (0038 §13, A19). `category` is as [`category_title`] gives it.
 ///
 /// # Errors
 ///
@@ -950,10 +951,11 @@ pub struct Member {
 pub async fn category_members_after<C: GenericClient>(
     client: &C,
     tenant: &str,
-    category: &str,
+    category: &Title,
     after: Option<(&str, u64)>,
     limit: i64,
 ) -> Result<Vec<Member>, BuildError> {
+    let category = category.text();
     let (key, id) = match after {
         Some((key, id)) => (Some(key), i64::try_from(id).unwrap_or(i64::MAX)),
         None => (None, 0),
@@ -986,21 +988,28 @@ pub async fn category_members_after<C: GenericClient>(
         .collect())
 }
 
-/// A category name as the rows keep it.
+/// The category a name as written names, with its `Category:` prefix or without: a title
+/// of the Category namespace in its normal form (0129 §2, A9), whose text is the name the
+/// category rows are kept under. The prefix is the registry's name for the namespace; a
+/// name with another prefix, or none, is the whole name. `None` where it is no title.
 #[must_use]
-pub fn category_name(category: &str) -> String {
-    let name = category.trim().replace('_', " ");
-    let name = name.trim();
-    let name = name
-        .split_once(':')
-        .filter(|(prefix, _)| prefix.trim().eq_ignore_ascii_case("category"))
-        .map_or(name, |(_, rest)| rest.trim());
-    let mut chars = name.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
-    }
+pub fn category_title(category: &str) -> Option<Title> {
+    let table = Namespaces::embedded();
+    let name = match category.split_once(':') {
+        Some((prefix, rest))
+            if table
+                .by_any_name(prefix)
+                .is_some_and(|n| n.id == NS_CATEGORY) =>
+        {
+            rest
+        }
+        _ => category,
+    };
+    Title::in_namespace(NS_CATEGORY, name, table, &FirstLetterOnly)
 }
+
+/// The Category namespace.
+const NS_CATEGORY: i32 = 14;
 
 #[cfg(test)]
 mod tests {
@@ -1008,10 +1017,17 @@ mod tests {
 
     #[test]
     fn categories_are_named_as_the_rows_keep_them() {
-        assert_eq!(category_name("Category:foo_bar"), "Foo bar");
-        assert_eq!(category_name(" foo "), "Foo");
-        assert_eq!(category_name("category: Wiki "), "Wiki");
-        assert_eq!(category_name(""), "");
+        // 0129 §2
+        let name = |s: &str| category_title(s).map(|t| t.text().to_string());
+        assert_eq!(name("Category:foo_bar").as_deref(), Some("Foo bar"));
+        assert_eq!(name(" foo ").as_deref(), Some("Foo"));
+        assert_eq!(name("category: Wiki ").as_deref(), Some("Wiki"));
+        assert_eq!(name("foo  bar").as_deref(), Some("Foo bar"));
+        assert_eq!(name("Help:foo").as_deref(), Some("Help:foo"));
+        assert_eq!(name(""), None);
+        assert_eq!(name("Category:"), None);
+        assert_eq!(name("Category:a#b"), None);
+        assert_eq!(category_title("x").map(|t| t.namespace()), Some(14));
     }
 
     #[test]

@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use scatter_keyed::SchemeRegistry;
 pub use scatter_normalize::Resolver;
-use scatter_normalize::ResolverRegistry;
+use scatter_normalize::{ResolverRegistry, ValueKey};
 use scatter_wikibase_fusion::key::Bound;
 
 use crate::acl_read::Hidden;
@@ -120,7 +120,9 @@ pub async fn lookup(
     if hidden.every_entity() || properties.is_empty() {
         return Ok(Vec::new());
     }
-    let value_key = format!("external-id\u{1F}{key}");
+    // The key the index holds for `key`, made by the type's own maker and not joined by
+    // hand (0129 §2; 22 §1.2 rule 14).
+    let value_key = ValueKey::exact("external-id", key);
     // Both members are tested with the one entity predicate, the graphs that hold each
     // among it (0056 §8; 09 §9.3).
     let rows = db
@@ -155,7 +157,7 @@ pub async fn lookup(
             &[
                 &tenant,
                 &properties,
-                &value_key,
+                &value_key.as_str(),
                 &hidden.entity_ids(),
                 &hidden.entity_types(),
                 &MAX_CANDIDATES,
@@ -168,7 +170,7 @@ pub async fn lookup(
         let member: String = row.get(2);
         let values = db
             .query(
-                "SELECT DISTINCT substr(i.value_key, 13) FROM view.identifier i
+                "SELECT DISTINCT i.value_key FROM view.identifier i
                  WHERE i.tenant IN ($1, '') AND i.entity_id = $2 AND i.property = ANY($3)
                    AND (i.tenant = $1 OR NOT EXISTS (
                      SELECT 1 FROM view.entity o WHERE o.tenant = $1 AND o.id = i.entity_id))
@@ -177,7 +179,8 @@ pub async fn lookup(
             )
             .await?
             .iter()
-            .map(|r| r.get::<_, String>(0))
+            .filter_map(|r| stored_key(r.get(0)))
+            .map(|key| bare_key(&key).to_string())
             .collect();
         found.push(Found {
             id: row.get(0),
@@ -190,8 +193,9 @@ pub async fn lookup(
 
 /// The key `view.identifier` gives `value` as a value of the external-id property `pid`:
 /// a bound resolver's normalizer applies (`DOI` in any case), and without one the value
-/// is its own key.
-fn identifier_key(pid: &scatter_wikibase_model::id::EntityId, value: &str) -> String {
+/// is its own key. It is the [`ValueKey`] the index holds and stays one (0129 §2, A8;
+/// 22 §1.2 rule 14): the text leaves it where a statement or a response takes it.
+fn identifier_key(pid: &scatter_wikibase_model::id::EntityId, value: &str) -> ValueKey {
     use scatter_wikibase_fusion::key::value_key;
     use scatter_wikibase_model::value::{DataType, DataValue};
     value_key(
@@ -200,18 +204,36 @@ fn identifier_key(pid: &scatter_wikibase_model::id::EntityId, value: &str) -> St
         pid,
         bound(),
     )
-    .as_str()
-    .to_string()
+}
+
+/// The key a `view.identifier.value_key` column holds, read into its type: the data type
+/// and the key under it, which [`ValueKey::exact`] joins again as the column has them.
+///
+/// `None` where the text is not what a key of one part reads back as: the index holds
+/// the keys of external-id values, which have one.
+pub(crate) fn stored_key(column: &str) -> Option<ValueKey> {
+    let (data_type, key) = column.split_once('\u{1f}')?;
+    let read = ValueKey::exact(data_type, key);
+    (read.as_str() == column).then_some(read)
+}
+
+/// A key as `GET /identifiers` answers it: without the data type `view.identifier`
+/// prefixes it with (`10.1000/abc` for the DOI `10.1000/ABC`). The response's edge, where
+/// the key becomes text.
+#[must_use]
+pub fn bare_key(key: &ValueKey) -> &str {
+    let text = key.as_str();
+    text.split_once('\u{1f}').map_or(text, |(_, k)| k)
 }
 
 /// The key each of `values` is matched by as a value of the external-id property
 /// `property` (21 §6.6; 0106 A12, A15), keyed by each value as given, trimmed, empty
 /// values left out: two values with one key are one identifier, as [`holders`] finds
 /// them. The key is the value as a bound resolver normalizes it (`10.1000/abc` for the DOI
-/// `10.1000/ABC`), or the value itself, without the data type `view.identifier` prefixes
-/// it with. `property` is read as written.
+/// `10.1000/ABC`), or the value itself, under its data type as `view.identifier` holds it;
+/// [`bare_key`] gives the text a response carries. `property` is read as written.
 #[must_use]
-pub fn identifier_keys(property: &str, values: &[String]) -> BTreeMap<String, String> {
+pub fn identifier_keys(property: &str, values: &[String]) -> BTreeMap<String, ValueKey> {
     let Ok(pid) = scatter_wikibase_model::id::EntityId::parse(property) else {
         return BTreeMap::new();
     };
@@ -220,11 +242,7 @@ pub fn identifier_keys(property: &str, values: &[String]) -> BTreeMap<String, St
         .take(MAX_HOLDER_VALUES)
         .map(|v| v.trim())
         .filter(|v| !v.is_empty())
-        .map(|v| {
-            let key = identifier_key(&pid, v);
-            let bare = key.split_once('\u{1f}').map_or(key.as_str(), |(_, k)| k);
-            (v.to_string(), bare.to_string())
-        })
+        .map(|v| (v.to_string(), identifier_key(&pid, v)))
         .collect()
 }
 
@@ -259,7 +277,7 @@ pub async fn holders(
         return Ok(BTreeMap::new());
     }
     // Each key, with the values as given that it is the key of.
-    let mut given: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    let mut given: BTreeMap<ValueKey, Vec<&str>> = BTreeMap::new();
     for v in values.iter().take(MAX_HOLDER_VALUES) {
         let v = v.trim();
         if v.is_empty() {
@@ -270,7 +288,7 @@ pub async fn holders(
             list.push(v);
         }
     }
-    let keys: Vec<&str> = given.keys().map(String::as_str).collect();
+    let keys: Vec<&str> = given.keys().map(ValueKey::as_str).collect();
     let rows = db
         .query(
             &format!(
@@ -312,7 +330,9 @@ pub async fn holders(
         .await?;
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for row in rows {
-        let key: String = row.get(0);
+        let Some(key) = stored_key(row.get::<_, &str>(0)) else {
+            continue;
+        };
         let id: String = row.get(1);
         for v in given.get(&key).into_iter().flatten() {
             let ids = out.entry((*v).to_string()).or_default();
@@ -377,11 +397,37 @@ mod tests {
         let values = ["10.1000/ABC", " 10.1000/abc ", "", "10.1000/x"].map(String::from);
         let keys = identifier_keys(doi, &values);
         assert_eq!(keys.len(), 3, "trimmed, empty left out: {keys:?}");
-        assert_eq!(keys["10.1000/ABC"], "10.1000/abc");
-        assert_eq!(keys["10.1000/abc"], "10.1000/abc");
-        assert_eq!(keys["10.1000/x"], "10.1000/x");
+        assert_eq!(bare_key(&keys["10.1000/ABC"]), "10.1000/abc");
+        assert_eq!(bare_key(&keys["10.1000/abc"]), "10.1000/abc");
+        assert_eq!(bare_key(&keys["10.1000/x"]), "10.1000/x");
         let plain = identifier_keys("P999999", &values);
-        assert_eq!(plain["10.1000/ABC"], "10.1000/ABC");
-        assert_eq!(plain["10.1000/abc"], "10.1000/abc");
+        assert_eq!(bare_key(&plain["10.1000/ABC"]), "10.1000/ABC");
+        assert_eq!(bare_key(&plain["10.1000/abc"]), "10.1000/abc");
+        // 0129 §2 (A8); 22 §1.2 rule 14: the key is the `ValueKey` the index holds, with
+        // its data type, and a `value_key` column reads back into the same key, so the
+        // look-up of a row's holders compares keys and never a key with a value as given.
+        let pid = scatter_wikibase_model::id::EntityId::parse(doi).unwrap();
+        let key: ValueKey = identifier_key(&pid, "10.1000/ABC");
+        assert_eq!(key, keys["10.1000/ABC"]);
+        assert_eq!(key.as_str(), "external-id\u{1f}10.1000/abc");
+        assert_eq!(
+            key,
+            ValueKey::external_id(
+                "https://doi.org/10.1000/abc",
+                ResolverRegistry::default_registry().by_name("doi")
+            )
+            .unwrap()
+        );
+        assert_eq!(stored_key(key.as_str()), Some(key.clone()));
+        assert_eq!(stored_key("10.1000/abc"), None, "a value is not a key");
+        // A column's text is read into a key only where it reads back as written: a
+        // key of several parts is none the index holds. And the key a resolver's
+        // look-up asks the index with is the type's own, not a text joined by hand.
+        assert_eq!(stored_key("time\u{1f}+1952\u{1f}11\u{1f}Q1"), None);
+        assert_eq!(ValueKey::exact("external-id", "10.1000/abc"), key);
+        assert_ne!(
+            key, plain["10.1000/ABC"],
+            "an unbound property folds no case"
+        );
     }
 }

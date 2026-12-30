@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scatter_log::cbor::Value;
 use scatter_log::hash::{Hash, hex};
 use scatter_log::record::Record;
+use scatter_log::registry::KeyId;
 use scatter_log::store::{LogStore, Slot, StoreError};
 use scatter_log::tree::{Frontier, root_of};
 
@@ -50,7 +51,8 @@ pub struct KeyAsked<'a> {
     pub partition: u64,
     /// The actor the record's attestation names.
     pub actor: &'a str,
-    /// The key ID the signature names.
+    /// The key ID the signature names, as text: the record's own, which whoever answers
+    /// parses into a `KeyId` before any lookup (22 §1.2 rule 14).
     pub key: &'a str,
     /// When the record was appended, microseconds since the epoch.
     pub at: u64,
@@ -716,9 +718,8 @@ fn check_signature(record: &Record, what: &Verify<'_>, report: &mut Report) {
             // (0006 A54, A73).
             let rotation = what.is_config && KeyChain::is_key_record(record);
             if !rotation
-                && !what
-                    .chain
-                    .signs_at(&signature.key, record.header().appended_at)
+                && !KeyId::parse(&signature.key)
+                    .is_ok_and(|id| what.chain.signs_at(&id, record.header().appended_at))
             {
                 report.problems.push(Problem::StaleInstanceKey {
                     offset,
@@ -1395,7 +1396,7 @@ mod tests {
             .to_value();
             let instance = instance_signature(
                 &f.key,
-                &f.chain.current().unwrap().entry.key_id,
+                &f.chain.current().unwrap().id(),
                 &content_bytes,
                 &comment_bytes,
                 &cbor::encode(&authority).unwrap(),
@@ -1424,7 +1425,7 @@ mod tests {
             }
             let lookup = |asked: KeyAsked<'_>| {
                 assert_eq!((asked.partition, asked.actor), (7, "local:1"));
-                if asked.key == actor_id {
+                if asked.key == actor_id.as_str() {
                     KeyAnswer::Key(actor_pk)
                 } else {
                     KeyAnswer::NotIncluded
@@ -1455,7 +1456,7 @@ mod tests {
             let report = verify(&f.store, &f.cps, &w).await;
             let refused = |offset| Problem::SigningKey {
                 offset,
-                key: actor_id.clone(),
+                key: actor_id.to_string(),
                 reason: "revoked".into(),
             };
             assert_eq!(report.problems, [refused(9), refused(10)]);

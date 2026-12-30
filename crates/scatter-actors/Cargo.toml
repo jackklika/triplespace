@@ -10,6 +10,7 @@ description = "Actors, issuers and permissions: actor keys and IRIs, actor recor
 publish = false
 
 [dependencies]
+scatter-ucfirst.workspace = true
 scatter-zbase32.workspace = true
 oxrdf.workspace = true
 ed25519-dalek.workspace = true

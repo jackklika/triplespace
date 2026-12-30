@@ -403,6 +403,10 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0090_moved_text",
         sql: include_str!("../migrations/0090_moved_text.sql"),
     },
+    Migration {
+        name: "0091_signing_key_one_owner",
+        sql: include_str!("../migrations/0091_signing_key_one_owner.sql"),
+    },
 ];
 
 /// The crate name migrations are recorded under.

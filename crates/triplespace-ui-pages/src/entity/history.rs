@@ -118,7 +118,7 @@ impl Filter {
     fn of(q: &BTreeMap<String, String>) -> Self {
         let text = |k: &str| {
             q.get(k)
-                .map(|v| v.replace('_', " ").trim().to_string())
+                .map(|v| triplespace_ui_kit::titles::spaced(v).trim().to_string())
                 .filter(|v| !v.is_empty())
         };
         let code = |k: &str| {

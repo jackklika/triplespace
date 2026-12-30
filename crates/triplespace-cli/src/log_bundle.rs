@@ -555,10 +555,12 @@ impl<'a> ActorKeys<'a> {
         if let Some(why) = &keys.wrong {
             return KeyAnswer::Refused(why.clone());
         }
-        match keys
-            .history
-            .key_at(asked.actor, asked.key, Timestamp(asked.at))
-        {
+        // A signature names its key as text; text that is no key ID is a key no record
+        // names (22 §1.2 rule 14; 0129 §2).
+        let found = scatter_actors::KeyId::parse(asked.key)
+            .map_err(|_| SigningError::NoKey(asked.key.to_string()))
+            .and_then(|key| keys.history.key_at(asked.actor, &key, Timestamp(asked.at)));
+        match found {
             Ok(key) => KeyAnswer::Key(key.0),
             Err(SigningError::NoKey(_)) if !keys.whole || keys.partial => KeyAnswer::NotIncluded,
             Err(SigningError::NotValid(..)) if keys.partial => KeyAnswer::NotIncluded,

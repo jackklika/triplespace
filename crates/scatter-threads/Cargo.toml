@@ -10,6 +10,7 @@ description = "Thread records (scatter:v0/thread): the operations, the fold to t
 publish = false
 
 [dependencies]
+scatter-ucfirst.workspace = true
 scatter-pages.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -86,7 +86,7 @@ fn parsed(v: &Value) -> Parsed {
             .iter()
             .filter_map(|c| {
                 Some(PageCategory {
-                    name: c["category"].as_str()?.replace('_', " "),
+                    name: scatter_titles::spaced(c["category"].as_str()?),
                     hidden: c.get("hidden").is_some_and(|h| h != &Value::Bool(false)),
                 })
             })
@@ -656,7 +656,7 @@ impl Client {
             .unwrap_or_default();
         let next = v["continue"]["apcontinue"]
             .as_str()
-            .map(|c| c.replace('_', " "));
+            .map(scatter_titles::spaced);
         Ok(Fetched {
             value: PageList { titles, next },
             cache: CacheInfo::of(&r),

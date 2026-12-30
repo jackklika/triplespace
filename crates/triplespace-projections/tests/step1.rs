@@ -623,3 +623,220 @@ async fn connect_same(client: &Client) -> Client {
     config.dbname(&name);
     connect(&config).await
 }
+
+// 0129 §1; 22 §1.2 rule 13; 0024 A32: one actor owns a signing key, by the unique index of
+// `view.signing_key` on `(tenant, key_id)`. Replaying two actors' records of one key
+// leaves the first actor's row: the second's registration and revocation write nothing,
+// and the first's revocation changes the row; a rebuild gives the same.
+#[tokio::test]
+async fn a_signing_key_belongs_to_the_actor_that_registered_it_first() {
+    use scatter_actors::signing::{KeyRecord, PublicKey};
+    use scatter_actors::time::Timestamp;
+
+    if skipped() {
+        return;
+    }
+    let (_, client, backend) = fresh().await;
+    let client = seed(client).await;
+    let p = pipeline();
+    let mut store = PgLog::new(client);
+    let alice = ActorKey::local(1).to_string();
+    let bot = ActorKey::local(2).to_string();
+    let public = PublicKey(SigningKey::from_bytes(&[23; 32]).verifying_key().to_bytes());
+    let registered = KeyRecord::register(public, Timestamp(1_000), None).unwrap();
+    let key_id = registered.key_id.clone();
+    // The first actor registers the key; a second registers the same key and revokes it.
+    let first = store
+        .append(
+            ACTORS,
+            draft(payload::KEY, &alice, &serde_value(&registered)),
+        )
+        .await
+        .unwrap();
+    let first = i64::try_from(first.offset).unwrap();
+    for record in [registered.clone(), registered.revoke()] {
+        store
+            .append(ACTORS, draft(payload::KEY, &bot, &serde_value(&record)))
+            .await
+            .unwrap();
+    }
+    p.catch_up(&backend, &store, CONFIG_PARTITION, 3)
+        .await
+        .unwrap();
+    p.catch_up(&backend, &store, ACTORS, 3).await.unwrap();
+    let client = store.into_inner();
+    assert_eq!(
+        key_rows(&client, &key_id).await,
+        vec![(alice.clone(), false, first, first)],
+        "the second actor's records of a held key write nothing"
+    );
+
+    // The owner's revocation changes the row.
+    let mut store = PgLog::new(client);
+    let revoked = store
+        .append(
+            ACTORS,
+            draft(payload::KEY, &alice, &serde_value(&registered.revoke())),
+        )
+        .await
+        .unwrap();
+    let revoked = i64::try_from(revoked.offset).unwrap();
+    p.catch_up(&backend, &store, ACTORS, 3).await.unwrap();
+    let client = store.into_inner();
+    assert_eq!(
+        key_rows(&client, &key_id).await,
+        vec![(alice.clone(), true, first, revoked)]
+    );
+
+    // A rebuild replays in log order, so the first registrant owns the key again.
+    let store = PgLog::new(client);
+    p.rebuild(&backend, &store, &[CONFIG_PARTITION, ACTORS, TENANT_LOG], 4)
+        .await
+        .unwrap();
+    let client = store.into_inner();
+    assert_eq!(
+        key_rows(&client, &key_id).await,
+        vec![(alice, true, first, revoked)]
+    );
+}
+
+// 0129 §2 (A8); 22 §1.2 rule 14: a lookup by name takes a `UserName`, so every spelling
+// of a name reaches the account that holds it: an account named `Alice smith` is found
+// by `alice  smith`, and through `key_of`, which takes a name as written, by
+// `alice_smith`; so is another issuer's actor, whose user page's title is written so.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn an_account_is_found_by_any_spelling_of_its_name() {
+    use scatter_actors::UserName;
+    use triplespace_projections::queries::actors;
+
+    if skipped() {
+        return;
+    }
+    let (_, client, backend) = fresh().await;
+    let client = seed(client).await;
+    let p = pipeline();
+    let mut store = PgLog::new(client);
+    let key = ActorKey::numeric(TENANT, 7).to_string();
+    let registered = UserName::normalize("Alice_smith");
+    assert_eq!(registered.as_str(), "Alice smith");
+    store
+        .append(
+            ACTORS,
+            draft(
+                payload::ACTOR,
+                &key,
+                &serde_value(&ActorRecord::registered(registered.as_str())),
+            ),
+        )
+        .await
+        .unwrap();
+    // Another issuer's actor, with a space in its name.
+    let foreign = ActorKey::numeric("wikidatawiki", 9).to_string();
+    store
+        .append(
+            ACTORS,
+            draft(
+                payload::ACTOR,
+                &foreign,
+                &serde_value(&ActorRecord::registered("Bob jones")),
+            ),
+        )
+        .await
+        .unwrap();
+    p.catch_up(&backend, &store, CONFIG_PARTITION, 3)
+        .await
+        .unwrap();
+    p.catch_up(&backend, &store, ACTORS, 3).await.unwrap();
+    let client = store.into_inner();
+    let local: bool = client
+        .query_one(
+            "SELECT local FROM view.actor WHERE tenant = $1 AND actor_key = $2",
+            &[&TENANT, &foreign],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(!local, "the other issuer's actor is not the tenant's own");
+    // Its user page's title, as a URL writes it, names it; and so does any other spelling.
+    for written in ["Bob_jones", "bob_jones", "Bob  jones", "Bob jones"] {
+        assert_eq!(
+            actors::key_of(&client, TENANT, written).await.unwrap(),
+            Some((foreign.clone(), false)),
+            "{written:?}"
+        );
+    }
+    // The lookups of the tenant's own accounts do not find it.
+    assert_eq!(
+        actors::key_of_account(&client, TENANT, &UserName::normalize("Bob_jones"))
+            .await
+            .unwrap(),
+        None
+    );
+
+    let found = Some(key.clone());
+    assert_eq!(
+        actors::registered_by_name(&client, TENANT, &UserName::normalize("alice  smith"))
+            .await
+            .unwrap(),
+        found
+    );
+    assert_eq!(
+        actors::key_of_account(&client, TENANT, &UserName::normalize(" alice_smith "))
+            .await
+            .unwrap(),
+        found
+    );
+    assert_eq!(
+        actors::by_name(&client, TENANT, &UserName::normalize("alice__smith"))
+            .await
+            .unwrap()
+            .map(|(k, _, _)| k),
+        found
+    );
+    assert!(
+        actors::name_taken(&client, TENANT, &UserName::normalize("ALICE_SMITH").key())
+            .await
+            .unwrap()
+    );
+    // A name or a key as written: the name's normal form names the tenant's own account,
+    // and the key names it as a key.
+    for written in ["alice_smith", "Alice  smith", " Alice smith"] {
+        assert_eq!(
+            actors::key_of(&client, TENANT, written).await.unwrap(),
+            Some((key.clone(), false)),
+            "{written:?}"
+        );
+    }
+    assert_eq!(
+        actors::key_of(&client, TENANT, &key).await.unwrap(),
+        Some((key.clone(), true))
+    );
+    // Another name is nobody's.
+    assert_eq!(
+        actors::registered_by_name(&client, TENANT, &UserName::normalize("Alicesmith"))
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        actors::key_of(&client, TENANT, "Alicesmith").await.unwrap(),
+        None
+    );
+}
+
+/// The rows of `view.signing_key` for one key of the tenant: the actor, whether it is
+/// revoked, and the offsets of its first and latest records.
+async fn key_rows(client: &Client, key_id: &str) -> Vec<(String, bool, i64, i64)> {
+    client
+        .query(
+            "SELECT actor_key, revoked_at IS NOT NULL, registered, \"offset\"
+             FROM view.signing_key WHERE tenant = $1 AND key_id = $2",
+            &[&TENANT, &key_id],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        .collect()
+}

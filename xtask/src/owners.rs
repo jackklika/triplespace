@@ -3,8 +3,9 @@
 //!
 //! A table's entry in `docs/registry/view-tables.toml` or `private-tables.toml` names its
 //! `owner` as `crate::module` (a crate's name alone for its root). The check reads every
-//! string literal under each crate's `src/` for an `INSERT INTO`, `UPDATE`, `DELETE FROM`
-//! or `TRUNCATE` and what follows it:
+//! string literal under each crate's `src/` for an `INSERT INTO`, `UPDATE`, `DELETE FROM`,
+//! `TRUNCATE` or `MERGE INTO` and what follows it, and for a `COPY` of a table that is
+//! `FROM` somewhere (a `COPY … TO`, and a `COPY` of a query, read):
 //!
 //! - a table of `view` or `private`: the file must be of the table's owner, the module's
 //!   own file or a file under its directory. A table with no owner named is written nowhere.
@@ -14,7 +15,10 @@
 //!   so the list only shrinks.
 //!
 //! Like the first half, it reads the text of literals: a statement whose verb and table are
-//! in different literals is not seen.
+//! in different literals is not seen. A migration's `.sql` file is not read either: it is
+//! the schema's own change, not a module writing a table (0129 A5).
+//!
+//! implements 0129 §1 (A12)
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -31,10 +35,17 @@ pub const REGISTRIES: [(&str, &str); 2] = [
 
 /// The files that may write a table whose name is assembled at run time, and why: they act
 /// on every table, or on tables that are made at run time.
-pub const ANY_TABLE: [(&str, &str); 1] = [(
-    "crates/triplespace-cli/src/restore.rs",
-    "the restore empties and refills every table of a dump, whichever they are",
-)];
+pub const ANY_TABLE: [(&str, &str); 2] = [
+    (
+        "crates/scatter-log-postgres/src/log.rs",
+        "the log's bulk append copies into a partition's own record table, a table of `log` \
+         named by the partition's ID, and into no table of `view` or `private`",
+    ),
+    (
+        "crates/triplespace-cli/src/restore.rs",
+        "the restore empties and refills every table of a dump, whichever they are",
+    ),
+];
 
 /// What a statement writes.
 #[derive(Debug, PartialEq, Eq)]
@@ -54,7 +65,17 @@ pub struct Write {
     pub line: usize,
 }
 
-const VERBS: [&str; 4] = ["INSERT INTO", "UPDATE", "DELETE FROM", "TRUNCATE"];
+/// `COPY` is a write only where the table is copied `FROM` somewhere.
+const COPY: &str = "COPY";
+
+const VERBS: [&str; 6] = [
+    "INSERT INTO",
+    "UPDATE",
+    "DELETE FROM",
+    "TRUNCATE",
+    "MERGE INTO",
+    COPY,
+];
 
 /// The writes in the string literals of a Rust source text.
 #[must_use]
@@ -94,6 +115,9 @@ fn scan(text: &[u8], line: usize, out: &mut Vec<Write>) {
             }
             rest = next;
         }
+        if *verb == COPY && !copies_from(rest) {
+            continue;
+        }
         if rest.first() == Some(&b'{') {
             out.push(Write {
                 target: Target::RunTime,
@@ -119,6 +143,29 @@ fn scan(text: &[u8], line: usize, out: &mut Vec<Write>) {
             }
         }
     }
+}
+
+/// Whether what follows a `COPY` is a table, then a column list or none, then `FROM`: a
+/// `COPY` into the table. A `COPY (query) TO` and a `COPY table TO` write nothing.
+fn copies_from(rest: &[u8]) -> bool {
+    if rest.first() == Some(&b'(') {
+        return false;
+    }
+    let name = rest
+        .iter()
+        .take_while(|c| !c.is_ascii_whitespace() && **c != b'(')
+        .count();
+    let mut after = skip_space(&rest[name..]);
+    if after.first() == Some(&b'(') {
+        let Some(close) = after.iter().position(|c| *c == b')') else {
+            return false;
+        };
+        after = skip_space(&after[close + 1..]);
+    }
+    after.starts_with(b"FROM")
+        && !after
+            .get(4)
+            .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
 }
 
 fn skip_space(text: &[u8]) -> &[u8] {
@@ -315,6 +362,29 @@ mod tests {
         );
     }
 
+    // 0129 §1 (A6): a `MERGE INTO` and a `COPY … FROM` write a table; a `COPY … TO` and a
+    // `COPY` of a query read.
+    #[test]
+    fn a_merge_and_a_copy_into_a_table_are_writes() {
+        let source = "q(\"MERGE INTO view.page p USING view.entity e ON true\");\n\
+                      q(\"COPY view.term (a, \\\"b\\\")\n   FROM STDIN BINARY\");\n\
+                      q(\"COPY private.inbox FROM STDIN\");\n\
+                      q(\"COPY view.term (a) TO STDOUT\");\n\
+                      q(\"COPY (SELECT 1 FROM view.term) TO STDOUT\");\n\
+                      format!(\"COPY {}.{} ({list}) FROM STDIN (FORMAT binary)\", s, t);\n\
+                      format!(\"COPY {}.{} ({list}) TO STDOUT (FORMAT binary)\", s, t);\n\
+                      q(\"COPY view.term FROMAGE\"); q(\"MERGE INTOX view.term\");";
+        assert_eq!(
+            targets(source),
+            vec![
+                (table("view.page"), 1),
+                (table("view.term"), 2),
+                (table("private.inbox"), 4),
+                (Target::RunTime, 7),
+            ]
+        );
+    }
+
     #[test]
     fn a_file_is_of_its_first_module() {
         assert_eq!(
@@ -371,6 +441,47 @@ mod tests {
         assert!(
             run_time.len() == 1 && run_time[0].contains("assembled at run time"),
             "{run_time:?}"
+        );
+    }
+
+    // 0129 §1: an owner that is no module of the workspace fails, and so does a file
+    // listed as writing tables named at run time that holds no such statement.
+    #[test]
+    fn an_owner_that_is_no_module_and_a_stale_listing_fail() {
+        let owners: BTreeMap<String, Option<String>> = [
+            ("view.page".to_string(), Some("a::pages".to_string())),
+            ("view.gone".to_string(), Some("a::gone".to_string())),
+        ]
+        .into();
+        let listed = |text: &str| -> Vec<(String, String)> {
+            ANY_TABLE
+                .iter()
+                .map(|(f, _)| ((*f).to_string(), text.to_string()))
+                .chain([("crates/a/src/pages.rs".to_string(), String::new())])
+                .collect()
+        };
+        let gone = problems(&owners, &listed("q(\"TRUNCATE {}\")"));
+        assert_eq!(
+            gone,
+            ["view.gone: its owner, a::gone, is no module of the workspace"]
+        );
+        // A listed file that names its tables is to leave the list; one that only reads a
+        // table named at run time is too.
+        let owners: BTreeMap<String, Option<String>> =
+            [("view.page".to_string(), Some("a::pages".to_string()))].into();
+        for text in ["", "q(\"COPY {}.{} (a) TO STDOUT\")"] {
+            let stale = problems(&owners, &listed(text));
+            assert_eq!(stale.len(), ANY_TABLE.len(), "{stale:?}");
+            for ((file, _), problem) in ANY_TABLE.iter().zip(&stale) {
+                assert!(
+                    problem.starts_with(file) && problem.contains("remove it from `ANY_TABLE`"),
+                    "{problem}"
+                );
+            }
+        }
+        assert_eq!(
+            problems(&owners, &listed("q(\"COPY {t} (a) FROM STDIN\")")),
+            Vec::<String>::new()
         );
     }
 }

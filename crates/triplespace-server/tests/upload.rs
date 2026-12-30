@@ -1082,7 +1082,7 @@ async fn a_registry_serves_its_stored_credentials() {
         .to_bytes();
     let key_url = format!(
         "https://{HOST}{REST}/credential/key/{}",
-        scatter_zbase32::key_id(&public)
+        scatter_zbase32::KeyId::of(&public)
     );
     // A proof made after the key is registered below: the key was in force then.
     let made = triplespace_api_action::entity_json::iso8601(

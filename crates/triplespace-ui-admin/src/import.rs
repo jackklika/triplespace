@@ -180,7 +180,7 @@ impl Typed {
         Self {
             xml,
             interwiki: field("interwikisource").trim().to_string(),
-            frompage: field("interwikipage").trim().replace('_', " "),
+            frompage: triplespace_ui_kit::titles::spaced(field("interwikipage").trim()),
             history: params.map.contains_key("fullhistory"),
             templates: params.map.contains_key("templates"),
             summary: field("summary").trim().to_string(),

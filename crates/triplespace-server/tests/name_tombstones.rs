@@ -390,7 +390,14 @@ async fn name_tombstones() {
         let secret = secret.clone();
         async move {
             let c = db.get().await.unwrap();
-            tombstones::held(&**c, &secret, TENANT, name).await.unwrap()
+            tombstones::held(
+                &**c,
+                &secret,
+                TENANT,
+                &scatter_actors::UserName::normalize(name),
+            )
+            .await
+            .unwrap()
         }
     };
 
@@ -436,6 +443,15 @@ async fn name_tombstones() {
         ))
         .await;
     assert_eq!(r["error"]["code"], "nosuchuser", "{r}");
+    // 0129 §2 (A8); 22 §1.2 rule 14: the account is looked up by its name's normal form,
+    // so `_eve_` names Eve: the rename gets as far as the new name, which is held.
+    let r = alice
+        .post(&format!(
+            "action=renameuser&user=_eve_&newuser=alice&token={}",
+            enc(&csrf)
+        ))
+        .await;
+    assert_eq!(r["error"]["code"], "userexists", "{r}");
     let r = alice
         .post(&format!(
             "action=renameuser&user=Eve&newuser=Evelyn&reason=asked&token={}",
@@ -609,9 +625,15 @@ async fn name_tombstones() {
     assert_eq!(usurper.whoami().await.as_deref(), Some("Wikimedia-Bob"));
 
     // A tombstone of any other origin holds, even for a derived name.
-    tombstones::reserve(&**db, &secret, TENANT, "Wikimedia-Dan", None)
-        .await
-        .unwrap();
+    tombstones::reserve(
+        &**db,
+        &secret,
+        TENANT,
+        &scatter_actors::UserName::normalize("Wikimedia-Dan"),
+        None,
+    )
+    .await
+    .unwrap();
     let mut dan = Browser::new(&router, [203, 0, 113, 50]);
     let r = dan.sign_in("login", "code-dan").await;
     assert_eq!(

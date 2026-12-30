@@ -6,6 +6,10 @@
 //! that serves a request returns a key and never a name: the one that reads the names is
 //! this crate's alone, for the viewer, and [`own_name`] tells an account its own.
 
+use scatter_actors::KeyId;
+// A lookup by name takes a `&UserName` (0129 §2, A8; 22 §1.2 rule 14). It is named from
+// here by a crate above that may not depend on `scatter-actors`.
+pub use scatter_actors::{NameKey, UserName};
 use scatter_log_postgres::PgClient;
 use tokio_postgres::Error;
 
@@ -112,6 +116,13 @@ pub(crate) type ToldActor = (
 /// The actor key a user name or a key names, on the tenant before the instance and the
 /// tenant's own account before another issuer's, and whether it was found as a key.
 ///
+/// The argument is text as written, since it is a key or a name and a key has no other
+/// spelling: it is matched as a key and, without case, as the name any issuer recorded,
+/// and so is its normal form (`UserName::normalize`; 0129 §2, A8), against any issuer's
+/// names too: another issuer's actor has a user page here (a credential registry's
+/// profile), whose title reaches this as `Alice_smith`. So `alice_smith` names the actor
+/// `Alice smith`, here as at every lookup by name.
+///
 /// # Errors
 ///
 /// The database's.
@@ -123,10 +134,16 @@ pub async fn key_of<C: PgClient>(
     let row = client
         .query_opt(
             "SELECT actor_key, actor_key = $2 FROM view.actor
-             WHERE tenant IN ($1, '') AND (lower(name) = lower($2) OR actor_key = $2)
+             WHERE tenant IN ($1, '')
+               AND (lower(name) = lower($2) OR actor_key = $2
+                    OR lower(name) = lower($3))
              ORDER BY (tenant = $1) DESC, local DESC, (name IS NOT DISTINCT FROM $2) DESC,
-                      actor_key LIMIT 1",
-            &[&tenant, &name_or_key],
+                      (name IS NOT DISTINCT FROM $3) DESC, actor_key LIMIT 1",
+            &[
+                &tenant,
+                &name_or_key,
+                &UserName::normalize(name_or_key).as_str(),
+            ],
         )
         .await?;
     Ok(row.map(|r| (r.get(0), r.get(1))))
@@ -140,13 +157,13 @@ pub async fn key_of<C: PgClient>(
 pub async fn key_of_account<C: PgClient>(
     client: &C,
     tenant: &str,
-    name: &str,
+    name: &UserName,
 ) -> Result<Option<String>, Error> {
     let row = client
         .query_opt(
             "SELECT actor_key FROM view.actor WHERE tenant = $1 AND name = $2
                AND local AND kind IN ('registered', 'bot')",
-            &[&tenant, &name],
+            &[&tenant, &name.as_str()],
         )
         .await?;
     Ok(row.map(|r| r.get(0)))
@@ -209,13 +226,13 @@ pub async fn account_by_user_id<C: PgClient>(
 pub async fn registered_by_name<C: PgClient>(
     client: &C,
     tenant: &str,
-    name: &str,
+    name: &UserName,
 ) -> Result<Option<String>, Error> {
     let row = client
         .query_opt(
             "SELECT actor_key FROM view.actor
              WHERE tenant = $1 AND local AND kind = 'registered' AND lower(name) = lower($2)",
-            &[&tenant, &name],
+            &[&tenant, &name.as_str()],
         )
         .await?;
     Ok(row.map(|r| r.get(0)))
@@ -229,13 +246,13 @@ pub async fn registered_by_name<C: PgClient>(
 pub async fn active_account_named<C: PgClient>(
     client: &C,
     issuer: &str,
-    name: &str,
+    name: &UserName,
 ) -> Result<bool, Error> {
     Ok(client
         .query_opt(
             "SELECT 1 FROM view.actor WHERE issuer = $1 AND lower(name) = lower($2)
                AND kind IN ('registered', 'bot') AND status = 'active'",
-            &[&issuer, &name],
+            &[&issuer, &name.as_str()],
         )
         .await?
         .is_some())
@@ -623,8 +640,10 @@ pub async fn blocked_by_id<C: PgClient>(
 /// actor registered. Times are microseconds since the epoch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SigningKey {
-    /// The key ID: z-base-32 of SHA-256 of the public key.
-    pub key_id: String,
+    /// The key ID: z-base-32 of SHA-256 of the public key. The column holds what the
+    /// projection wrote from a validated record, and is read through [`KeyId::parse`]
+    /// (22 §1.2 rule 14; 0129 §2).
+    pub key_id: KeyId,
     /// `ed25519`.
     pub alg: String,
     /// The public key.
@@ -639,10 +658,11 @@ pub struct SigningKey {
     pub registered: u64,
 }
 
-/// The actor that registered the signing key `key_id` first on a tenant, where any has
-/// (07 §5.4; 01 §2.4). A key signs for one actor: registering it for another is refused,
-/// and a signature by it verifies for this one alone, so that a write one actor signed
-/// cannot be replayed as another's.
+/// The actor that owns the signing key `key_id` on a tenant, where any has registered it
+/// (07 §5.4; 01 §2.4). A key signs for one actor, which the table's unique index on
+/// `(tenant, key_id)` states (0129 §1, A5): registering it for another is refused, and a
+/// signature by it verifies for this one alone, so that a write one actor signed cannot be
+/// replayed as another's.
 ///
 /// # Errors
 ///
@@ -650,20 +670,19 @@ pub struct SigningKey {
 pub async fn signing_key_owner<C: PgClient>(
     client: &C,
     tenant: &str,
-    key_id: &str,
+    key_id: &KeyId,
 ) -> Result<Option<String>, Error> {
     Ok(client
         .query_opt(
-            "SELECT actor_key FROM view.signing_key WHERE tenant = $1 AND key_id = $2
-             ORDER BY registered, actor_key LIMIT 1",
-            &[&tenant, &key_id],
+            "SELECT actor_key FROM view.signing_key WHERE tenant = $1 AND key_id = $2",
+            &[&tenant, &key_id.as_str()],
         )
         .await?
         .map(|r| r.get(0)))
 }
 
-/// The signing key `key_id` on a tenant with the actor it signs for, the one that
-/// registered it first (07 §5.4), revoked or not: what a credential's
+/// The signing key `key_id` on a tenant with the actor it signs for, its one owner
+/// (07 §5.4; 0129 §1, A5), revoked or not: what a credential's
 /// `verificationMethod` resolves to (25 §5.2).
 ///
 /// # Errors
@@ -672,23 +691,23 @@ pub async fn signing_key_owner<C: PgClient>(
 pub async fn signing_key<C: PgClient>(
     client: &C,
     tenant: &str,
-    key_id: &str,
+    key_id: &KeyId,
 ) -> Result<Option<(String, SigningKey)>, Error> {
     let micros = |n: i64| u64::try_from(n).unwrap_or(0);
     Ok(client
         .query_opt(
             "SELECT actor_key, key_id, alg, public_key, valid_from, valid_until, revoked_at,
                     registered
-             FROM view.signing_key WHERE tenant = $1 AND key_id = $2
-             ORDER BY registered, actor_key LIMIT 1",
-            &[&tenant, &key_id],
+             FROM view.signing_key WHERE tenant = $1 AND key_id = $2",
+            &[&tenant, &key_id.as_str()],
         )
         .await?
         .map(|r| {
             (
                 r.get(0),
                 SigningKey {
-                    key_id: r.get(1),
+                    // The row was found by it.
+                    key_id: key_id.clone(),
                     alg: r.get(2),
                     public_key: r.get(3),
                     valid_from: micros(r.get(4)),
@@ -700,8 +719,10 @@ pub async fn signing_key<C: PgClient>(
         }))
 }
 
-/// The actors that have registered any of the signing keys `key_ids` on a tenant, revoked
-/// or not: whose key records say who may sign with them (01 §2.4, §8.5).
+/// The actors that own any of the signing keys `key_ids` on a tenant, revoked or not:
+/// whose key records say who may sign with them (01 §2.4, §8.5). One actor per key, since
+/// one owns it (0129 §1, A5): an actor whose record of a key came after another's holds
+/// no row for it and is not returned.
 ///
 /// # Errors
 ///
@@ -709,8 +730,9 @@ pub async fn signing_key<C: PgClient>(
 pub async fn signing_key_holders<C: PgClient>(
     client: &C,
     tenant: &str,
-    key_ids: &[String],
+    key_ids: &[KeyId],
 ) -> Result<Vec<String>, Error> {
+    let key_ids: Vec<&str> = key_ids.iter().map(KeyId::as_str).collect();
     Ok(client
         .query(
             "SELECT DISTINCT actor_key FROM view.signing_key
@@ -746,14 +768,18 @@ pub async fn signing_keys<C: PgClient>(
         )
         .await?
         .iter()
-        .map(|r| SigningKey {
-            key_id: r.get(0),
-            alg: r.get(1),
-            public_key: r.get(2),
-            valid_from: micros(r.get(3)),
-            valid_until: r.get::<_, Option<i64>>(4).map(micros),
-            revoked_at: r.get::<_, Option<i64>>(5).map(micros),
-            registered: micros(r.get(6)),
+        .filter_map(|r| {
+            Some(SigningKey {
+                // The projection writes a validated record's key ID, so every row parses;
+                // one that did not would name no key, and is left out.
+                key_id: KeyId::parse(r.get(0)).ok()?,
+                alg: r.get(1),
+                public_key: r.get(2),
+                valid_from: micros(r.get(3)),
+                valid_until: r.get::<_, Option<i64>>(4).map(micros),
+                revoked_at: r.get::<_, Option<i64>>(5).map(micros),
+                registered: micros(r.get(6)),
+            })
         })
         .collect())
 }
@@ -1096,37 +1122,22 @@ pub async fn blocks_in_force<C: tokio_postgres::GenericClient>(
 pub async fn by_name<C: tokio_postgres::GenericClient>(
     client: &C,
     tenant: &str,
-    name: &str,
+    name: &UserName,
 ) -> Result<Option<(String, String, String)>, Error> {
     Ok(client
         .query_opt(
             "SELECT actor_key, kind, status FROM view.actor
              WHERE tenant = $1 AND name = $2 AND local",
-            &[&tenant, &name],
+            &[&tenant, &name.as_str()],
         )
         .await?
         .map(|r| (r.get(0), r.get(1), r.get(2))))
 }
 
-/// Whether an account of the tenant's own has this name, compared in lower case. An account
-/// request's check that the name it asks for is free.
-///
-/// # Errors
-///
-/// The database's.
-pub async fn name_taken<C: tokio_postgres::GenericClient>(
-    client: &C,
-    tenant: &str,
-    lower: &str,
-) -> Result<bool, Error> {
-    Ok(client
-        .query_opt(
-            "SELECT 1 FROM view.actor WHERE tenant = $1 AND lower(name) = $2 AND local LIMIT 1",
-            &[&tenant, &lower],
-        )
-        .await?
-        .is_some())
-}
+// The rule that a chosen name differs from every name of the tenant's own by more than
+// case is a rule across `view.actor`'s rows, so it is its owner's (22 §1.2 rule 13;
+// 0129 §1); it is reached from here as every read is.
+pub use crate::actors::name_taken;
 
 /// The names of the accounts at `(tenants[i], keys[i])`, as `(tenant, key, name)`, for
 /// those that have one. The operator's check of account names against their logins'
@@ -1164,8 +1175,9 @@ pub async fn names_of<C: tokio_postgres::GenericClient>(
 pub async fn accounts_named<C: PgClient>(
     client: &C,
     tenant: &str,
-    names: &[String],
+    names: &[UserName],
 ) -> Result<Vec<String>, Error> {
+    let names: Vec<&str> = names.iter().map(UserName::as_str).collect();
     Ok(client
         .query(
             "SELECT actor_key FROM view.actor WHERE tenant = $1 AND name = ANY($2)

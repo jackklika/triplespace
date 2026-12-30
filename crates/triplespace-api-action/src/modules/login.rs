@@ -163,7 +163,14 @@ pub async fn clientlogin(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
             "messagecode": "ts-subsidiary-password",
         }}))),
         Err(LoginError::Failed | LoginError::UseOauth(_)) => {
-            match requests::outcome(ctx.db(), &ctx.tenant.slug, &username, &password).await? {
+            match requests::outcome(
+                ctx.db(),
+                &ctx.tenant.slug,
+                &scatter_actors::actor::UserName::normalize(&username),
+                &password,
+            )
+            .await?
+            {
                 Some(Outcome::Pending) => Ok(ApiResponse::ok(json!({"clientlogin": {
                     "status": "FAIL",
                     "message": "Your request for an account is waiting for review. Try again later.",

@@ -19,6 +19,7 @@
 //! fold before appending it. [`read_record`] gives the fold's view of a log record, which
 //! the write path uses to replay a thread.
 
+use scatter_actors::UserName;
 use scatter_log::cbor::Value;
 use scatter_log::record::Record;
 use scatter_log_postgres::PgClient;
@@ -861,14 +862,16 @@ const USER_NS: i32 = 2;
 /// The users a post's text mentions (16 §5.2): the titles of its links in the User
 /// namespace, the page itself and not a subpage, in order, each once, at most
 /// [`MAX_MENTIONS`]. A markdown post's links are its `[[wiki links]]`, so a link in code is
-/// not one; a wikitext post's are the links it writes, templates unexpanded.
+/// not one; a wikitext post's are the links it writes, templates unexpanded. Each is the
+/// user's name, a `UserName` (0129 §2, A8): the title of a user's page read as the name
+/// of its user, which the lookup by name takes.
 #[must_use]
 pub fn mentions(
     text: &str,
     media_type: &str,
     config: &scatter_wikitext::Config,
     page: &scatter_wikitext::Title,
-) -> Vec<String> {
+) -> Vec<UserName> {
     let titles: Vec<scatter_wikitext::Title> = if media_type == scatter_threads::WIKITEXT {
         scatter_wikitext::extract(text, config, page)
             .links
@@ -883,15 +886,17 @@ pub fn mentions(
             .map(|t| t.title)
             .collect()
     };
-    let mut out: Vec<String> = Vec::new();
+    let mut out: Vec<UserName> = Vec::new();
     for t in titles {
         if t.interwiki.is_none()
             && t.namespace == USER_NS
             && !t.text.is_empty()
             && !t.text.contains('/')
-            && !out.contains(&t.text)
         {
-            out.push(t.text);
+            let name = UserName::normalize(&t.text);
+            if !out.contains(&name) {
+                out.push(name);
+            }
         }
         if out.len() == MAX_MENTIONS {
             break;
@@ -916,7 +921,7 @@ pub struct Addressed {
     /// closed one, unless the thread was imported.
     pub closed_for: Option<String>,
     /// The user names the record's text mentions that the post's text before it did not.
-    pub mentions: Vec<String>,
+    pub mentions: Vec<UserName>,
 }
 
 /// A thread as it stood before the record at `offset`, if it existed, and the text of every
@@ -1074,6 +1079,9 @@ mod tests {
         let config = crate::pages::wikitext_config();
         let page = scatter_wikitext::Title::new(NS_THREAD, "2026-10-25/Scope");
         mentions(text, media, config, &page)
+            .into_iter()
+            .map(UserName::into_string)
+            .collect()
     }
 
     #[test]

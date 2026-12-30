@@ -79,7 +79,9 @@ async fn offset_at(ctx: &Ctx, page: &Page, at: u64) -> Result<Option<u64>, ApiEr
 /// Whether a user page's owner exists: the user named by the title's root.
 async fn owner_exists(ctx: &Ctx, title: &str) -> Result<bool, ApiError> {
     let root = title.split('/').next().unwrap_or(title);
-    Ok(queries::actors::active_account_named(ctx.db(), &ctx.tenant.issuer, root).await?)
+    // The page's root, read as its user's name (0129 §2, A8).
+    let name = scatter_actors::actor::UserName::normalize(root);
+    Ok(queries::actors::active_account_named(ctx.db(), &ctx.tenant.issuer, &name).await?)
 }
 
 /// `action=edit`.
@@ -130,15 +132,8 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
         }
         let t = pages::resolve_title(&site, name)
             .ok_or_else(|| ApiError::new("invalidtitle", format!("Bad title \"{name}\".")))?;
-        let page = pages::by_title(
-            ctx.db(),
-            &tenant,
-            &pages::Hidden::NONE,
-            t.namespace,
-            &t.text,
-        )
-        .await?;
-        (t.namespace, t.text, page)
+        let page = pages::by_title(ctx.db(), &tenant, &pages::Hidden::NONE, &t).await?;
+        (t.namespace(), t.text().to_string(), page)
     };
     let prefixed = site.prefixed(ns, &title);
     // Where a scoped group's rights would hold (09 §3.4): computed only for a caller who

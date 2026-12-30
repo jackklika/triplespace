@@ -926,14 +926,14 @@ pub async fn by_identifier<C: PgClient>(
     client: &C,
     tenant: &str,
     property: &str,
-    value_key: &str,
+    value_key: &scatter_normalize::ValueKey,
 ) -> Result<Option<String>, Error> {
     Ok(client
         .query_opt(
             "SELECT entity_id FROM view.identifier
              WHERE (tenant = $1 OR tenant = '') AND property = $2 AND value_key = $3
              ORDER BY tenant DESC LIMIT 1",
-            &[&tenant, &property, &value_key],
+            &[&tenant, &property, &value_key.as_str()],
         )
         .await?
         .map(|r| r.get(0)))

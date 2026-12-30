@@ -711,6 +711,7 @@ dependencies = [
 name = "scatter-talk"
 version = "0.1.1"
 dependencies = [
+ "scatter-ucfirst",
  "scatter-wikitext",
  "serde",
  "similar",
@@ -718,10 +719,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "scatter-ucfirst"
+version = "0.1.0"
+
+[[package]]
 name = "scatter-wikitext"
 version = "0.2.1"
 dependencies = [
  "ammonia",
+ "scatter-ucfirst",
  "scatter-wikitext-parse",
 ]
 
@@ -729,6 +735,7 @@ dependencies = [
 name = "scatter-wikitext-expand"
 version = "0.2.1"
 dependencies = [
+ "scatter-ucfirst",
  "serde",
  "toml",
 ]

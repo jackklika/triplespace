@@ -597,8 +597,8 @@ pub async fn recompute_category<C: PgClient>(
     Ok(())
 }
 
-/// The keys a page whose visibility changed reaches: its title and its subpages', the
-/// titles of the threads it and they are home to, and the link targets and categories of
+/// The keys a page whose visibility changed reaches: its title and its subpages', their
+/// talk pages' (0047 A48), the titles of the threads all of them are home to, and the link targets and categories of
 /// all of them. A thread is hidden and shown with its home (09 §4.4) and is a page of
 /// its own, whose posts link and are categorised under its own ID: without it a report
 /// went on listing a title that only a thread behind the restriction links to (21 §2.5;
@@ -630,6 +630,24 @@ async fn expand_page<C: PgClient>(
         .map_err(|e| sql(&e))?;
     let mut ids: Vec<i64> = rows.iter().map(|r| r.get(0)).collect();
     for r in &rows {
+        keys.insert(title_key(r.get(1), &r.get::<_, String>(2)));
+    }
+    // Their talk pages, which a restriction may take with them (09 §4.4), and so the
+    // threads those are home to, below. One a restriction left alone is worked out
+    // again to what it was.
+    let subjects: Vec<String> = ids.iter().map(ToString::to_string).collect();
+    let talk = c
+        .query(
+            "SELECT p.page_id, p.ns, p.title FROM view.talk_page k
+             JOIN view.page p ON p.tenant = k.tenant AND p.page_id = k.page_id
+             WHERE k.tenant = $1 AND k.target_kind = 1 AND k.target_id = ANY($2)
+               AND p.page_id <> ALL($3)",
+            &[&tenant, &subjects, &ids],
+        )
+        .await
+        .map_err(|e| sql(&e))?;
+    for r in &talk {
+        ids.push(r.get(0));
         keys.insert(title_key(r.get(1), &r.get::<_, String>(2)));
     }
     let threads = c

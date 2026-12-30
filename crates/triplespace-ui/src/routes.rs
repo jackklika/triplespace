@@ -98,7 +98,7 @@ pub fn auth_serves(path: &str, query: Option<&str>) -> bool {
         }),
     };
     title
-        .and_then(|t| triplespace_ui_kit::titles::special_name(&t.replace('_', " ")))
+        .and_then(|t| triplespace_ui_kit::titles::special_name(&t))
         .is_some_and(|name| AUTH_PAGES.contains(&name.as_str()))
 }
 

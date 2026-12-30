@@ -304,6 +304,9 @@ async fn a_doi_reaches_the_item_that_carries_it() {
         .collect();
     assert_eq!(ids, ["WDQ6", "WDQ7"], "{r}");
     assert!(r.get("target").is_none(), "{r}");
+    // 0129 §2; 22 §1.2 rule 14: an item's values are the index's keys, each read from the
+    // column into its type and answered without the data type; the test fails where
+    // that read finds no key.
     let r = json_of(&reader.get(&resolve("doi:10.1000/m1")).await);
     assert_eq!(
         r["candidates"],

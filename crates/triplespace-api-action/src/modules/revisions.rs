@@ -265,7 +265,7 @@ pub async fn deleted(
         let Some(title) = crate::pages::resolve_title(&site, &t) else {
             continue;
         };
-        for page in crate::pages::deleted_by_title(ctx, title.namespace, &title.text).await? {
+        for page in crate::pages::deleted_by_title(ctx, &title).await? {
             pages.push(pageset::document_ask(&site, page));
         }
     }

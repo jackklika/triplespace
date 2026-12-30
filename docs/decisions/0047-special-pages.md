@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-30
-- **Updated:** 2026-12-29 (A47)
+- **Updated:** 2026-12-29 (A48)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0019](0019-discussions.md), [0021](0021-notifications.md), [0028](0028-tenancy-policy.md), [0034](0034-frontend-stack.md), [0038](0038-page-metadata-and-categories.md), [0039](0039-files-and-media.md), [0040](0040-instance-prerogatives.md)
 
@@ -543,3 +543,10 @@ Replaced text: 21 §2.3.
 - **Source:** Direct: Claude, while building the completion of 0126, 2026-12-29; unconfirmed
 - **Change:** extends §4.5
 - **Summary:** When a page's visibility changes, the report entries recomputed are those of the page, of its subpages and of the threads homed on it or on them: each one's title, link targets and categories. The work a page's restriction queues (`page:{id}`) was expanded to the page and its subpages alone, and a thread is a page of its own, hidden and shown with its home (09 §4.4), whose posts link under its own ID. So after a talk page was made confidential, and after the worker had run, Special:WantedPages went on listing a title that only a post of a thread on that talk page links to, with the count it had before; the read's own filter knew the thread as hidden, and nothing had recomputed the entry. The hiding battery's test of a talk page found it (0126 A46). The same expansion gives an erasure of a page whole its keys, so that one now recomputes its threads' entries too, which changes no answer. A call of Claude's: the threads are added where a page's keys are expanded (`reports::expand_page`), which every caller goes through, where the alternative was for the hiding to queue one key for each enclosed page. 21 §2.5 gains the sentence.
+
+### A48. A page's restriction reaches the reports through its talk page too
+
+- **Date:** 2026-12-29
+- **Source:** Direct: Claude, while fixing a finding of the daily review of 2026-12-29, 2026-12-29; unconfirmed
+- **Change:** extends §4.5
+- **Summary:** When a restriction is written on a page or lifted, the entries recomputed include those of the talk pages of the page and of its subpages, and of the threads homed on them. A restriction may take the talk page with its page (09 §4.4), and A47 reached only the threads homed on the page itself or its subpages, so a title that only a thread on the taken talk page links to stayed listed. A talk page the restriction left alone is recomputed to what it was. Found by the daily review of 2026-12-29, by reading; no test of a report covers it. Changed: 21 §2.5.

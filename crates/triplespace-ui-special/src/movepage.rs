@@ -6,9 +6,9 @@
 
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
-use triplespace_client::Incoming;
 use triplespace_client::rights::MoveForm;
 use triplespace_client::settings::Saved;
+use triplespace_client::{Incoming, SiteInfo};
 
 use triplespace_ui_kit::Site;
 use triplespace_ui_kit::choice::Choice;
@@ -62,15 +62,17 @@ struct Typed {
     subpages: bool,
 }
 
-/// The page a request names: `Special:MovePage/{title}` or `?target=`.
-fn subject(title: &str, params: &Params) -> Option<String> {
+/// The page a request names: `Special:MovePage/{title}` or `?target=`, as the wiki's
+/// title of it (0129 §2): `Special:MovePage/foo_bar` and `/Foo bar` name one page.
+fn subject(title: &str, params: &Params, site: &SiteInfo) -> Option<String> {
     title
         .strip_prefix("Special:")
         .and_then(|t| t.split_once('/'))
-        .map(|(_, rest)| rest.replace('_', " ").trim().to_string())
+        .map(|(_, rest)| rest.trim().to_string())
         .filter(|s| !s.is_empty())
         .or_else(|| params.map.get("target").map(|t| t.trim().to_string()))
         .filter(|s| !s.is_empty())
+        .map(|raw| triplespace_ui_kit::titles::page(&raw, site))
 }
 
 /// The form.
@@ -164,7 +166,7 @@ pub async fn serve(
         Ok(cx) => cx,
         Err(r) => return r,
     };
-    let Some(from) = subject(title, params) else {
+    let Some(from) = subject(title, params, &cx.site) else {
         // No page named: ask for one.
         let m = &cx.m;
         let model = MovePage {
@@ -219,7 +221,7 @@ pub async fn post(
     if !cx.features.has(Feature::Move) {
         return pages::no_page(&cx, headers, TITLE.to_string());
     }
-    let Some(from) = subject(title, params) else {
+    let Some(from) = subject(title, params, &cx.site) else {
         return pages::no_page(&cx, headers, TITLE.to_string());
     };
     let field = |k: &str| params.map.get(k).map_or("", String::as_str);

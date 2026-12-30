@@ -18,7 +18,7 @@ QuickStatements). James Hare (Scatter LLC) owns it; he decides, and agents draft
 | `docs/samples/` | Captures of other software's output, reusable outside Triplespace: Wikibase 1.43 and Wikidata entities, Librarybase dumps and `action=parse` goldens, English Wikipedia talk pages with DiscussionTools' reading. `docs/samples/README.md`. | Each set keeps its own licence (its README); `docs/LICENSE` does not cover them. Tests read them in place; expectations about Triplespace stay in the crates. |
 | `crates/` | One workspace: `scatter-*` (shared with Scatterbase, knows nothing of Triplespace) and `triplespace-*` (the product). | See the crate rules below. |
 | `tools/` | Scripts outside the build: dump slicing, client-compatibility checks, talk-page prototypes. `tools/README.md`. | |
-| `xtask/` | `cargo xtask deps` (dependency graph vs. `docs/registry/crates.toml`), `sql` (SQL on `view`, `log` or `private` only in the crates the map marks, with `xtask/sql-remaining.toml` for what is still to move), `cache` (caching headers written only by `triplespace-cache-control`, with `xtask/cache-remaining.toml` likewise), `wasm`, `manifest`, `skin-parity` (the skin migration's harness: `crates/triplespace-ui/tests/parity.rs` over `tests/corpus/`, with its report). | |
+| `xtask/` | `cargo xtask deps` (dependency graph vs. `docs/registry/crates.toml`), `sql` (SQL on `view`, `log` or `private` only in the crates the map marks, with `xtask/sql-remaining.toml`, now empty, for a statement that has still to move), `cache` (caching headers written only by `triplespace-cache-control`, with `xtask/cache-remaining.toml` likewise), `wasm`, `manifest`, `skin-parity` (the skin migration's harness: `crates/triplespace-ui/tests/parity.rs` over `tests/corpus/`, with its report). | |
 | `ui/`, `i18n/` | The site front end (Codex, Vite) and interface messages. | |
 
 **The site.** `docs/` is published at https://triplespace.readthedocs.io/ (MkDocs with Material,
@@ -98,7 +98,7 @@ read, print, copy or commit them.
 8. SQL on `view`, `log` or `private` is written in a crate whose row of the crate map marks it
    as owning the schema (`sql = [...]`; rule 13). The API crates hold none: a read they need is a
    function of `triplespace_projections::queries`. `cargo xtask sql` fails on a new statement
-   elsewhere; `xtask/sql-remaining.toml` lists what is still to move and only shrinks
+   elsewhere; `xtask/sql-remaining.toml` listed what was still to move, is empty now and only shrinks
    (`cargo xtask sql --shrink` after moving one).
 
 ## Checks before calling work done

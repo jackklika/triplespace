@@ -970,3 +970,98 @@ async fn roles_hold_what_they_use_of_the_log() {
         }
     }
 }
+
+// 0129 §1; 22 §1.2 rule 13; 0024 A32: the migration that states "one actor owns a signing
+// key" as a unique index first removes what a log from before the rule projected: of the
+// rows of one key on a tenant, the one with the lowest `(registered, actor_key)` stays.
+#[tokio::test]
+async fn the_signing_key_migration_keeps_the_first_registrant() {
+    if skipped() {
+        return;
+    }
+    let mut client = fresh().await;
+    migrator().apply(&mut client).await.unwrap();
+    let insert = "INSERT INTO view.signing_key
+                    (tenant, actor_key, key_id, alg, public_key, valid_from, registered, \"offset\")
+                  VALUES ($1, $2, $3, 'ed25519', '\\x00', 0, $4, $4)";
+    client
+        .execute(insert, &[&"t", &"local:2", &"shared", &5_i64])
+        .await
+        .unwrap();
+    // The index is what refuses a second owner.
+    let refused = client
+        .execute(insert, &[&"t", &"local:1", &"shared", &9_i64])
+        .await
+        .expect_err("a second owner of one key");
+    assert_eq!(
+        refused.code(),
+        Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION),
+        "{refused}"
+    );
+    assert_eq!(
+        refused.as_db_error().and_then(|e| e.constraint()),
+        Some("signing_key_one_owner")
+    );
+
+    // A database as it was before the migration: no such index, and one key held by two
+    // actors, a third by two that registered at one offset, the same key on another
+    // tenant, and a key with one holder.
+    client
+        .batch_execute("DROP INDEX view.signing_key_one_owner")
+        .await
+        .unwrap();
+    for (tenant, actor, key, registered) in [
+        ("t", "local:1", "shared", 9_i64),
+        ("t", "local:3", "shared", 7),
+        ("t", "local:5", "tied", 4),
+        ("t", "local:4", "tied", 4),
+        ("u", "local:9", "shared", 1),
+        ("t", "local:1", "own", 2),
+    ] {
+        client
+            .execute(insert, &[&tenant, &actor, &key, &registered])
+            .await
+            .unwrap();
+    }
+    let sql = triplespace_db::MIGRATIONS
+        .iter()
+        .find(|m| m.name == "0091_signing_key_one_owner")
+        .expect("the migration is registered")
+        .sql;
+    client.batch_execute(sql).await.unwrap();
+    // Idempotent, as every migration is.
+    client.batch_execute(sql).await.unwrap();
+    let left: Vec<(String, String, String)> = client
+        .query(
+            "SELECT tenant, key_id, actor_key FROM view.signing_key ORDER BY tenant, key_id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect();
+    let row = |t: &str, k: &str, a: &str| (t.to_string(), k.to_string(), a.to_string());
+    assert_eq!(
+        left,
+        vec![
+            row("t", "own", "local:1"),
+            row("t", "shared", "local:2"),
+            row("t", "tied", "local:4"),
+            row("u", "shared", "local:9"),
+        ]
+    );
+    // And the index is back, with the one it replaced gone.
+    let indexes: Vec<String> = client
+        .query(
+            "SELECT indexname FROM pg_indexes
+             WHERE schemaname = 'view' AND tablename = 'signing_key' ORDER BY indexname",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(indexes, ["signing_key_one_owner", "signing_key_pkey"]);
+}

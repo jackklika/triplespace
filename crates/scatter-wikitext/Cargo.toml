@@ -15,6 +15,7 @@ categories = ["parser-implementations", "text-processing", "web-programming"]
 # `cargo package` stores as a file (0115 §2).
 
 [dependencies]
+scatter-ucfirst.workspace = true
 scatter-wikitext-parse.workspace = true
 ammonia.workspace = true
 

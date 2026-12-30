@@ -361,15 +361,9 @@ async fn page_of(ctx: &Ctx, site: &Site) -> Result<Page, ApiError> {
     }
     let t = pages::resolve_title(site, name)
         .ok_or_else(|| ApiError::new("invalidtitle", format!("Bad title \"{name}\".")))?;
-    pages::by_title(
-        ctx.db(),
-        &tenant,
-        &pages::Hidden::NONE,
-        t.namespace,
-        &t.text,
-    )
-    .await?
-    .ok_or_else(|| ApiError::new("missingtitle", "The page you specified doesn't exist."))
+    pages::by_title(ctx.db(), &tenant, &pages::Hidden::NONE, &t)
+        .await?
+        .ok_or_else(|| ApiError::new("missingtitle", "The page you specified doesn't exist."))
 }
 
 /// `action=delete`.
@@ -469,7 +463,7 @@ pub async fn undelete(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
     let t = pages::resolve_title(&site, &name)
         .ok_or_else(|| ApiError::new("invalidtitle", format!("Bad title \"{name}\".")))?;
     let tenant = ctx.tenant.slug.clone();
-    let ids = queries::pages::deleted_ids(ctx.db(), &tenant, t.namespace, &t.text).await?;
+    let ids = queries::pages::deleted_ids(ctx.db(), &tenant, &t).await?;
     // A deleted page that is confidential to a group the caller is outside is not one of
     // its deleted pages to undelete, list or count (09 §5.3).
     let mut ids_seen = Vec::with_capacity(ids.len());
@@ -508,7 +502,7 @@ pub async fn undelete(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
         },
     };
     // A page or a reservation that has taken the title since.
-    if queries::pages::live_id(ctx.db(), &tenant, t.namespace, &t.text)
+    if queries::pages::live_id(ctx.db(), &tenant, &t)
         .await?
         .is_some()
     {
@@ -580,7 +574,7 @@ pub async fn undelete(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
     .await?;
     ctx.subjects.push(crate::http_cache::Subject::Page(page_id));
     Ok(ApiResponse::ok(json!({"undelete": {
-        "title": site.prefixed(t.namespace, &t.text),
+        "title": site.prefixed(t.namespace(), t.text()),
         "pageid": page_id,
         "revisions": restored,
         "fileversions": 0,
@@ -834,15 +828,7 @@ async fn protected_of(ctx: &Ctx, site: &Site) -> Result<Protected, ApiError> {
     let t = pages::resolve_title(site, name)
         .ok_or_else(|| ApiError::new("invalidtitle", format!("Bad title \"{name}\".")))?;
     let tenant = ctx.tenant.slug.clone();
-    if let Some(p) = pages::by_title(
-        ctx.db(),
-        &tenant,
-        &pages::Hidden::NONE,
-        t.namespace,
-        &t.text,
-    )
-    .await?
-    {
+    if let Some(p) = pages::by_title(ctx.db(), &tenant, &pages::Hidden::NONE, &t).await? {
         // A title held by a page the caller may not read is refused as a reserved title
         // is, which tells the caller only that something holds it (09 §5.3, §4.8).
         return match admit(ctx, p.page_id, "protect").await? {
@@ -850,20 +836,20 @@ async fn protected_of(ctx: &Ctx, site: &Site) -> Result<Protected, ApiError> {
             Admit::Absent => Err(restricted_title(&site.prefixed(p.ns, &p.title))),
         };
     }
-    if !site.holds_pages(t.namespace) {
+    if !site.holds_pages(t.namespace()) {
         return Err(ApiError::new(
             "ts-not-supported",
             "Only a title for a document page can be reserved.",
         ));
     }
     let reserved =
-        triplespace_projections::acl_read::reservation(ctx.db(), &tenant, t.namespace, &t.text)
+        triplespace_projections::acl_read::reservation(ctx.db(), &tenant, t.namespace(), t.text())
             .await
             .map_err(ApiError::internal)?;
     if let Some(id) = reserved
         && matches!(admit(ctx, id, "protect").await?, Admit::Absent)
     {
-        return Err(restricted_title(&site.prefixed(t.namespace, &t.text)));
+        return Err(restricted_title(&site.prefixed(t.namespace(), t.text())));
     }
     // A free title is inside its namespace, its ancestors and their sets (09 §4.4): a
     // reservation is written there, so the chain a page created at the title would answer
@@ -874,8 +860,8 @@ async fn protected_of(ctx: &Ctx, site: &Site) -> Result<Protected, ApiError> {
         let chain = triplespace_projections::acl_read::title_chain(
             ctx.db(),
             &tenant,
-            t.namespace,
-            &t.text,
+            t.namespace(),
+            t.text(),
             None,
         )
         .await
@@ -883,7 +869,7 @@ async fn protected_of(ctx: &Ctx, site: &Site) -> Result<Protected, ApiError> {
         let at = Timestamp(now_micros());
         let who = &ctx.caller.effective;
         if read_decision(who, &chain, at) != scatter_actors::ReadDecision::Readable {
-            return Err(restricted_title(&site.prefixed(t.namespace, &t.text)));
+            return Err(restricted_title(&site.prefixed(t.namespace(), t.text())));
         }
         let scope = if who.scoped.is_empty() {
             Vec::new()
@@ -891,8 +877,8 @@ async fn protected_of(ctx: &Ctx, site: &Site) -> Result<Protected, ApiError> {
             triplespace_projections::acl_read::title_scope(
                 ctx.db(),
                 &tenant,
-                t.namespace,
-                &t.text,
+                t.namespace(),
+                t.text(),
                 None,
             )
             .await
@@ -901,8 +887,8 @@ async fn protected_of(ctx: &Ctx, site: &Site) -> Result<Protected, ApiError> {
         check_on("protect", who, &scope, &chain, at).map_err(|e| denied(&e))?;
     }
     Ok(Protected::Title {
-        ns: t.namespace,
-        title: t.text,
+        ns: t.namespace(),
+        title: t.text().to_string(),
         reserved,
     })
 }

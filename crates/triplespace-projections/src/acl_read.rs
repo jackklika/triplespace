@@ -1562,13 +1562,15 @@ async fn users_acls<C: Partitions>(
     if ns != 2 && ns != 3 {
         return Ok(Vec::new());
     }
-    let name = title.split_once('/').map_or(title, |(root, _)| root);
+    // The page's root, read as its user's name (0129 §2, A8).
+    let name =
+        scatter_actors::UserName::normalize(title.split_once('/').map_or(title, |(root, _)| root));
     let targets: Vec<AclTarget> = client
         .query(
             "SELECT actor_key FROM view.actor a WHERE tenant = $1 AND name = $2
                AND (local OR NOT EXISTS (SELECT 1 FROM view.actor o
                                          WHERE o.tenant = $1 AND o.name = $2 AND o.local))",
-            &[&tenant, &name],
+            &[&tenant, &name.as_str()],
         )
         .await
         .map_err(|e| sql(&e))?

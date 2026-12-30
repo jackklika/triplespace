@@ -53,12 +53,12 @@ pub(crate) async fn actor_key<C: GenericClient>(
             Ok((key, row.name))
         }
         (Some(name), None) => {
-            let name = scatter_actors::actor::UserName::normalize(name).into_string();
+            let name = scatter_actors::actor::UserName::normalize(name);
             let (key, _, _) =
                 triplespace_projections::queries::actors::by_name(client, tenant, &name)
                     .await?
                     .with_context(|| format!("no account named `{name}` on `{tenant}`"))?;
-            Ok((key, Some(name)))
+            Ok((key, Some(name.into_string())))
         }
         (None, None) => bail!("name the account with --name or --id"),
     }
@@ -288,7 +288,7 @@ pub async fn create_subsidiary(
     let taken = triplespace_projections::queries::actors::by_name(
         cx.conn(),
         tenant,
-        scatter_actors::actor::UserName::normalize(name).as_str(),
+        &scatter_actors::actor::UserName::normalize(name),
     )
     .await?;
     if taken.is_some() {

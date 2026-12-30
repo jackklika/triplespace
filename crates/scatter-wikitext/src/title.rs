@@ -183,11 +183,7 @@ fn clean(s: &str) -> String {
 }
 
 fn upper_first(s: &str) -> String {
-    let mut chars = s.chars();
-    match chars.next() {
-        Some(c) => c.to_uppercase().chain(chars).collect(),
-        None => String::new(),
-    }
+    scatter_ucfirst::ucfirst(s)
 }
 
 /// Resolves `/Sub`, `../Sibling` and `../` against the page's title.

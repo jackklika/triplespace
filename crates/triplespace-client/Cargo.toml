@@ -29,6 +29,8 @@ tokio = { workspace = true, features = ["net", "macros"] }
 # the substrate's own functions, so a client signs the bytes the server verifies.
 scatter-log.workspace = true
 scatter-zbase32.workspace = true
+# A title's underscores and spaces are swapped in one place each (0129 §2, A10).
+scatter-titles.workspace = true
 ed25519-dalek.workspace = true
 base64.workspace = true
 

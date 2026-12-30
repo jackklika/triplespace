@@ -222,6 +222,11 @@ pub struct OwnNamespace {
     pub aliases: Vec<String>,
     /// `pages`, `resolver` or `reserved`.
     pub kind: String,
+    /// `case-sensitive` where its titles keep their first letter as written; absent or
+    /// `first-letter` where it is upper-cased (10 §2.1). The site's titles of the
+    /// namespace take the same normal form as the server's by it (0129 §2).
+    #[serde(default)]
+    pub case: Option<String>,
 }
 
 /// A registry namespace's names on this wiki, as `triplespace.namespace_names` reports

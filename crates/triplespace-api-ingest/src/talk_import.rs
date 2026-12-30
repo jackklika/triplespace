@@ -745,7 +745,7 @@ async fn home_of(
         return Ok(None);
     }
     let subject_title = name.to_string();
-    let page = triplespace_projections::queries::pages::live_id(
+    let page = triplespace_projections::queries::pages::live_id_recorded(
         cx,
         ctx.tenant,
         subject_ns,

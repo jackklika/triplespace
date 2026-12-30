@@ -519,14 +519,11 @@ fn page(
 
 /// The page to return to: `returnto` where it is a title, else the main page.
 fn returnto(cx: &Context, value: Option<&String>) -> String {
-    let t = value.map_or("", |v| v.trim()).replace('_', " ");
-    let lower = t.to_ascii_lowercase();
+    let t = triplespace_ui_kit::titles::spaced(value.map_or("", |v| v.trim()));
     if t.is_empty()
         || t.contains("://")
         || t.starts_with('/')
-        || lower.starts_with("special:userlog")
-        || lower.starts_with("special:createaccount")
-        || lower.starts_with("special:requestaccount")
+        || crate::login::special_starts(&t, &["userlog", "createaccount", "requestaccount"])
     {
         cx.site.mainpage.clone()
     } else {

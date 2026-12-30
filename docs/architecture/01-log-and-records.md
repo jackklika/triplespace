@@ -713,12 +713,12 @@ Bundles also take `--blobs include|list|omit` ([0039](../decisions/0039-files-an
 
 ### 8.5 The authority extract
 
-*Sources: [0006](../decisions/0006-log-integrity-and-erasure.md) §9.5, A76; [0040](../decisions/0040-instance-prerogatives.md) §8, A15; [0024](../decisions/0024-subsidiary-accounts.md) A32.*
+*Sources: [0006](../decisions/0006-log-integrity-and-erasure.md) §9.5, A76; [0040](../decisions/0040-instance-prerogatives.md) §8, A15; [0024](../decisions/0024-subsidiary-accounts.md) A32, A39; [0129](../decisions/0129-one-owner-per-table-and-one-type-per-normal-form.md) A5.*
 
 **A bundle carries an extract: the records its own rest on that its partitions do not hold.** There are two kinds:
 
 - **Authority records**, which the tenant's instance and founding attestations cite ([08](08-tenants-and-instances.md) §8.3). They are in the instance's `config` and `log`, which no bundle of a tenant holds. A record of another tenant's partition is never carried.
-- **Key records**, the `scatter:v0/key` records of each key that signs a client signature in the bundle (§2.4), where the bundle does not hold the tenant's `actors`. Every record of such a key is carried, whichever actor registered it, because a key signs only for the first ([0024](../decisions/0024-subsidiary-accounts.md) A32).
+- **Key records**, the `scatter:v0/key` records of each key that signs a client signature in the bundle (§2.4), where the bundle does not hold the tenant's `actors`. The records carried are those of the key's owner, the actor that registered it first and the one `view.signing_key` holds it for ([0024](../decisions/0024-subsidiary-accounts.md) A32, A39; [0129](../decisions/0129-one-owner-per-table-and-one-type-per-normal-form.md) A5): a later registrant's records of the same key, which sign for nobody, are not.
 
 A bundle of the whole instance holds all of them in its partitions, and has no extract.
 

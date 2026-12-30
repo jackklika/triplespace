@@ -110,7 +110,7 @@ A resolver's talk number is `reserved` ([0008](../decisions/0008-namespaces-and-
 
 ### 2.1 One resolver handles every title
 
-*Sources: [0008](../decisions/0008-namespaces-and-document-pages.md) §3; [0044](../decisions/0044-tenant-relative-ids.md) §5.*
+*Sources: [0008](../decisions/0008-namespaces-and-document-pages.md) §3; [0044](../decisions/0044-tenant-relative-ids.md) §5; [0129](../decisions/0129-one-owner-per-table-and-one-type-per-normal-form.md) A9, A10.*
 
 Page views, API `titles=` parameters, redirects and wiki links (§5.2) all go through one resolver. It works in three steps:
 
@@ -127,6 +127,8 @@ Page views, API `titles=` parameters, redirects and wiki links (§5.2) all go th
    - in a forwarding namespace, to the same title in the namespace named by `forwards_to` ([0049](../decisions/0049-boards.md) §2);
    - in a `resolver` namespace, by the resolver's lookup ([0029](../decisions/0029-resolver-namespaces.md) §3), or, in an entity source's namespace, by the source's ([0078](../decisions/0078-entity-sources.md) §5);
    - in any other `pages` namespace, to the **primary of the title's stack** ([0052](../decisions/0052-page-repositories-and-title-inheritance.md) §2; [13](13-mirrored-pages.md)): the local page ID, or, where no local page exists and a page repository in `pages.repos` serves the namespace and has the title, that repository's page ([0052](../decisions/0052-page-repositories-and-title-inheritance.md) §3). A primary that is a **redirect** (§2.3), local or foreign, is followed one hop, to the stack of its target title, unless the request says `redirect=no` (§2.4).
+
+**The normalized title is a type.** What step 2 gives is a `scatter_titles::Title` ([22](22-crates-and-stack.md) §1.2 rule 14; [0129](../decisions/0129-one-owner-per-table-and-one-type-per-normal-form.md) A9), and a lookup of a page by its title takes one, so text as written is never compared with a row. `scatter-titles` applies `first-letter` itself, and `file-name` as `first-letter`, the file-name rules being `FileName`'s; the other normalizers belong to crates above it and are passed in by the caller. The server passes `entity-id` and the keyed types'; the site passes `entity-id` by the ID grammar alone and has none for a keyed type, whose titles it leaves as written for the server (0129 A10), and it reads a title against the namespaces `siprop=triplespace` told it of, each of the wiki's own with its `case`. A resolver's own normalizer is applied by its lookup in step 3, and the `Title` of a title in a resolver's namespace is in the `first-letter` form by the namespace's `case`, as the parser gives it; a namespace that names no normalizer (a talk namespace, an entity source's) is `first-letter` by its `case` as well, the source's ID normalizer being its lookup's. The prefix is read as the text is, underscores and runs of whitespace as one space. A link's prefix is split by the wikitext parser, which also normalizes its text, and the server makes the `Title` from what the parser found; a test holds the two to one normal form.
 
 **`meta=siteinfo` reports only MediaWiki's two case values,** `first-letter` and `case-sensitive`. A namespace whose normalizer is neither reports `case-sensitive`, and the server normalizes. A client that believed `first-letter` would rewrite titles the server does not accept.
 

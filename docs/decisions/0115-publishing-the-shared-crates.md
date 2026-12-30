@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-11-22
-- **Updated:** 2026-12-06 (A9)
+- **Updated:** 2026-12-29 (A10)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0042](0042-template-expansion-and-parsoid.md), [0097](0097-versioning-and-skins.md)
 
@@ -265,3 +265,12 @@ Replaced text: in 22 §3.6, "which names the oldest published version that works
 - **Summary:** `scatter-wikibase-fusion` 0.2.1 calls `StatementId::name_based`, which `scatter-wikibase-model` 0.1.1 adds, while the workspace required `scatter-wikibase-model` 0.1.0: the dry run passed, since it builds against the sibling's path. The *Publishable crates* job now packages each crate that requires another publishable crate and checks it, with every feature on, against the oldest published version each requirement allows. A requirement in `[workspace.dependencies]` is raised for a version that adds what a dependent uses, as for a breaking one (A8), and the requirement check fails until James publishes that version: the requirement on `scatter-wikibase-model` is 0.1.1, which waits on its publication. The check also stops reading an HTTP 403 from the index as "not published". Chapter text: 22 §3.6.
 
 Replaced text: in 22 §3.6, "builds it from its package, so a path-only dependency, a file outside the crate's directory or a package that does not build fails the pull request rather than James's publication; then `cargo semver-checks`".
+
+### A10. A crate that waits on a new crate's publication is not checked against oldest versions
+
+- **Date:** 2026-12-29
+- **Source:** Direct: Claude, while building `scatter-ucfirst` (0129 A14), 2026-12-29; unconfirmed
+- **Change:** amends §7
+- **Summary:** A published crate that depends on a publishable crate crates.io does not have yet is left out of the check against the oldest versions it allows, with a line that names the crate it waits on, until James publishes that crate. `scatter-ucfirst` is new, and `scatter-wikitext`, `scatter-wikitext-expand` and `scatter-talk` depend on it: the check packages each crate alone and resolves it outside the workspace, which cannot find a crate that is not on crates.io, so it failed for a reason no change to the pull request could remove, since James publishes from a commit on `main`. The dry run still packages and builds every one of them with the workspace's crates, and the check resumes by itself once the new crate is published. Changed: 22 §3.6.
+
+Replaced text: 22 §3.6.

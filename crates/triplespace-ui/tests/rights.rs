@@ -1365,6 +1365,75 @@ async fn the_move_form_posts_and_lands_on_the_new_title() {
     assert!(body.contains("value=\"Project:Taken\""), "{body}");
 }
 
+// 0129 §2; 22 §1.2 rule 14: every spelling of the page to move names one page, which
+// the site reads as the wiki's title of it.
+#[tokio::test]
+async fn every_spelling_of_the_page_to_move_is_one_page() {
+    let api = FakeApi::default();
+    for path in [
+        "/wiki/Special:MovePage/Project:Open",
+        "/wiki/Special:MovePage/project:open",
+        "/wiki/Special:MovePage/Project:_open_",
+        "/wiki/special:MovePage/project:Open",
+        "/w/index.php?title=Special:MovePage&target=project:open",
+    ] {
+        let (status, body) = get(&api, path, Some("alice")).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert!(body.contains("Move Project:Open"), "{path}: {body}");
+        assert!(
+            body.contains("name=\"to\" value=\"Project:Open\""),
+            "{path}: {body}"
+        );
+    }
+    for path in [
+        "/wiki/Special:MovePage/foo_bar",
+        "/wiki/Special:MovePage/Foo%20bar",
+        "/wiki/Special:MovePage/foo__bar",
+    ] {
+        let (_, body) = get(&api, path, Some("alice")).await;
+        assert!(
+            body.contains("name=\"to\" value=\"Foo bar\""),
+            "{path}: {body}"
+        );
+    }
+    let (status, _, _) = post(
+        &api,
+        "/wiki/Special:MovePage/project:open",
+        "alice",
+        &[("token", "csrf-alice+\\"), ("to", "Project:Opened")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(last_write(&api).1["from"], "Project:Open");
+}
+
+// 0129 §2; 22 §1.2 rule 14: every spelling of the page to restore names one page, and
+// the registry's own name for a namespace is the one written (`Interface`).
+#[tokio::test]
+async fn every_spelling_of_the_page_to_restore_is_one_page() {
+    let api = FakeApi::default();
+    for path in [
+        "/wiki/Special:Undelete/project:_gone",
+        "/wiki/Special:Undelete/Project:gone",
+        "/w/index.php?title=special:undelete&target=project:gone",
+    ] {
+        let (status, body) = get(&api, path, Some("alice")).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        // The wiki was asked for `Project:Gone`, which has three deleted revisions.
+        assert!(body.contains("name=\"revs\" value=\"3\""), "{path}: {body}");
+    }
+    for path in [
+        "/wiki/Special:MovePage/mediawiki:foo_bar",
+        "/wiki/Special:MovePage/interface:foo_bar",
+    ] {
+        let (_, body) = get(&api, path, Some("alice")).await;
+        assert!(
+            body.contains("name=\"to\" value=\"Interface:Foo bar\""),
+            "{path}: {body}"
+        );
+    }
+}
+
 // 0010 §10; 19 §2.3: `Special:RenameUser`.
 #[tokio::test]
 async fn renameuser_is_a_form_for_a_holder_of_the_right() {

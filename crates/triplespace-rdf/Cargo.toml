@@ -25,6 +25,7 @@ scatter-log-postgres.workspace = true
 scatter-projection.workspace = true
 mwdump.workspace = true
 scatter-pages.workspace = true
+scatter-titles.workspace = true
 oxrdf.workspace = true
 flate2.workspace = true
 sha2.workspace = true

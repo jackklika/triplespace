@@ -5,7 +5,7 @@
 //! row of the crate map carries that schema in its `sql` mark. The check reads every string
 //! literal under each crate's `src/` and counts the tables it names, by schema. A file of a
 //! crate that does not own the schema may hold only what [`REMAINING`] allows it: the list
-//! of the sites still to move. The list only shrinks: a file that holds more than its entry
+//! of the sites still to move, which is empty now that they have moved. The list only shrinks: a file that holds more than its entry
 //! fails, a file with no entry fails, and so does an entry higher than what its file holds,
 //! until it is lowered (`--shrink` lowers every such entry and drops the ones that reached
 //! zero; it never raises one or adds one).
@@ -16,7 +16,11 @@
 //! What it reads is the text of string literals, so a statement assembled from parts that
 //! each avoid the schema's name is not seen. The predicates the owning crates export
 //! (`home_stands!`, `held_in`) are meant to be used that way: the table they read is named
-//! where they are defined.
+//! where they are defined. One that reads a record is not text: a statement holds the
+//! `log.record` slice only inside `scatter_log_postgres::reads::Slice::query`, which checks
+//! the partitions' hash function (22 §1.2 rule 13; 0129 A6).
+//!
+//! The second half of the check, each table's one owning module, is [`crate::owners`].
 //!
 //! This is the check of 0118 §4, whole; the section is not claimed as built here because
 //! the layer it closes is not finished (0118 A20).

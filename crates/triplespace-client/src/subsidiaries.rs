@@ -119,7 +119,7 @@ pub(crate) fn outcome(r: &crate::ApiResponse) -> SubsidiaryOutcome {
 /// A name as a path segment: spaces as underscores, as titles spell them, and the rest
 /// percent-encoded.
 pub(crate) fn segment(name: &str) -> String {
-    url::form_urlencoded::byte_serialize(name.replace(' ', "_").as_bytes()).collect()
+    url::form_urlencoded::byte_serialize(scatter_titles::underscored(name).as_bytes()).collect()
 }
 
 /// A query value, percent-encoded.

@@ -1009,7 +1009,11 @@ pub async fn interface_pages<C: crate::common::Partitions>(
 /// held, so that a rebuild after an erasure does not tell anyone twice (0006 A78). Empty for a record with no text, for a
 /// revision adopted or imported from elsewhere, which addresses nobody as an imported
 /// post does, and for a page of any other model.
-pub async fn mentioned(cx: &PgCx, tenant: &str, record: &Record) -> Result<Vec<String>, String> {
+pub async fn mentioned(
+    cx: &PgCx,
+    tenant: &str,
+    record: &Record,
+) -> Result<Vec<scatter_actors::UserName>, String> {
     let h = record.header();
     let (Some(page_id), Ok(rec)) = (h.page_id, PageRecord::read(record)) else {
         return Ok(Vec::new());

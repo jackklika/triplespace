@@ -143,31 +143,17 @@ async fn the_page_id_lookup_opens_only_the_tenants_partitions() {
         .await
         .unwrap();
     }
-    let keys = vec!["Q1".to_string()];
-    for (sql, key) in [
-        (
-            scatter_log_postgres::reads::PAGE_ID_OF,
-            &"Q1" as &(dyn tokio_postgres::types::ToSql + Sync),
-        ),
-        (scatter_log_postgres::reads::PAGE_IDS_OF, &keys),
-    ] {
-        explain(&client, sql, key).await;
+    // The store runs its own statements and returns their plans (0129 §1; 22 §1.2 rule 13).
+    let plans = scatter_log_postgres::reads::page_id_plans(&client, Some("alpha"), "Q1")
+        .await
+        .unwrap();
+    for plan in &plans {
+        opens_only_alphas(plan);
     }
 }
 
-/// Runs the query for tenant `alpha` and checks which record tables its plan opened.
-async fn explain(client: &Client, sql: &str, key: &(dyn tokio_postgres::types::ToSql + Sync)) {
-    let plan: String = client
-        .query(
-            &format!("EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) {sql}"),
-            &[key, &Some("alpha")],
-        )
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| r.get::<_, String>(0))
-        .collect::<Vec<_>>()
-        .join("\n");
+/// Checks which record tables a plan for tenant `alpha` opened.
+fn opens_only_alphas(plan: &str) {
     let scanned = |table: &str| {
         plan.lines()
             .any(|l| l.contains(table) && !l.contains("never executed"))

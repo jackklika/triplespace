@@ -193,7 +193,7 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
             out.push(json!({"title": title, "invalid": true}));
             continue;
         };
-        match pages::by_title(ctx.db(), &tenant, &hidden, t.namespace, &t.text).await? {
+        match pages::by_title(ctx.db(), &tenant, &hidden, &t).await? {
             Some(p) => {
                 subjects.push(crate::http_cache::Subject::Page(p.page_id));
                 out.push(
@@ -201,7 +201,7 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
                 );
             }
             None => out.push(json!({
-                "ns": t.namespace, "title": site.prefixed(t.namespace, &t.text), "missing": true,
+                "ns": t.namespace(), "title": site.prefixed(t.namespace(), t.text()), "missing": true,
             })),
         }
     }

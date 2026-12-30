@@ -40,7 +40,7 @@ pub async fn target_of_title(
     let Some(t) = pages::resolve_title(site, name) else {
         return Ok(None);
     };
-    if t.namespace < 0 {
+    if t.namespace() < 0 {
         return Ok(None);
     }
     // A page the caller may not see is, to them, a title with no page: watched as the
@@ -48,19 +48,20 @@ pub async fn target_of_title(
     // (09 §5.3), and its changes reach them only once they may read it.
     let hidden = pages::hidden(ctx).await?;
     let subject_ns =
-        triplespace_projections::watched::subject_ns(t.namespace).unwrap_or(t.namespace);
-    for ns in [t.namespace, subject_ns] {
-        if let Some(id) = queries::pages::live_id(ctx.db(), &ctx.tenant.slug, ns, &t.text).await?
+        triplespace_projections::watched::subject_ns(t.namespace()).unwrap_or(t.namespace());
+    for ns in [t.namespace(), subject_ns] {
+        if let Some(held) = site.title(ns, t.text())
+            && let Some(id) = queries::pages::live_id(ctx.db(), &ctx.tenant.slug, &held).await?
             && hidden.page(ns, id)
         {
             return Ok(Some((
                 watch::kind::TITLE,
-                format!("{subject_ns}:{}", t.text),
+                format!("{subject_ns}:{}", t.text()),
             )));
         }
     }
     Ok(Some(
-        watched::of_title(ctx.db(), &ctx.tenant.slug, t.namespace, &t.text)
+        watched::of_title(ctx.db(), &ctx.tenant.slug, t.namespace(), t.text())
             .await
             .map_err(|e| internal(&e))?,
     ))

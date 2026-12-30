@@ -702,7 +702,7 @@ impl Issuer {
             doc,
             &ProofOptions {
                 created: iso8601(now),
-                verification_method: info.registry().key(self.signer.key_id()),
+                verification_method: info.registry().key(self.signer.key_id().as_str()),
             },
             &self.contexts,
             &self.key,

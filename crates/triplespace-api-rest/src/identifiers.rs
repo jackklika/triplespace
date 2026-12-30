@@ -126,7 +126,11 @@ pub async fn handle(
         json!({
             "property": property,
             "found": found,
-            "keys": resolvers::identifier_keys(&property, &values),
+            // A key is text at the response's edge (0129 §2, A8).
+            "keys": resolvers::identifier_keys(&property, &values)
+                .iter()
+                .map(|(value, key)| (value.as_str(), resolvers::bare_key(key)))
+                .collect::<std::collections::BTreeMap<_, _>>(),
         })
         .to_string(),
         class,

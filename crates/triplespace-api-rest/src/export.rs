@@ -254,15 +254,7 @@ pub(crate) async fn prepare(
             missing.push(t.clone());
             continue;
         };
-        match pages::by_title(
-            client,
-            tenant,
-            &reader.viewer.hidden,
-            title.namespace,
-            &title.text,
-        )
-        .await
-        {
+        match pages::by_title(client, tenant, &reader.viewer.hidden, &title).await {
             Ok(Some(p)) => page_targets.push((p.page_id, t.clone())),
             Ok(None) => missing.push(t.clone()),
             Err(e) => return Err(Refusal::internal(&e.info)),
@@ -271,7 +263,11 @@ pub(crate) async fn prepare(
     // `addcat` and `addns`: each adds the pages it lists, by title as the site writes it;
     // a page the caller may not know of is left out, as a listing leaves it out.
     for c in &categories {
-        let found = xml::pages_in_category(client, tenant, c)
+        // A name that is no title names no category.
+        let Some(category) = xml::category_title(c) else {
+            continue;
+        };
+        let found = xml::pages_in_category(client, tenant, &category)
             .await
             .map_err(|e| Refusal::internal(&e))?;
         for (id, ns, title) in found {
@@ -323,7 +319,9 @@ pub(crate) async fn prepare(
     let base = format!(
         "{}/wiki/{}",
         who.base.trim_end_matches('/'),
-        triplespace_api_action::modules::query::MAIN_PAGE.replace(' ', "_")
+        triplespace_api_action::pages::underscored(
+            triplespace_api_action::modules::query::MAIN_PAGE
+        )
     );
     let site_info = xml::site_info(
         &names,

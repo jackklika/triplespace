@@ -66,7 +66,10 @@ fn enc(s: &str) -> String {
 fn wiki(title: &str) -> String {
     format!(
         "/wiki/{}",
-        utf8_percent_encode(&title.replace(' ', "_"), TITLE_SEGMENT)
+        utf8_percent_encode(
+            &triplespace_api_action::pages::underscored(title),
+            TITLE_SEGMENT
+        )
     )
 }
 
