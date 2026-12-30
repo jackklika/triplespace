@@ -36,7 +36,7 @@ use scatter_talk::{
 use scatter_talk_import::{PlannedThread, Source, plan};
 use scatter_threads::{Limits, Target, Writer};
 use scatter_titles::Namespaces;
-use triplespace_projections::threads::{read_record, target_columns};
+use triplespace_projections::threads::{read_record, target_columns, text};
 use triplespace_projections::{PgCx, queries};
 
 use crate::PgIngest;
@@ -581,15 +581,33 @@ pub async fn convert_page(
     let planned = plan(&conv, &page.header.title, &source);
     // Threads leave their home: one is moved, and a user whose name was erased has none
     // that the title leads to. The page was converted all the same, and is not written a
-    // second time beside what was erased or hidden of the first (0126 A67).
+    // second time beside what was erased or hidden of the first (0126 A67). A comment's name
+    // is its author and minute, which another wiki's page of this title may hold too, and
+    // so may the page that had the title and was deleted: a thread is this page's where it
+    // was made on this home, or on another page of the title and is still read.
     let names: Vec<String> = planned
         .iter()
         .flat_map(|t| &t.records)
         .filter_map(|r| r.imported_from.name.clone())
         .collect();
     let moved = queries::threads::of_comments(cx, ctx.tenant, &names).await?;
-    if already_converted(store, cx, ctx.tenant, moved, title, None).await? {
-        return Ok(TalkOutcome::Present);
+    for made in made_of(store, cx, ctx.tenant, moved, title).await? {
+        if made.home == home {
+            return Ok(TalkOutcome::Present);
+        }
+        if let (Target::Page(_), Target::Page(_)) = (&home, &made.home) {
+            if queries::threads::stands(cx, ctx.tenant, made.thread).await? {
+                return Ok(TalkOutcome::Present);
+            }
+            // The page was deleted with it, and is no page to an import (0126 A77): the
+            // discussion comes with the new one, but not where that would write an erased
+            // text again.
+            if made.erased {
+                return Ok(TalkOutcome::Deferred(
+                    "a text of its discussion was erased here, and its page deleted".into(),
+                ));
+            }
+        }
     }
     if matches!(&home, Target::Actor(key) if key.as_str().starts_with("actor:")) {
         let nameless = queries::threads::on_nameless(cx, ctx.tenant, kind).await?;
@@ -772,6 +790,59 @@ async fn home_of(
     let subject_title = name.to_string();
     let page = queries::pages::live_id_recorded(cx, ctx.tenant, subject_ns, &subject_title).await?;
     Ok(page.map(Target::Page))
+}
+
+/// A thread an import made of a talk page.
+struct Made {
+    /// The thread's page ID.
+    thread: i64,
+    /// Where it was made, which a move since does not change.
+    home: Target,
+    /// Whether a record of it lost its content or its text to an erasure.
+    erased: bool,
+}
+
+/// Those of `threads` that say they were imported from this talk page, as
+/// [`already_converted`] reads it.
+async fn made_of(
+    store: &PgIngest,
+    cx: &mut PgCx,
+    tenant: &str,
+    threads: Vec<i64>,
+    title: &str,
+) -> Result<Vec<Made>, TalkError> {
+    let mut out = Vec::new();
+    let Some(partition) = store.partition(cx, tenant, "pages").await? else {
+        return Ok(out);
+    };
+    for thread in threads {
+        let records =
+            scatter_log_postgres::log::read_by_key(cx, partition, &thread.to_string()).await?;
+        let (mut home, mut erased) = (None, false);
+        for (k, (_, record)) in records.iter().enumerate() {
+            let Some(rec) = read_record(record).map_err(TalkError::Record)? else {
+                erased = true;
+                continue;
+            };
+            erased |= rec.has_text && text(record).is_none();
+            if k == 0
+                && let scatter_threads::ThreadOp::Create {
+                    target,
+                    imported_from: Some(from),
+                    ..
+                } = rec.op
+                && from.page.as_deref() == Some(title)
+            {
+                home = Some(target);
+            }
+        }
+        out.extend(home.map(|home| Made {
+            thread,
+            home,
+            erased,
+        }));
+    }
+    Ok(out)
 }
 
 /// Whether one of `threads` says it was imported from this talk page: the

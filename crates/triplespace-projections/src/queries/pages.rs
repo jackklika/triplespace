@@ -874,7 +874,7 @@ pub async fn unreserved_id<C: PgClient>(
     Ok(client
         .query_opt(
             "SELECT page_id FROM view.page
-             WHERE tenant = $1 AND ns = $2 AND title = $3 AND NOT reserved
+             WHERE tenant = $1 AND ns = $2 AND title COLLATE \"C\" = $3 AND NOT reserved
              ORDER BY deleted, page_id DESC LIMIT 1",
             &[&tenant, &ns, &title],
         )
@@ -919,7 +919,7 @@ pub async fn deleted_under<C: PgClient>(
     Ok(client
         .query(
             "SELECT page_id FROM view.page
-             WHERE tenant = $1 AND ns = $2 AND title = $3 AND deleted
+             WHERE tenant = $1 AND ns = $2 AND title COLLATE \"C\" = $3 AND deleted
              ORDER BY page_id DESC",
             &[&tenant, &ns, &title],
         )

@@ -1214,7 +1214,8 @@ async fn a_restore_that_stopped_is_made_again_and_not_rebuilt() {
     let dir = std::env::temp_dir().join(format!("tsrebuildrestore-{}", std::process::id()));
     let bundle = backup(&database, &dir).await;
 
-    // One that comes to its end: marked at every step that writes what the backup holds.
+    // One that comes to its end: marked at every step that writes what the backup holds. The
+    // migrations write that table too, before there is a log to be behind.
     let whole = fresh_database("tsmoderation_restoredwhole").await;
     restoring(
         &whole,
@@ -1224,7 +1225,9 @@ async fn a_restore_that_stopped_is_made_again_and_not_rebuilt() {
          CREATE FUNCTION public.see() RETURNS trigger LANGUAGE plpgsql AS
          $$ BEGIN
            IF to_regclass('ops.rebuild') IS NOT NULL THEN
-             INSERT INTO public.seen SELECT count(*) FROM ops.rebuild;
+             IF EXISTS (SELECT 1 FROM log.record) THEN
+               INSERT INTO public.seen SELECT count(*) FROM ops.rebuild;
+             END IF;
            END IF;
            RETURN NULL;
          END $$;

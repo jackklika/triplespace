@@ -429,3 +429,154 @@ async fn a_talk_page_is_converted_once() {
     let r = import_file(&mut alice, &token, false, &of("Whole")).await;
     assert_eq!(converted(&r), (1, 0), "{r}");
 }
+
+/// 10 §6.6 (0008 A60; 0126 A77): a talk page's threads are looked for by whose talk page
+/// they were made on, and not by a comment's name alone. A page that was deleted with its
+/// talk page, or taken back with its import, is no page to an import, so its discussion
+/// comes back with it; not where that would write an erased comment again, which the job
+/// says. Where the talk page was left, or the page moved to another title since, the
+/// discussion is still read there, and is not written a second time. And another wiki's
+/// user of the same name has a talk page of their own, though one message was sent to both.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn a_talk_page_is_looked_for_where_it_was_made() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice, token, mut anon) = moderated("whosetalk").await;
+    let signed = "[[User:Someone|Someone]] 14:02, 2 January 2005 (UTC)";
+    let at = "2005-01-02T14:02:00Z";
+    let with_talk = |subject: &str| {
+        let said = format!("== {subject} ==\nA {LIBEL}. {signed}");
+        export_of(&[
+            page_of(
+                &format!("Project:{subject}"),
+                4,
+                &[(at, "Someone", "Subject.")],
+            ),
+            page_of(
+                &format!("Project talk:{subject}"),
+                5,
+                &[(at, "Someone", said.as_str())],
+            ),
+        ])
+    };
+
+    // Deleted by hand with its talk page, and taken back with its job.
+    for (subject, by_revert) in [("Deleted", false), ("Reverted", true)] {
+        let r = import_file(&mut alice, &token, false, &with_talk(subject)).await;
+        assert_eq!(converted(&r), (1, 0), "{subject}: {r}");
+        let first = page_id(&database, 4, subject).await;
+        if by_revert {
+            let job = r["job"]["id"].as_u64().unwrap_or_else(|| panic!("{r}"));
+            let r = alice
+                .rest(
+                    "POST",
+                    &format!("/jobs/{job}/revert"),
+                    Some(json!({"token": token})),
+                )
+                .await;
+            assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+            super::put_back::run_job(&app).await;
+        } else {
+            let r = alice
+                .api_post(&format!(
+                    "action=delete&title=Project:{subject}&deletetalk=1&token={}",
+                    enc(&token)
+                ))
+                .await;
+            assert_eq!(r["error"], Value::Null, "{r}");
+        }
+        let r = import_file(&mut alice, &token, false, &with_talk(subject)).await;
+        assert_eq!(converted(&r), (1, 0), "{subject}, again: {r}");
+        let second = page_id(&database, 4, subject).await;
+        assert_ne!(first, second, "{subject}");
+        assert!(
+            threads(&database)
+                .await
+                .iter()
+                .any(|(_, _, home)| *home == second.to_string()),
+            "{subject}: the discussion is on the new page"
+        );
+        // And once more: it is there now.
+        let r = import_file(&mut alice, &token, false, &with_talk(subject)).await;
+        assert_eq!(converted(&r), (0, 1), "{subject}, a third time: {r}");
+    }
+
+    // Deleted without its talk page, which is there for everyone still.
+    let r = import_file(&mut alice, &token, false, &with_talk("Alone")).await;
+    assert_eq!(converted(&r), (1, 0), "{r}");
+    let r = alice
+        .api_post(&format!(
+            "action=delete&title=Project:Alone&token={}",
+            enc(&token)
+        ))
+        .await;
+    assert_eq!(r["error"], Value::Null, "{r}");
+    let known = threads(&database).await;
+    let left = known.last().expect("a thread").0;
+    let r = anon.rest("GET", &format!("/thread/{left}"), None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = import_file(&mut alice, &token, false, &with_talk("Alone")).await;
+    assert_eq!(converted(&r), (0, 1), "{r}");
+    assert_eq!(threads(&database).await, known, "written a second time");
+
+    // A comment erased before the page was deleted.
+    let r = import_file(&mut alice, &token, false, &with_talk("Erased")).await;
+    assert_eq!(converted(&r), (1, 0), "{r}");
+    let thread = threads(&database).await.last().expect("a thread").0;
+    erase_page(&mut alice, &token, thread, None).await;
+    let r = alice
+        .api_post(&format!(
+            "action=delete&title=Project:Erased&deletetalk=1&token={}",
+            enc(&token)
+        ))
+        .await;
+    assert_eq!(r["error"], Value::Null, "{r}");
+    let before = told(&database).await;
+    let r = import_file(&mut alice, &token, false, &with_talk("Erased")).await;
+    assert_eq!(converted(&r), (0, 0), "{r}");
+    assert!(
+        r["job"]["talk"]["deferred"]
+            .to_string()
+            .contains("was erased here"),
+        "{r}"
+    );
+    assert_eq!(told(&database).await, before, "an erased comment is back");
+
+    // The page goes to another title, with its discussion, and leaves a redirect.
+    let r = import_file(&mut alice, &token, false, &with_talk("Leaving")).await;
+    assert_eq!(converted(&r), (1, 0), "{r}");
+    move_page(&mut alice, &token, "Project:Leaving", "Project:Left").await;
+    let known = threads(&database).await.len();
+    let r = import_file(&mut alice, &token, false, &with_talk("Leaving")).await;
+    assert_eq!(converted(&r), (0, 1), "{r}");
+    assert_eq!(threads(&database).await.len(), known);
+
+    // One message sent to the users of one name on two wikis, in one minute.
+    let kim = |more: &str| {
+        let said = format!("== News ==\nThe news. {signed}{more}");
+        export_of(&[page_of(
+            "User talk:Kim",
+            3,
+            &[(at, "Someone", said.as_str())],
+        )])
+    };
+    let r = import_file_with(
+        &mut alice,
+        &token,
+        &[("interwikiprefix", "enwiki")],
+        &kim(""),
+    )
+    .await;
+    assert_eq!(converted(&r), (1, 0), "{r}");
+    let r = import_file_with(
+        &mut alice,
+        &token,
+        &[("interwikiprefix", "dewiki")],
+        &kim(&format!("\n\n== Hallo ==\nNur hier gesagt. {signed}")),
+    )
+    .await;
+    assert_eq!(converted(&r), (1, 0), "another wiki's Kim: {r}");
+}
