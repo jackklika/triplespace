@@ -1166,6 +1166,49 @@ impl Viewer {
             || (self.every && !self.excluded.iter().any(|g| g == group))
     }
 
+    /// Of these records, each its partition, its offset and its stored visibility bits, the
+    /// hidden parts that are left to this viewer (0023 §5; 09 §6.2; 0126 A62, A63): by
+    /// partition and offset, the MediaWiki bits of those parts. A `record` ACL leaves what
+    /// it hides to the group it names, the deletion group or, for a suppression, the
+    /// suppression group, so one who passes the deletion group alone is left nothing of a
+    /// suppressed part. A part erased in the log is left to nobody. A record with no hidden
+    /// part is not asked about, so an ordinary read costs nothing.
+    ///
+    /// Whoever answers with such a part says that it is hidden, and lets no shared cache
+    /// keep the answer.
+    ///
+    /// # Errors
+    ///
+    /// The database's, as text.
+    pub async fn left_parts<C: Partitions>(
+        &self,
+        client: &C,
+        records: impl IntoIterator<Item = (u64, u64, i16)>,
+    ) -> Result<HashMap<(u64, u64), i16>, String> {
+        let mut asked: BTreeMap<u64, BTreeMap<u64, i16>> = BTreeMap::new();
+        for (partition, offset, visibility) in records {
+            let hidden = crate::activity::hidden_parts(visibility);
+            if hidden != 0 {
+                asked.entry(partition).or_default().insert(offset, hidden);
+            }
+        }
+        let mut out = HashMap::new();
+        for (partition, hidden) in asked {
+            let offsets: Vec<u64> = hidden.keys().copied().collect();
+            for (offset, acl) in record_acls(client, &self.tenant, partition, &offsets).await? {
+                let left = acl
+                    .restriction_at(scatter_actors::acl::READ, self.at)
+                    .and_then(|r| r.group.as_deref())
+                    .is_some_and(|g| self.reads_in(g));
+                let bits = hidden[&offset] & crate::moderation::visibility_bits(&acl, false);
+                if left && bits != 0 {
+                    out.insert((partition, offset), bits);
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// The read of a target whose chain this is.
     #[must_use]
     pub fn decide(&self, chain: &[Acl]) -> scatter_actors::ReadDecision {

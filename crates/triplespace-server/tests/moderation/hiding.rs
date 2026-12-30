@@ -20,10 +20,8 @@
 //!
 //! The kinds of target with a test here are in [`HIDDEN`], and those with none in
 //! [`NOT_HIDDEN`], each with the request that would write one and the refusal it meets,
-//! so that the day a route serves one that test fails. What a hiding leaves in an answer
-//! is listed in the battery's `OUTPUT_KNOWN`, with where it is recorded, and each test
-//! says which answers its hiding reached by the tenant's tag alone, and which by no tag
-//! ([`found`]), both ways.
+//! so that the day a route serves one that test fails. Each test says which answers its
+//! hiding reached by the tenant's tag alone, and which by no tag ([`found`]), both ways.
 
 use super::battery::{
     ALL, COMMENTS, FILE, FIRSTS, Filled, InL1, Planted, Reached, TenantTag, fill, fill_about,
@@ -89,7 +87,7 @@ const ITEM: &[&str] = &[
 ];
 
 /// The reason of a block, which is the comment of its log event.
-pub(super) const EVENT_REASON: &str = "hideeventreason9181";
+const EVENT_REASON: &str = "hideeventreason9181";
 /// An account whose name a block hides, and what it wrote under it.
 const HIDE_USER: &str = "Hidename9182";
 const HIDE_ALIAS: &str = "Hidealias9183";
@@ -1018,6 +1016,135 @@ async fn rows_naming(b: &Battery, rev: u64, name: &str) -> Rows {
         by_account: asked,
         without,
     }
+}
+
+/// 0126 §2 (A62); 09 §6.3: a block's reason is the comment of its log event, so hiding that
+/// comment (`action=revisiondelete` with `type=logging`) withholds the reason wherever a
+/// block is told: from `list=blocks`, for a reader with no account and a logged-in one
+/// alike, and from the blocked account's own `uiprop=blockinfo`. Each says that it is
+/// hidden. An administrator, to whose group the hiding leaves it, is still told it, with
+/// the flag; once it is suppressed, only the suppression group is. Who set the block is
+/// the event's user, and is withheld the same way. A part shown again is told again.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn a_hidden_reason_is_told_by_no_read_of_a_block() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (_database, app, mut alice) = instance("hidereason").await;
+    let t = enc(&alice.csrf().await);
+    let mut blocked = account(&alice.router, "Blockee", "blockee-secret-1234").await;
+    let mut reader = account(&alice.router, "Reader", "reader-secret-1234").await;
+    let mut sysop = account(&alice.router, "Keeper", "keeper-secret-1234").await;
+    grant(&app, "Alice", "sysop").await;
+    grant(&app, "Alice", "suppress").await;
+    grant(&app, "Keeper", "sysop").await;
+    let mut anon = Client {
+        router: alice.router.clone(),
+        cookie: None,
+    };
+    let r = alice
+        .api_post(&format!(
+            "action=block&user=Blockee&reason={EVENT_REASON}&token={t}"
+        ))
+        .await;
+    let event = ok(&r)["block"]["id"].as_u64().expect("the block's log ID");
+
+    // What a reader is told of the block: its reason, who set it, and the two flags.
+    type Told = (Option<String>, Option<String>, bool, bool);
+    let told = |b: &Value, names: [&str; 4]| -> Told {
+        let text = |k: &str| b[k].as_str().map(str::to_owned);
+        (
+            text(names[0]),
+            text(names[1]),
+            b[names[2]] == true,
+            b[names[3]] == true,
+        )
+    };
+    let listed = async |c: &mut Client| {
+        let r = c.api("action=query&list=blocks&bkusers=Blockee").await;
+        let blocks = r["query"]["blocks"].as_array().cloned().unwrap_or_default();
+        assert_eq!(blocks.len(), 1, "{r}");
+        told(&blocks[0], ["reason", "by", "ts-reason-hidden", "byhidden"])
+    };
+    let own = async |c: &mut Client| {
+        let r = c.api("action=query&meta=userinfo&uiprop=blockinfo").await;
+        let u = &r["query"]["userinfo"];
+        assert_eq!(u["blockid"], event, "{r}");
+        // `uiprop=blockinfo` has no flag for a hidden blocker: it says nothing of one.
+        told(
+            u,
+            [
+                "blockreason",
+                "blockedby",
+                "ts-blockreason-hidden",
+                "blockedbyhidden",
+            ],
+        )
+    };
+    let hide = async |c: &mut Client, what: &str| {
+        let r = c
+            .api_post(&format!(
+                "action=revisiondelete&type=logging&ids={event}&{what}&reason=test&token={t}"
+            ))
+            .await;
+        assert!(r.get("error").is_none(), "{what}: {r}");
+    };
+    let whole: Told = (
+        Some(EVENT_REASON.into()),
+        Some("Alice".into()),
+        false,
+        false,
+    );
+    let flagged: Told = (Some(EVENT_REASON.into()), Some("Alice".into()), true, false);
+    let withheld: Told = (Some(String::new()), Some("Alice".into()), true, false);
+    for c in [&mut anon, &mut reader, &mut sysop, &mut alice] {
+        assert_eq!(listed(c).await, whole, "before");
+    }
+    assert_eq!(own(&mut blocked).await, whole, "before");
+
+    hide(&mut alice, "hide=comment").await;
+    for c in [&mut anon, &mut reader, &mut blocked] {
+        assert_eq!(listed(c).await, withheld, "hidden");
+    }
+    assert_eq!(
+        own(&mut blocked).await,
+        withheld,
+        "hidden, of the blocked account"
+    );
+    for c in [&mut sysop, &mut alice] {
+        assert_eq!(
+            listed(c).await,
+            flagged,
+            "hidden, left to the deletion group"
+        );
+    }
+
+    hide(&mut alice, "hide=user").await;
+    let nobody: Told = (Some(String::new()), None, true, true);
+    let both: Told = (Some(EVENT_REASON.into()), Some("Alice".into()), true, true);
+    for c in [&mut anon, &mut reader] {
+        assert_eq!(listed(c).await, nobody, "who set it is hidden");
+    }
+    assert_eq!(
+        own(&mut blocked).await,
+        (Some(String::new()), None, true, false),
+        "who set it is hidden, of the blocked account"
+    );
+    assert_eq!(listed(&mut sysop).await, both);
+
+    // Suppressed, it is left to the suppression group alone.
+    hide(&mut alice, "hide=comment&suppress=yes").await;
+    assert_eq!(listed(&mut sysop).await, nobody, "suppressed");
+    assert_eq!(listed(&mut anon).await, nobody, "suppressed");
+    assert_eq!(listed(&mut alice).await, both, "suppressed");
+
+    hide(&mut alice, "show=comment%7Cuser&suppress=no").await;
+    for c in [&mut anon, &mut reader, &mut sysop, &mut alice] {
+        assert_eq!(listed(c).await, whole, "shown again");
+    }
+    assert_eq!(own(&mut blocked).await, whole, "shown again");
 }
 
 /// 0126 §3; 03 §9.11 step 2, hide, a record: `action=revisiondelete` hides the summary of

@@ -356,7 +356,7 @@ owner = "triplespace-projections::actors"
 holds = ["content"]
 erase = { rederive = "actors" }
 hide = "read-time"
-why = "An account's current blocks, by layer: what each removes and when it lapses. No entry point erases such a record yet (03 §9.10); replaying an erased block record writes nothing, as for a membership. A block is told with its account, by the viewer."
+why = "An account's current blocks, by layer: what each removes and when it lapses. No entry point erases such a record yet (03 §9.10); replaying an erased block record writes nothing, as for a membership. A block is told with its account, by the viewer. The row holds no reason: a block's reason and who set it are read from the log event it was made by, and are withheld where that event's comment or user is hidden, from whoever the hiding does not leave them to (09 §6.3; 0126 A62)."
 
 [[table]]
 name = "acl"

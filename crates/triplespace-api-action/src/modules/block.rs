@@ -49,6 +49,10 @@
 //! A block on an account whose name is hidden from the caller is left out, as MediaWiki
 //! leaves it out for those without `hideuser` (09 §6.3), so a page may hold fewer than
 //! `bklimit`; the suppression group sees the block with the name and `ts-hidden`.
+//! A block's reason is the comment of its log event and its blocker that event's user, so
+//! where either is hidden the group the hiding names is told it with `ts-reason-hidden` or
+//! `byhidden`, and everyone else is given the flag and an empty `reason`, or no `by` (09
+//! §6.3; 0126 A62).
 
 use scatter_actors::Timestamp;
 use scatter_actors::acl::{Acl, ReadKind, Target};
@@ -61,7 +65,7 @@ use triplespace_api_ingest::blocks::{BlockError, write};
 use triplespace_projections::queries;
 use triplespace_projections::shown::ShownActor;
 
-use crate::activity::{Names, named, write_user};
+use crate::activity::{Names, named, visibility, write_user};
 use crate::api::Ctx;
 use crate::edit::now_micros;
 use crate::response::{ApiError, ApiResponse};
@@ -498,6 +502,58 @@ async fn automatic(ctx: &Ctx) -> Result<Vec<Value>, ApiError> {
     Ok(out)
 }
 
+/// The parts of the events these blocks were made by that are hidden and left to the
+/// caller (0126 A62): by the event's partition and offset.
+async fn left_to_caller(
+    ctx: &Ctx,
+    blocks: &[queries::actors::Block],
+) -> Result<std::collections::HashMap<(u64, u64), i16>, ApiError> {
+    let events = blocks
+        .iter()
+        .filter_map(|b| b.event.map(|(p, o)| (p, o, b.visibility)));
+    ctx.viewer()
+        .await?
+        .left_parts(ctx.db(), events)
+        .await
+        .map_err(ApiError::internal)
+}
+
+/// What a block says of the event it was made by. Its reason is that event's comment and
+/// its blocker that event's user, so either is withheld where it is hidden there, from
+/// whoever the hiding does not leave it to, and told again when it is shown again (09
+/// §6.3; 0126 A62). The blocked account is no exception: hidden, a reason is for the
+/// group the hiding names.
+struct Told {
+    /// The reason, empty where it is withheld.
+    reason: String,
+    /// Whether it is hidden, told or not.
+    reason_hidden: bool,
+    /// Whether the blocker is hidden, and whether the caller is told all the same.
+    by_hidden: bool,
+    by_told: bool,
+}
+
+impl Told {
+    fn of(
+        block: &queries::actors::Block,
+        left: &std::collections::HashMap<(u64, u64), i16>,
+    ) -> Self {
+        let left = block.event.and_then(|e| left.get(&e)).copied().unwrap_or(0);
+        let hidden = |bit: i16| block.visibility & bit != 0;
+        let told = |bit: i16| !hidden(bit) || left & bit != 0;
+        Self {
+            reason: block
+                .comment
+                .clone()
+                .filter(|_| told(visibility::COMMENT))
+                .unwrap_or_default(),
+            reason_hidden: hidden(visibility::COMMENT),
+            by_hidden: hidden(visibility::USER),
+            by_told: told(visibility::USER),
+        }
+    }
+}
+
 /// `list=blocks`.
 #[allow(clippy::too_many_lines)] // one query and its row shape, read top to bottom
 pub async fn list(
@@ -578,8 +634,10 @@ pub async fn list(
     let is_hidden = |all: &std::collections::HashMap<String, ShownActor>, k: &str| {
         all.get(k).is_none_or(ShownActor::is_hidden)
     };
+    let left = left_to_caller(ctx, &rows).await?;
     let mut out = Vec::new();
     for r in rows {
+        let told = Told::of(&r, &left);
         let key = r.actor_key;
         // A block on an account whose name is hidden from the caller is left out, as
         // MediaWiki leaves it out for those without `hideuser`: its reason, blocker and
@@ -597,7 +655,10 @@ pub async fn list(
         }
         // A block whose event is gone names nobody as its setter, and says nothing.
         if let Some(by) = r.by.as_ref().and_then(|by| shown.get(by)) {
-            write_user(&mut b, Some(by), false, named(Names::BY));
+            write_user(&mut b, Some(by), !told.by_told, named(Names::BY));
+            if told.by_hidden {
+                b.insert("byhidden".into(), json!(true));
+            }
         }
         if let Some(t) = r.time {
             let micros = t
@@ -615,7 +676,10 @@ pub async fn list(
                 Some(t) => json!(crate::entity_json::iso8601(t.cast_unsigned())),
             },
         );
-        b.insert("reason".into(), json!(r.comment.unwrap_or_default()));
+        b.insert("reason".into(), json!(told.reason));
+        if told.reason_hidden {
+            b.insert("ts-reason-hidden".into(), json!(true));
+        }
         let removes = r.removes;
         if removes
             .as_ref()
@@ -658,7 +722,8 @@ fn asked_range(param: &str, value: &str) -> Result<Range, ApiError> {
 }
 
 /// The caller's own block in force, as `meta=userinfo&uiprop=blockinfo` reports it in
-/// MediaWiki's fields (09 §3.3): the tenant's before the instance's.
+/// MediaWiki's fields (09 §3.3): the tenant's before the instance's. A reason hidden in
+/// the log is withheld here too, and the answer says that it is ([`Told`]).
 pub async fn own(ctx: &Ctx) -> Result<Option<serde_json::Map<String, Value>>, ApiError> {
     let Some(key) = ctx.caller.identity.actor_key.as_deref() else {
         return Ok(None);
@@ -667,6 +732,8 @@ pub async fn own(ctx: &Ctx) -> Result<Option<serde_json::Map<String, Value>>, Ap
     let Some(r) = queries::actors::block_on(ctx.db(), &ctx.tenant.slug, key, now).await? else {
         return Ok(None);
     };
+    let left = left_to_caller(ctx, std::slice::from_ref(&r)).await?;
+    let told = Told::of(&r, &left);
     let mut u = serde_json::Map::new();
     if let Some(id) = r.logid {
         u.insert("blockid".into(), json!(id));
@@ -674,9 +741,12 @@ pub async fn own(ctx: &Ctx) -> Result<Option<serde_json::Map<String, Value>>, Ap
     // Who set it, where the blocked account may see who that is (09 §9.9).
     if let Some(by) = r.by {
         let by = crate::activity::shown(ctx, &by).await?;
-        write_user(&mut u, Some(&by), false, named(Names::BLOCKED_BY));
+        write_user(&mut u, Some(&by), !told.by_told, named(Names::BLOCKED_BY));
     }
-    u.insert("blockreason".into(), json!(r.comment.unwrap_or_default()));
+    u.insert("blockreason".into(), json!(told.reason));
+    if told.reason_hidden {
+        u.insert("ts-blockreason-hidden".into(), json!(true));
+    }
     if let Some(t) = r.time {
         let micros = t
             .duration_since(std::time::UNIX_EPOCH)

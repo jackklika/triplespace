@@ -52,12 +52,12 @@
 //!   operations or named as out of the reads' path with what stands for it, held against
 //!   the registry and `Output::may_hold_after`; [`REACHED_HOLDS_NONE`] names the reached
 //!   outputs whose reads hold no marker of the fixtures, for which step 4 cannot fail.
-//! - [`KNOWN`]: a marker a column still holds; none is known. [`OUTPUT_KNOWN`]: a marker an
-//!   answer still holds (a block's reason in `list=blocks` after its event's comment is
-//!   hidden, 0126 Q15).
 //! - [`UNPURGED_KNOWN`]: answers no tag a deletion queued reaches, which draw a deleted
 //!   item's label as a label source: a ceiling the registry names (0126 A53). An erasure
 //!   and a confidential restriction leave none (0126 A53, A54).
+//!
+//! No list excuses a marker found: in a column after an erasure, or in an answer after an
+//! erasure or a hiding.
 //!
 //! An erasure is allowed no wait: every read answers without what was erased as soon as
 //! the erasure does, a suggestion list that L1 kept among them (0126 A56), and an `ETag`
@@ -130,10 +130,6 @@ pub(super) const ALL: &[&str] = &[
 /// The uploaded file's texts, which no test erases yet: they are served, and so looked
 /// for in the reads.
 pub(super) const FILE: &[&str] = &[FILE_TITLE, FILE_COMMENT, FILE_TEXT];
-
-/// The leaks the search finds and that are not closed yet: the column as
-/// `schema.table.column`, the marker, and where the leak is recorded. Checked both ways.
-const KNOWN: &[(&str, &str, &str)] = &[];
 
 /// The markers no table of `view` holds: a post's text is read from its record.
 const LOG_ONLY: &[&str] = &[THREAD_TEXT, REPLY_TEXT];
@@ -240,26 +236,10 @@ pub(super) async fn seen_first(database: &str, markers: &[&str]) {
     }
 }
 
-/// Fails if a marker of `markers` is in any column, but for the leaks [`KNOWN`] lists, and
-/// fails if a listed leak of one of these markers is no longer found.
+/// Fails if a marker of `markers` is in any column.
 async fn gone(database: &str, markers: &[&str], when: &str) {
     let found = held(database, markers).await;
-    let mut problems = Vec::new();
-    for (column, ms) in &found {
-        for m in ms {
-            if !KNOWN.iter().any(|(c, k, _)| c == column && k == m) {
-                problems.push(format!("`{m}` is still in {column}"));
-            }
-        }
-    }
-    for (column, m, recorded) in KNOWN {
-        if markers.contains(m) && !found.get(*column).is_some_and(|ms| ms.contains(*m)) {
-            problems.push(format!(
-                "`{m}` is no longer in {column}: take it off the list ({recorded})"
-            ));
-        }
-    }
-    assert!(problems.is_empty(), "{when}:\n{}", problems.join("\n"));
+    assert!(found.is_empty(), "{when}, a marker is still in {found:#?}");
 }
 
 /// The records of the log whose bytes hold `marker`, as (partition, offset), in order.
@@ -436,16 +416,6 @@ const OUT_OF_PATH: &[(&str, &str, Option<&str>)] = &[
         ),
     ),
 ];
-
-/// The markers a read still answers with after an erasure, which are not closed yet: the
-/// operation as a probe's key names it, the marker, and where the leak is recorded.
-/// Checked both ways, as [`KNOWN`] is.
-const OUTPUT_KNOWN: &[(&str, &str, &str)] = &[(
-    "list=blocks",
-    super::hiding::EVENT_REASON,
-    "hiding the comment of a block's log event hides it in the log and leaves the \
-         block's own row, whose reason the list of blocks shows (0126 Q15)",
-)];
 
 /// The answers that held a marker and carried no tag an ordinary deletion or hiding
 /// queued, which are left to a proxy's `s-maxage` by decision (0126 A53): the operation as
@@ -924,8 +894,8 @@ const IN_L1: &[&str] = &[
 
 /// Sends every read of step 1 again with no credential, and fails if one answers with a
 /// marker of `gone`, or one of an entity that showed another's statement with that one's
-/// ID ([`Withheld`]): but for a leak [`OUTPUT_KNOWN`] lists, which fails once it is no
-/// longer found, and for an output whose entry says `expires` for `act`, which is named.
+/// ID ([`Withheld`]): but for an output whose entry says `expires` for `act`, which is
+/// named.
 /// No act is allowed a wait: neither for L1's consumer nor for a worker (0126 A51, A52,
 /// A56).
 async fn read_again(
@@ -952,23 +922,13 @@ async fn read_again(
             problems.push(format!("the update stream still states {line}"));
         }
     }
-    let mut known = BTreeSet::new();
     for s in &seen {
         for m in &s.held {
-            if OUTPUT_KNOWN.iter().any(|(k, km, _)| *k == s.key && km == m) {
-                known.insert((s.key.clone(), *m));
-            } else if let Some(until) = allowed_until(&s.key, act) {
+            if let Some(until) = allowed_until(&s.key, act) {
                 eprintln!("battery: `{m}` is still in {} ({until})", s.uri);
             } else {
                 problems.push(format!("`{m}` is still answered by {} {}", s.key, s.uri));
             }
-        }
-    }
-    for (key, m, recorded) in OUTPUT_KNOWN {
-        if gone.contains(m) && !known.contains(&((*key).to_string(), *m)) {
-            problems.push(format!(
-                "`{m}` is no longer answered by {key}: take it off the list ({recorded})"
-            ));
         }
     }
     assert!(problems.is_empty(), "{when}:\n{}", problems.join("\n"));

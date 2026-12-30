@@ -114,6 +114,20 @@ pub mod erased {
     pub const ANY: i16 = CONTENT | COMMENT | USER;
 }
 
+/// The MediaWiki bits of the parts that these visibility bits say are hidden and still in
+/// the log: those whose [`erased`] bit is not beside them.
+#[must_use]
+pub(crate) fn hidden_parts(visibility: i16) -> i16 {
+    [
+        (visibility::CONTENT, erased::CONTENT),
+        (visibility::COMMENT, erased::COMMENT),
+        (visibility::USER, erased::USER),
+    ]
+    .into_iter()
+    .filter(|(part, gone)| visibility & part != 0 && visibility & gone == 0)
+    .fold(0, |bits, (part, _)| bits | part)
+}
+
 /// The visibility bits of a record's erased parts: for its text (the content part, or a
 /// part its type adds such as a page record's `text`), its comment and its attestation,
 /// each erased in its body, the MediaWiki bit and the [`erased`] bit. What the log

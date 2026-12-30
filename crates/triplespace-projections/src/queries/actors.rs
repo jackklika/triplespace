@@ -517,8 +517,21 @@ pub struct Block {
     pub by: Option<String>,
     /// When.
     pub time: Option<std::time::SystemTime>,
-    /// The reason it gave.
+    /// The reason it gave, whoever asks: withholding a hidden one is the caller's, by
+    /// `visibility` (0126 A62).
     pub comment: Option<String>,
+    /// That event's record: its partition and offset.
+    pub event: Option<(u64, u64)>,
+    /// That event's visibility bits (0023 §5), which hide its comment and its user.
+    pub visibility: i16,
+}
+
+/// The record of a block's event, from its two columns.
+fn event_of(partition: Option<i64>, offset: Option<i64>) -> Option<(u64, u64)> {
+    Some((
+        scatter_log_postgres::ids::partition_from_db(partition?),
+        u64::try_from(offset?).ok()?,
+    ))
 }
 
 /// The tenant's blocks in force at `now` (µs), the latest made first: all of them, or
@@ -538,10 +551,12 @@ pub async fn blocks<C: PgClient>(
     let rows = client
         .query(
             "SELECT b.actor_key, b.removes, b.expires,
-                    l.logid, l.actor_key, l.time, l.comment, b.autoblock
+                    l.logid, l.actor_key, l.time, l.comment, b.autoblock,
+                    l.partition, l.\"offset\", l.visibility
              FROM view.block b
              LEFT JOIN LATERAL (
-               SELECT logid, actor_key, time, comment FROM view.activity
+               SELECT logid, actor_key, time, comment, partition, \"offset\", visibility
+                 FROM view.activity
                WHERE tenant = b.tenant AND target_kind = 3 AND target_id = b.actor_key
                  AND log_type = 'block' AND log_action IN ('block', 'reblock')
                ORDER BY time DESC LIMIT 1) l ON true
@@ -570,6 +585,8 @@ pub async fn blocks<C: PgClient>(
             by: r.get(4),
             time: r.get(5),
             comment: r.get(6),
+            event: event_of(r.get(8), r.get(9)),
+            visibility: r.get::<_, Option<i16>>(10).unwrap_or(0),
         })
         .collect())
 }
@@ -588,10 +605,12 @@ pub async fn block_on<C: PgClient>(
 ) -> Result<Option<Block>, Error> {
     let row = client
         .query_opt(
-            "SELECT b.removes, b.expires, l.logid, l.actor_key, l.time, l.comment
+            "SELECT b.removes, b.expires, l.logid, l.actor_key, l.time, l.comment,
+                    l.partition, l.\"offset\", l.visibility
              FROM view.block b
              LEFT JOIN LATERAL (
-               SELECT logid, actor_key, time, comment FROM view.activity
+               SELECT logid, actor_key, time, comment, partition, \"offset\", visibility
+                 FROM view.activity
                WHERE tenant = b.tenant AND target_kind = 3 AND target_id = b.actor_key
                  AND log_type = 'block' AND log_action IN ('block', 'reblock')
                  AND b.layer = 'tenant'
@@ -611,6 +630,8 @@ pub async fn block_on<C: PgClient>(
         by: r.get(3),
         time: r.get(4),
         comment: r.get(5),
+        event: event_of(r.get(6), r.get(7)),
+        visibility: r.get::<_, Option<i16>>(8).unwrap_or(0),
     }))
 }
 

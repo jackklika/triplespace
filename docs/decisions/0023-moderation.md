@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-27
-- **Updated:** 2026-12-08 (A26)
+- **Updated:** 2026-12-29 (A27)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0002](0002-source-graphs-and-mass-ingest.md), [0006](0006-log-integrity-and-erasure.md), [0009](0009-keyed-entity-types-and-domain.md), [0017](0017-entity-id-grammar.md), [0018](0018-tenants.md), [0021](0021-notifications.md), [0022](0022-federation.md), [0028](0028-tenancy-policy.md), [0030](0030-edit-filters.md), [MediaWiki API contract](../api/mediawiki-compat.md)
 
@@ -342,5 +342,14 @@ Replaced text: none.
 - **Source:** Direct: James, confirmed 2026-12-08; Claude's call while fixing M3 of the access-control audit of 2026-12-08
 - **Change:** extends §5
 - **Summary:** A log event about an account whose name is hidden (a block, a change of its rights) is shown to those outside the group without its comment, with `commenthidden` set, in `list=logevents`, `list=recentchanges` and `GET /activity`. The marker test found the reason of a block on a hidden account given to every reader, under the account's key: the reason describes the person, which is why `list=blocks` leaves the whole block out. The call made: the event stays listed and loses its comment, and is not left out. The log then still shows that a block was placed, when and by whom, as it did before under the key, and a reader outside the group learns nothing of the person. Leaving the event out, as `list=blocks` does, was the other choice. The feed sets the comment bit on the row, so every reader of a feed shows it as a comment a record ACL hides. Published records need nothing: these events are in the `log` graph, which no public export carries. Chapter text: 09 §6.3.
+
+Replaced text: none.
+
+### A27. A block's reason is hidden with its log event's comment
+
+- **Date:** 2026-12-29
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-29; unconfirmed
+- **Change:** extends §5
+- **Summary:** A `record` ACL that hides the comment of a `block` or `reblock` event hides the reason wherever the block is told, in `list=blocks` and in the blocked account's own `uiprop=blockinfo`, and one that hides the event's user hides who set the block there. The group the ACL names is still told, with a flag that says it is hidden. The blocked account is no exception. What each answer says is 0126 A62. Chapter text: 09 §6.3.
 
 Replaced text: none.

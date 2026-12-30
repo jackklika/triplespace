@@ -220,7 +220,7 @@ A membership record is written by a holder of `userrights`, for any account and 
 
 A block is a record of payload type `scatter:v0/block` in the `actors` partition, keyed by the blocked actor, naming the permissions removed (by default `edit` and `createpage`, optionally everything but `read`), an expiry, and optionally `autoblock`, which extends the block to the addresses the account writes from (§3.5). It projects as `block/block`, `block/reblock` or `block/unblock`. MediaWiki's practice of hiding a username on a block is kept as a checkbox on `Special:Block` that writes an `actor` ACL beside the `block` record (§6.3).
 
-**What a blocked account is told.** A request refused because the account's own block removes the permission it needs is refused as `blocked`, MediaWiki's code, which its clients read to tell a block from a missing right ([0016](../decisions/0016-permissions-and-access-control.md) A53); any other missing permission is `permissiondenied`. `meta=userinfo&uiprop=blockinfo` reports the block in MediaWiki's fields: `blockid`, `blockedby`, `blockedbyid`, `blockreason`, `blockedtimestamp`, `blockexpiry` and, where it is, `blocknocreate`.
+**What a blocked account is told.** A request refused because the account's own block removes the permission it needs is refused as `blocked`, MediaWiki's code, which its clients read to tell a block from a missing right ([0016](../decisions/0016-permissions-and-access-control.md) A53); any other missing permission is `permissiondenied`. `meta=userinfo&uiprop=blockinfo` reports the block in MediaWiki's fields: `blockid`, `blockedby`, `blockedbyid`, `blockreason`, `blockedtimestamp`, `blockexpiry` and, where it is, `blocknocreate`. A reason hidden in the log is withheld from the account as well (§6.3).
 
 ### 3.4 Evaluation
 
@@ -580,7 +580,7 @@ Only local entities can be deleted: the ID must be in the local form of [04](04-
 
 ### 6.3 What hiding does
 
-*Sources: [0006](../decisions/0006-log-integrity-and-erasure.md) A78; [0023](../decisions/0023-moderation.md) §5, A16, A22, A23, A24, A26; [0056](../decisions/0056-security-model.md) A25; [0128](../decisions/0128-actors-and-credentials-reach-a-response-through-checked-types.md) A6, A10.*
+*Sources: [0006](../decisions/0006-log-integrity-and-erasure.md) A78; [0023](../decisions/0023-moderation.md) §5, A16, A22, A23, A24, A26, A27; [0056](../decisions/0056-security-model.md) A25; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A62; [0128](../decisions/0128-actors-and-credentials-reach-a-response-through-checked-types.md) A6, A10.*
 
 **Hiding one revision's parts.** A `record` ACL with `parts` sets the visibility bits that the API and `view.activity.visibility` carry:
 
@@ -611,6 +611,8 @@ A suppressed part adds MediaWiki's `suppressed` flag for those who may see that 
 **An event about a hidden account carries no comment** ([0023](../decisions/0023-moderation.md) A26). A block of the account or a change of its rights is listed for those outside the group with no target, since the account's key ties its records together and was public beside the name (§9.9; [0128](../decisions/0128-actors-and-credentials-reach-a-response-through-checked-types.md) A6), and without its comment (`commenthidden`): a block's reason says of the person what the name would. Its type, its time and its performer stay, and its parameters without any key of a hidden account (0128 A10). The record itself is in the `log` graph, which no public export carries.
 
 **A block does not name a blocker whose name is hidden** ([0023](../decisions/0023-moderation.md) A24): `list=blocks` gives `byhidden` in place of `by` and `byid`, as a change gives `userhidden`.
+
+**A block's reason is hidden with its log event's comment** ([0023](../decisions/0023-moderation.md) A27; 0126 A62). The reason is the comment of the `block` or `reblock` event the block was made by, and who set it is that event's user, so a `record` ACL on that event hides them wherever a block is told. `list=blocks` gives an empty `reason` with `ts-reason-hidden`, and `byhidden` for a hidden user, to everyone but the group the hiding names, which is given both with the same flags. `meta=userinfo&uiprop=blockinfo` does the same to the blocked account itself, with `ts-blockreason-hidden`: a hidden text is for the group alone, and the block, its number and its expiry are still told. An administrator who wants the account to know why it is blocked blocks it again with a reason that may stand. Showing the comment again shows the reason. A block on an address has no log event of its own and its reason is told as it was (§3.5).
 
 ### 6.4 Patrolling
 

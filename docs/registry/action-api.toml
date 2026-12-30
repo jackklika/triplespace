@@ -293,7 +293,7 @@ sources = "[0021](../decisions/0021-notifications.md) §7; [0028](../decisions/0
 [[module]]
 kind = "query"
 modules = ["meta=userinfo"]
-changes = "`uiprop=rights|groups|blockinfo`, the last reporting the account's own block or else the one on the request's address, in MediaWiki's fields; `uiprop=hasmsg` reports an unread `talk` notification; `uiprop=ratelimits` reports the caller's limits by class (MediaWiki's shape); a subsidiary's `userinfo` carries `operator` and the key's `grants`; for a token-authenticated request it returns the subsidiary, with `uiprop=operator` and `uiprop=oauth` giving the consumer slug and the token's grants; `uiprop=options` returns the effective values with defaults filled in, as MediaWiki does"
+changes = "`uiprop=rights|groups|blockinfo`, the last reporting the account's own block or else the one on the request's address, in MediaWiki's fields, with `ts-blockreason-hidden` and an empty `blockreason` where the reason is hidden in the log ([09](09-security-and-moderation.md) §6.3); `uiprop=hasmsg` reports an unread `talk` notification; `uiprop=ratelimits` reports the caller's limits by class (MediaWiki's shape); a subsidiary's `userinfo` carries `operator` and the key's `grants`; for a token-authenticated request it returns the subsidiary, with `uiprop=operator` and `uiprop=oauth` giving the consumer slug and the token's grants; `uiprop=options` returns the effective values with defaults filled in, as MediaWiki does"
 sources = "[0016](../decisions/0016-permissions-and-access-control.md) §7; [0020](../decisions/0020-change-feeds.md) §5; [0021](../decisions/0021-notifications.md) §7; [0024](../decisions/0024-subsidiary-accounts.md) §8; [0025](../decisions/0025-oauth-server.md) §9; [0027](../decisions/0027-preferences-and-portability.md) §6"
 
 [[module]]
@@ -432,8 +432,8 @@ sources = "[0051](../decisions/0051-page-redirects.md) §7; [0045](../decisions/
 [[module]]
 kind = "query"
 modules = ["list=blocks"]
-changes = "As in MediaWiki"
-sources = "[0016](../decisions/0016-permissions-and-access-control.md) §7"
+changes = "As in MediaWiki, but that a block whose log event's comment is hidden gives an empty `reason` with `ts-reason-hidden`, and one whose event's user is hidden gives `byhidden`; the group the hiding names is given both with the flags ([09](09-security-and-moderation.md) §6.3)"
+sources = "[0016](../decisions/0016-permissions-and-access-control.md) §7; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A62"
 
 [[module]]
 kind = "query"
