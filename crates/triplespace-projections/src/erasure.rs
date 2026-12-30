@@ -1103,24 +1103,16 @@ mod run {
         Ok(())
     }
 
-    /// The stored reports, and the queue they are kept from: the titles and categories
-    /// that wait by name go where a page's or a post's text did, with the text of the
-    /// queue's errors, whichever projection's (0126 A57); then the entries of every title
-    /// and category that the rows taken above named are computed again, here and not when
-    /// the worker next runs (03 §9.6; 0126 A7).
+    /// The stored reports, and the queue's errors, whichever projection's, whose text goes
+    /// (0126 A57): the entries of every title and category that the rows taken above named
+    /// are computed again, here and not when the worker next runs (03 §9.6; 0126 A7). What
+    /// waits by name has gone by now: [`super::dispatch`] takes it before the first handler
+    /// runs.
     pub(super) async fn reports(
         cx: &PgCx,
         e: &Erasure<'_>,
         changed: &mut Changed,
     ) -> Result<(), String> {
-        let named = |r: &super::Record| {
-            [crate::pages::PAYLOAD, crate::threads::PAYLOAD]
-                .contains(&r.header().payload_type.as_str())
-                && text_erased(r)
-        };
-        if e.targets.iter().any(named) {
-            crate::reports::unname_queued(cx, e.tenant).await?;
-        }
         if e.reach.answers {
             crate::backend::forget_errors(cx, e.tenant).await?;
         }
@@ -1132,18 +1124,19 @@ mod run {
 /// `partition` has just made of the targets at `offsets` (03 §9.10): brings them to what a
 /// rebuild would derive from the erased log (module docs). It calls each handler the
 /// registries name for an erasure whose entries hold a part the erasure took ([`due`]), in
-/// the order of [`handlers`], once it has moved the tenant's L0 epoch (`reach_answers`),
-/// and then does itself what follows from what they changed: the generation of every
-/// subject bumped and its tags queued, each record's own among them, so that L1 deletes the
-/// record's `d:` keys by it and the erased bytes leave memory rather than wait out the TTL
-/// (03 §9.6 items 1 to 3; 0014 §5); the tenant's own tag queued, its kept exports void and
-/// what came in and waits taken, each where it may hold what went ([`Reach`]; 0126 A54,
-/// A55, A74); an entity's public form queued for the update stream (item 6); and the tables
-/// this unit of work left old row versions in queued for the erasure worker's `VACUUM`
-/// (`crate::vacuum`; 01 §5.2). The handlers of the crates above this one that are due are
-/// named in the result, for the entry point to call. For a `packed` partition, its fragment
-/// candidates and the candidate and full sweeps (0058 §6) are not built yet, since no
-/// partition is packed yet.
+/// the order of [`handlers`], once it has moved the tenant's L0 epoch (`reach_answers`) and
+/// keeps out what computes the reports (`crate::reports::unname_queued`), and then does
+/// itself what follows from what they changed: the generation of every subject bumped and
+/// its tags queued, each record's own among them, so that L1 deletes the record's `d:` keys
+/// by it and the erased bytes leave memory rather than wait out the TTL (03 §9.6 items 1 to
+/// 3; 0014 §5); the tenant's own tag queued, its kept exports void and what came in and
+/// waits taken, each where it may hold what went ([`Reach`]; 0126 A54, A55, A74); an
+/// entity's public form queued for the update stream (item 6); and the tables this unit of
+/// work left old row versions in queued for the erasure worker's `VACUUM` (`crate::vacuum`;
+/// 01 §5.2). The handlers of the crates above this one that are due are named in the
+/// result, for the entry point to call. For a `packed` partition, its fragment candidates
+/// and the candidate and full sweeps (0058 §6) are not built yet, since no partition is
+/// packed yet.
 ///
 /// `gone` is the page or the thread whose every record the erasure took the content of.
 ///
@@ -1174,6 +1167,12 @@ pub async fn dispatch(
     let answers = reach.answers && !tenant.is_empty();
     if answers {
         reach_answers(cx, tenant).await?;
+    }
+    // The titles and categories that wait for the reports by name go where a page's or a
+    // post's text did (0126 A57), before the first row of the views is written: what
+    // computes the reports is waited for, and may itself wait for a row (0126 A80).
+    if targets.iter().any(names_titles) {
+        crate::reports::unname_queued(cx, tenant).await?;
     }
     let erasure = Erasure {
         tenant,
@@ -1309,6 +1308,14 @@ async fn took_a_message(
 ) -> Result<bool, String> {
     let text = |r: &Record| r.header().payload_type == crate::pages::PAYLOAD && text_erased(r);
     Ok(targets.iter().any(text) && crate::pages::any_message(cx, tenant, subjects).await?)
+}
+
+/// Whether an erased record held a text that can name a title or a category: a page's or a
+/// post's.
+fn names_titles(record: &Record) -> bool {
+    [crate::pages::PAYLOAD, crate::threads::PAYLOAD]
+        .contains(&record.header().payload_type.as_str())
+        && text_erased(record)
 }
 
 /// Moves `tenant`'s L0 epoch (03 §12.2; 0014 A52), which every process reads from Postgres

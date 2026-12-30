@@ -1131,10 +1131,11 @@ pub async fn interface_pages<C: crate::common::Partitions>(
         .collect())
 }
 
-/// Whether a page among `subjects` is an interface message of `tenant`'s (0095 §2). The
-/// answers that say one carry no tag of its page, so what takes it from its readers, or
-/// gives it back, tells the wiki, and the wikis that share it ([`crate::purges::message`];
-/// 0126 A76).
+/// Whether a page among `subjects` is an interface message of `tenant`'s (0095 §2), or was
+/// one before it was moved out of the namespace: what answers from before the move say is
+/// said by the texts the page has had, wherever it is now (0126 A80). The answers that say
+/// a message carry no tag of its page, so what takes it from its readers, or gives it back,
+/// tells the wiki, and the wikis that share it ([`crate::purges::message`]; 0126 A76).
 ///
 /// # Errors
 ///
@@ -1154,9 +1155,77 @@ pub(crate) async fn any_message(
     if pages.is_empty() {
         return Ok(false);
     }
+    let now = cx
+        .query_opt(
+            "SELECT 1 FROM view.page WHERE tenant = $1 AND page_id = ANY($2) AND ns = $3 LIMIT 1",
+            &[&tenant, &pages, &scatter_titles::INTERFACE],
+        )
+        .await
+        .map_err(|e| sql(&e))?;
+    if now.is_some() {
+        return Ok(true);
+    }
+    left_the_interface(cx, tenant, &pages).await
+}
+
+/// Whether one of `pages` has had a title in the Interface namespace that a move took from
+/// it. Few pages have been moved, so what is read is the page's first record and its moves,
+/// which alone give it a title, and they are found without its other revisions. They are
+/// read from the log, since the change lists may be behind. Where the log has lost one, as
+/// it has once the page is erased whole, the event of a move says the title it left, until
+/// the erasure rewrites its row.
+async fn left_the_interface(cx: &PgCx, tenant: &str, pages: &[i64]) -> Result<bool, String> {
+    let ids: Vec<String> = pages.iter().map(i64::to_string).collect();
+    let titled = cx
+        .query(
+            "WITH moves AS (
+                 SELECT entity_id, partition, \"offset\" FROM view.entity_revision
+                 WHERE tenant = $1 AND entity_id = ANY($2) AND text_offset IS NOT NULL)
+             SELECT partition, \"offset\" FROM moves
+             UNION ALL
+             SELECT f.partition, f.\"offset\" FROM (SELECT DISTINCT entity_id FROM moves) m
+             CROSS JOIN LATERAL (
+                 SELECT r.partition, r.\"offset\" FROM view.entity_revision r
+                 WHERE r.tenant = $1 AND r.entity_id = m.entity_id
+                 ORDER BY r.\"offset\" LIMIT 1) f",
+            &[&tenant, &ids],
+        )
+        .await
+        .map_err(|e| sql(&e))?;
+    let mut lost = false;
+    for r in &titled {
+        let partition = scatter_log_postgres::ids::partition_from_db(r.get(0));
+        let offset = u64::try_from(r.get::<_, i64>(1)).map_err(|e| e.to_string())?;
+        let slot = scatter_log_postgres::log::read(cx, partition, offset)
+            .await
+            .map_err(|e| e.to_string())?;
+        let op = match slot.record() {
+            Some(record) => PageRecord::read(record)?.op,
+            None => None,
+        };
+        match op {
+            Some(PageOp::Create { ns, .. } | PageOp::Move { ns, .. }) => {
+                if ns == scatter_titles::INTERFACE {
+                    return Ok(true);
+                }
+            }
+            Some(PageOp::Edit { .. }) => {}
+            None => lost = true,
+        }
+    }
+    if !lost {
+        return Ok(false);
+    }
     cx.query_opt(
-        "SELECT 1 FROM view.page WHERE tenant = $1 AND page_id = ANY($2) AND ns = $3 LIMIT 1",
-        &[&tenant, &pages, &scatter_titles::INTERFACE],
+        "SELECT 1 FROM view.activity
+         WHERE tenant = $1 AND target_kind = $2 AND target_id = ANY($3) AND log_type = 'move'
+           AND (params->>'ts-from-ns')::int = $4 LIMIT 1",
+        &[
+            &tenant,
+            &crate::common::target_kind::PAGE,
+            &ids,
+            &scatter_titles::INTERFACE,
+        ],
     )
     .await
     .map(|r| r.is_some())

@@ -323,13 +323,17 @@ fn moderation_missing(ctx: &Ctx) -> ApiError {
     }
 }
 
-/// Takes the lock of the partition the tenant's pages are written to.
-async fn lock_pages(ctx: &Ctx, cx: &mut PgCx) -> Result<(), IngestError> {
+/// Takes the locks of the partitions a move over a redirect writes to: the tenant's `log`,
+/// for the redirect's deletion, and then `pages`, the order of every write (03 §9.10; 0126
+/// A80).
+async fn lock_partitions(ctx: &Ctx, cx: &mut PgCx) -> Result<(), IngestError> {
     let store = ctx.app.store();
-    match store.partition(cx, &ctx.tenant.slug, "pages").await? {
-        Some(partition) => store.lock_partition(cx, partition).await,
-        None => Ok(()),
+    for graph in ["log", "pages"] {
+        if let Some(partition) = store.partition(cx, &ctx.tenant.slug, graph).await? {
+            store.lock_partition(cx, partition).await?;
+        }
     }
+    Ok(())
 }
 
 /// `action=move`.
@@ -459,10 +463,13 @@ pub async fn run(ctx: &mut Ctx) -> Result<ApiResponse, ApiError> {
             return Err(e);
         }
     };
-    // The pages' partition before the redirect's deletion, which takes the `log`'s and the
-    // tenant's epochs, as an erasure of a page's record takes them (03 §9.10; 0126 A74).
+    // Before the first page is written, whichever of them displaces a redirect: a write that
+    // opens a batch takes the two partitions in this order, an erasure of a page's record
+    // takes the pages' before the tenant's epochs, which the redirect's deletion moves, and a
+    // deletion of a page has the `log`'s when it comes to the page's row (03 §9.10; 0126 A74,
+    // A80).
     if !displaced.is_empty()
-        && let Err(e) = lock_pages(ctx, &mut cx).await
+        && let Err(e) = lock_partitions(ctx, &mut cx).await
     {
         let _ = store.rollback(cx).await;
         return Err(ApiError::new("failed-save", e.to_string()));

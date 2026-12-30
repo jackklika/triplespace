@@ -18,19 +18,24 @@
 //!   transaction; a `tenant` key is a rebuild. A read never applies queued work: the
 //!   report's state says how much is waiting.
 //! - **While a restriction's work waits, a report is read as a build would make it**
-//!   ([`restriction_waits`]; 0047 §4.5; 0126 A51): the stored entries may name what the
-//!   restriction hides, so [`read`] runs the report's one query over `view` under the
+//!   ([`restriction_waits`]; 0047 §4.5; 0126 A51): the stored entries may name or count what
+//!   the restriction hides, so [`read`] runs the report's one query over `view` under the
 //!   restrictions as they stand, and [`state`] gives no count of the entries. That work is
 //!   marked as it is queued ([`queue_restricting`]), and the worker never gives it up: it
 //!   goes on trying it, at growing intervals (03 §6.1; 0126 A75).
+//! - **A stored entry is given only while something public names it** ([`read`]; 0126 A80).
+//!   What waits, was given up on or was thrown away does not say what the entries still
+//!   name, so each entry read is held against `view` as it stands.
 //! - **An erasure recomputes its keys itself** (`recompute`; 03 §9.6; 0126 A7), in the
 //!   unit of work that takes the rows, so no report lists a title or a category that only
 //!   an erased text named once the erasure answers. What still waits in the queue by title
-//!   or category goes with it (`unname_queued`; 0126 A57).
+//!   or category goes with it (`unname_queued`; 0126 A57), and no pass of the worker and
+//!   no build runs beside it (0126 A80).
 //! - **Off until built.** A tenant's reports are on once `view.report_state` has rows for
-//!   it. Until then nothing is queued, so an adoption or a bulk load costs the write path
-//!   one guarded statement per page record and no rows; the first read builds
-//!   ([`ensure_built`]).
+//!   it. Until then no edit queues anything, so an adoption or a bulk load costs the write
+//!   path one guarded statement per page record and no rows; the first read builds
+//!   ([`ensure_built`]). A hiding queues its one row, or the keys of the text it hides, all
+//!   the same, for the build that may be under way (0126 A80).
 //!
 //! The rebuild and the per-key recompute are two implementations of each report's
 //! condition; the tests hold them to the same answer.
@@ -317,7 +322,10 @@ impl Public {
 // --- Queueing -----------------------------------------------------------------------
 
 /// Queues report work for a record's keys, if the tenant's reports are on. One statement;
-/// nothing is written for a tenant whose reports have never been built.
+/// nothing is written for a tenant whose reports have never been built. A write that
+/// crosses the first build may find them off and commit once the build has read `view`: an
+/// entry it changes is then as the build made it until its key is queued again, and names
+/// nothing for that ([`read`]).
 ///
 /// # Errors
 ///
@@ -333,8 +341,11 @@ pub async fn queue(
 }
 
 /// [`queue`] for the keys of something hidden or shown again: until each of them is
-/// applied the stored entries may name what is hidden, so the reports are read live
-/// ([`restriction_waits`]) and the worker does not give the keys up (0126 A51, A75).
+/// applied the stored entries may count what is hidden, so the reports are read live
+/// ([`restriction_waits`]) and the worker does not give the keys up (0126 A51, A75). They
+/// are queued whether or not the reports are on: the first build may be reading `view`
+/// while this unit of work is open, and store what it hides. Where they are off the worker
+/// has nothing to compute and takes the row away (0126 A80).
 ///
 /// # Errors
 ///
@@ -364,7 +375,7 @@ async fn put_work(
     cx.execute(
         "INSERT INTO ops.projection_work (projection, tenant, partition, \"offset\", key, restricts)
          SELECT $1, $2, $3, $4, k, $6 FROM unnest($5::text[]) k
-         WHERE EXISTS (SELECT 1 FROM view.report_state WHERE tenant = $2)",
+         WHERE $6 OR EXISTS (SELECT 1 FROM view.report_state WHERE tenant = $2)",
         &[
             &PROJECTION,
             &tenant,
@@ -386,8 +397,10 @@ async fn put_work(
 /// are read the same way while it waits. The stored entries may name what a restriction
 /// hides, a wanted title or a category of a page made confidential among it. The
 /// worker takes the keys off the queue as it commits the entries, so a reader who finds
-/// none reads entries that hold nothing hidden (0126 A51). Work that keeps failing goes on
-/// waiting, and the reports are read live until it is applied (0126 A75).
+/// none reads entries that work has reached (0126 A51). Work that keeps failing goes on
+/// waiting, and the reports are read live until it is applied (0126 A75). An entry left for
+/// another reason names nothing hidden either, since each is read with whether something
+/// public names it ([`read`]; 0126 A80).
 ///
 /// # Errors
 ///
@@ -448,6 +461,20 @@ pub(crate) async fn recompute(
 /// The work key that computes every report of the tenant again.
 const TENANT_KEY: &str = "tenant";
 
+/// Waits until nothing computes the tenant's reports, and keeps the worker and every build
+/// out until the unit of work ends: the lock the worker takes for a pass
+/// ([`scatter_projection::Backend::lock_tenant`]), which leaves a tenant whose lock is held
+/// to its next pass.
+async fn hold<C: PgClient>(c: &C, tenant: &str) -> Result<(), String> {
+    c.execute(
+        "SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))",
+        &[&PROJECTION, &tenant],
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| sql(&e))
+}
+
 /// Takes from the queue what the tenant's waiting rows name of the text of its pages, for
 /// an erasure of one (03 §9.6; 0126 A57). A title's key and a category's are queued by the
 /// revision that names it and by the edit that no longer does, so an erasure finds no row
@@ -455,15 +482,22 @@ const TENANT_KEY: &str = "tenant";
 /// that computes every report again stands for them all. The worker, not the erasure,
 /// then reads all of the tenant's pages once, and only where such a row waited.
 ///
-/// The rows are deleted and not changed in place. A worker that holds some of them is
-/// waited for, and one that fails and records its error afterwards ([`crate::PgBackend`]'s
-/// `fail`) then finds no row of theirs to write it on. This runs before the erasure writes
-/// an entry of its own ([`recompute`]), so neither waits for the other in turn.
+/// The erasure first waits for the pass or the build of the tenant's reports that is under
+/// way, and none begins until it has ended ([`hold`]; 0126 A80). One that crossed it would
+/// read the pages as they were before the erasure and store, after the erasure had computed
+/// the entries it changes ([`recompute`]), a title that only the erased text named. So this
+/// is called before the erasure writes a row of the views, for some of which a pass waits
+/// (`crate::threads::link_again`), and neither waits for the other in turn (03 §9.10).
+///
+/// The rows are deleted and not changed in place: a worker that failed and records its
+/// error afterwards ([`crate::PgBackend`]'s `fail`) then finds no row of theirs to write it
+/// on.
 ///
 /// # Errors
 ///
 /// The database's.
 pub(crate) async fn unname_queued(cx: &PgCx, tenant: &str) -> Result<(), String> {
+    hold(cx, tenant).await?;
     cx.execute(
         "WITH named AS (
              DELETE FROM ops.projection_work
@@ -939,12 +973,14 @@ pub async fn rebuild(pool: &Pool, tenant: &str) -> Result<u64, String> {
 }
 
 /// The rebuild inside a caller's unit of work: the tenant's entries replaced from a scan
-/// of `view`, the state rows updated.
+/// of `view`, the state rows updated. It waits for an erasure of a text that is under way,
+/// and for the worker's pass, so that it stores nothing of what they take (0126 A80).
 ///
 /// # Errors
 ///
 /// The database's.
 pub async fn rebuild_in<C: crate::common::Partitions>(c: &C, tenant: &str) -> Result<u64, String> {
+    hold(c, tenant).await?;
     let public = Public::of(c, tenant).await?;
     c.execute(
         "DELETE FROM view.report_entry WHERE tenant = $1 AND scope = $2",
@@ -1000,8 +1036,10 @@ pub async fn is_on<C: PgClient>(c: &C, tenant: &str) -> Result<bool, String> {
 }
 
 /// Turns a tenant's reports on, building them, unless they are on already. The state rows
-/// are committed before the build reads `view`, so a page written meanwhile either is in
-/// the build or queues its work, and none is lost between the two.
+/// are committed before the build reads `view`, so a write that begins once they are either
+/// is in the build or queues its work. Of one that asked before and commits after the build
+/// has read, a hiding queues its keys all the same, an erasure is waited for
+/// ([`rebuild_in`]; 0126 A80), and an edit's keys are lost ([`queue`]).
 ///
 /// # Errors
 ///
@@ -1172,6 +1210,13 @@ pub async fn state<C: PgClient>(c: &C, tenant: &str, report: &Report) -> Result<
 /// rows, their counts and the paging are those the worker is about to store, and no read
 /// answers with what the restriction hides for the worker's lag (0047 §4.5; 0126 A51).
 ///
+/// A stored entry is given only while a public page bears its title, links it or is in the
+/// category, asked in the statement that reads the entries (`stored`; 0126 A80). Which
+/// work waits does not say what the entries name: the work of the edit that took a title
+/// from a page may be given up on, or thrown away, and hiding the page or its older text
+/// afterwards finds nothing of the title to queue. A page of the report may so hold fewer
+/// rows than were asked for while others follow.
+///
 /// # Errors
 ///
 /// The database's.
@@ -1187,18 +1232,7 @@ pub async fn read<C: crate::common::Partitions>(
         Backing::Projection if restriction_waits(c, tenant).await? => {
             live(c, tenant, report, offset, limit + 1).await?
         }
-        Backing::Projection => c
-            .query(
-                "SELECT (detail->>'ns')::int, detail->>'title', COALESCE(sort_value::text, '')
-                 FROM view.report_entry WHERE tenant = $1 AND report = $2 AND scope = $3
-                 ORDER BY sort_value DESC, key OFFSET $4 LIMIT $5",
-                &[&tenant, &report.name, &LOCAL, &offset, &(limit + 1)],
-            )
-            .await
-            .map_err(|e| sql(&e))?
-            .iter()
-            .map(listed)
-            .collect(),
+        Backing::Projection => return stored(c, tenant, report, offset, limit).await,
         Backing::Index => {
             let public = Public::of(c, tenant).await?;
             read_index(c, tenant, &public, report, offset, limit + 1, lang).await?
@@ -1207,6 +1241,60 @@ pub async fn read<C: crate::common::Partitions>(
     let more = rows.len() > usize::try_from(limit).unwrap_or(usize::MAX);
     rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
     Ok((rows, more))
+}
+
+/// The stored entries of a projection report: of the `limit` from `offset`, those that a
+/// public page gives a name to now, and whether others follow the `limit`. An entry comes
+/// from a page that bears its title, from a link to it or from the members of its
+/// category ([`BUILD`]), so one with none of the three public is left of what was, whatever
+/// has or has not become of the work that was to take it out.
+async fn stored<C: crate::common::Partitions>(
+    c: &C,
+    tenant: &str,
+    report: &Report,
+    offset: i64,
+    limit: i64,
+) -> Result<(Vec<Row>, bool), String> {
+    let public = Public::of(c, tenant).await?;
+    let found = c
+        .query(
+            &format!(
+                "SELECT e.ns, e.title, COALESCE(e.sort_value::text, ''),
+                        EXISTS (SELECT 1 FROM view.page p
+                                 WHERE {VISIBLE} AND p.ns = e.ns AND p.title = e.title)
+                        OR EXISTS (SELECT 1 FROM view.page_link l
+                                   JOIN view.page p ON p.tenant = l.tenant AND p.page_id = l.from_page
+                                   WHERE l.tenant = $1 AND l.target_kind = 6 AND l.target_id = e.key
+                                     AND {VISIBLE})
+                        OR e.ns = 14 AND EXISTS (
+                                   SELECT 1 FROM view.page_category m
+                                   JOIN view.page p ON p.tenant = m.tenant AND p.page_id = m.page_id
+                                   WHERE m.tenant = $1 AND m.category = e.title AND {VISIBLE})
+                 FROM (SELECT key, sort_value, (detail->>'ns')::int AS ns, detail->>'title' AS title
+                       FROM view.report_entry WHERE tenant = $1 AND report = $4 AND scope = $5
+                       ORDER BY sort_value DESC, key OFFSET $6 LIMIT $7) e
+                 ORDER BY e.sort_value DESC, e.key"
+            ),
+            &[
+                &tenant,
+                &public.namespaces,
+                &public.pages,
+                &report.name,
+                &LOCAL,
+                &offset,
+                &(limit + 1),
+            ],
+        )
+        .await
+        .map_err(|e| sql(&e))?;
+    let asked = usize::try_from(limit).unwrap_or(usize::MAX);
+    let rows = found
+        .iter()
+        .take(asked)
+        .filter(|r| r.get(3))
+        .map(listed)
+        .collect();
+    Ok((rows, found.len() > asked))
 }
 
 /// A projection report's row: the namespace, the title and the value.

@@ -5,32 +5,35 @@
 //! holds, sends the second, and lets both go once both wait.
 
 use super::erasure::{
-    drain, erase, mirror_dump, mirror_sync, rebuilds_alike, record_of, second_tenant,
+    a_thread, drain, erase, mirror_dump, mirror_sync, rebuilds_alike, record_of, second_tenant,
 };
 use super::moves::{moderated, save, text_of_revision};
 use super::*;
 
 /// Another client of the same person.
-fn again(c: &Client) -> Client {
+pub(super) fn again(c: &Client) -> Client {
     Client {
         router: c.router.clone(),
         cookie: c.cookie.clone(),
     }
 }
 
+/// How many connections to the database wait for a lock.
+pub(super) async fn waits(db: &tokio_postgres::Client) -> i64 {
+    db.query_one(
+        "SELECT count(*) FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        &[],
+    )
+    .await
+    .unwrap()
+    .get(0)
+}
+
 /// Waits until `n` connections to the database wait for a lock.
-async fn waiting(db: &tokio_postgres::Client, n: i64) {
+pub(super) async fn waiting(db: &tokio_postgres::Client, n: i64) {
     for _ in 0..200 {
-        let now: i64 = db
-            .query_one(
-                "SELECT count(*) FROM pg_stat_activity
-                  WHERE datname = current_database() AND wait_event_type = 'Lock'",
-                &[],
-            )
-            .await
-            .unwrap()
-            .get(0);
-        if now == n {
+        if waits(db).await == n {
             return;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -69,7 +72,7 @@ fn activity(record: (u64, u64)) -> String {
 }
 
 /// Erases the text of `record`, and is answered that it did.
-async fn erased(mut c: Client, record: (u64, u64), token: String) {
+pub(super) async fn erased(mut c: Client, record: (u64, u64), token: String) {
     let body =
         json!({"parts": ["text"], "reason": "privacy", "authority": "ticket:1", "token": token});
     let r = erase(&mut c, record, body).await;
@@ -86,6 +89,11 @@ async fn a_page(name: &str) -> (String, Client, String, Vec<(u64, (u64, u64))>) 
         old.push((revid, record_of(&mut alice, revid).await));
     }
     (database, alice, token, old)
+}
+
+/// The form of a move of `from` to `to`.
+fn goes(from: &str, to: &str, token: &str) -> String {
+    format!("action=move&from={from}&to={to}&token={}", enc(token))
 }
 
 /// The page ID of `title`.
@@ -153,14 +161,15 @@ async fn an_erasure_and_a_move_over_a_redirect_are_both_answered() {
     }
     let (database, mut alice, token, old) = a_page("waitsmove").await;
     save(&mut alice, &token, "Project:Moved", "Moved.").await;
-    let goes =
-        |from: &str, to: &str| format!("action=move&from={from}&to={to}&token={}", enc(&token));
     let r = alice
-        .api_post(&goes("Project:Moved", "Project:There"))
+        .api_post(&goes("Project:Moved", "Project:There", &token))
         .await;
     assert_eq!(r["move"]["redirectcreated"], true, "{r}");
     let redirect = page_id(&mut alice, "Project:Moved").await;
-    let (mut c, back) = (again(&alice), goes("Project:There", "Project:Moved"));
+    let (mut c, back) = (
+        again(&alice),
+        goes("Project:There", "Project:Moved", &token),
+    );
     crossed(
         &database,
         format!(
@@ -173,6 +182,149 @@ async fn an_erasure_and_a_move_over_a_redirect_are_both_answered() {
         erased(again(&alice), old[0].1, token.clone()),
     )
     .await;
+}
+
+/// 10 §2.5; 03 §9.10; 0126 A80: a write that opens a batch appends the batch's start to the
+/// tenant's `log` and then writes its page. A move over a redirect takes the two partitions
+/// in that order, and both are answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_that_opens_a_batch_and_a_move_over_a_redirect_are_both_answered() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, mut alice, token, _) = a_page("waitsbatch").await;
+    save(&mut alice, &token, "Project:Moved", "Moved.").await;
+    let r = alice
+        .api_post(&goes("Project:Moved", "Project:There", &token))
+        .await;
+    assert_eq!(r["move"]["redirectcreated"], true, "{r}");
+    let (mut c, back) = (
+        again(&alice),
+        goes("Project:There", "Project:Moved", &token),
+    );
+    let edit = format!(
+        "action=edit&title=Project:Crossed&text=Six.&batch=run-1&token={}",
+        enc(&token)
+    );
+    crossed(
+        &database,
+        "LOCK TABLE view.job IN SHARE MODE".to_owned(),
+        async move {
+            let r = alice.api_post(&edit).await;
+            assert_eq!(r["edit"]["result"], "Success", "{r}");
+        },
+        async move {
+            let r = c.api_post(&back).await;
+            assert_eq!(r["move"]["moveoverredirect"], true, "{r}");
+        },
+    )
+    .await;
+}
+
+/// 10 §2.5; 03 §9.10; 0126 A80: a move with subpages, of which one displaces a redirect,
+/// takes its partitions and the epoch before it writes the page's own row, for which a
+/// deletion of the page waits with the epoch's: both are answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_and_a_move_with_subpages_are_both_answered() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, mut alice, token, _) = a_page("waitssub").await;
+    save(&mut alice, &token, "Project:Goal/Sub", "Sub.").await;
+    let r = alice
+        .api_post(&goes("Project:Goal/Sub", "Project:Crossed/Sub", &token))
+        .await;
+    assert_eq!(r["move"]["redirectcreated"], true, "{r}");
+    // The epoch has its row once something of the tenant was hidden.
+    save(&mut alice, &token, "Project:Other", "Other.").await;
+    let delete = |title: &str| format!("action=delete&title={title}&token={}", enc(&token));
+    let r = alice.api_post(&delete("Project:Other")).await;
+    assert!(r.get("error").is_none(), "{r}");
+    let (mut c, form) = (again(&alice), delete("Project:Crossed"));
+    let whole = format!(
+        "{}&movesubpages=1",
+        goes("Project:Crossed", "Project:Goal", &token)
+    );
+    crossed(
+        &database,
+        format!("SELECT 1 FROM ops.visibility_epoch WHERE tenant = '{TENANT}' FOR UPDATE"),
+        async move {
+            let r = c.api_post(&form).await;
+            assert!(r.get("error").is_none(), "{r}");
+        },
+        async move {
+            let r = alice.api_post(&whole).await;
+            assert_eq!(r["move"]["to"], "Library Base:Goal", "{r}");
+            assert_eq!(
+                r["move"]["subpages"][0]["to"], "Library Base:Goal/Sub",
+                "{r}"
+            );
+        },
+    )
+    .await;
+}
+
+/// 03 §9.10; 0126 A80: the worker that writes the links of threads again (0126 A76) holds
+/// the reports' waiting rows while it waits for a thread's row, and an erasure in a thread
+/// takes some of those rows. It takes them before it writes the thread's, so the worker's
+/// pass does not fail.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_erasure_and_the_worker_that_links_its_thread_again_both_end() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice, token, _) = moderated("waitsthread").await;
+    let (first, _, _) = a_thread(&mut alice, &token).await;
+    let (second, [_, libel, _], _) = a_thread(&mut alice, &token).await;
+    let libel = record_of(&mut alice, libel).await;
+    triplespace_projections::reports::rebuild(app.pool(), TENANT)
+        .await
+        .unwrap();
+    drain(&database).await;
+    let db = direct(&database).await;
+    // As migration `0099_hidden_posts` leaves the queue, with an edit's work in it.
+    db.execute(
+        "INSERT INTO ops.projection_work (projection, tenant, partition, \"offset\", key, restricts)
+         SELECT 'report', $1, 0, 0, key, key LIKE 'thread:%'
+         FROM unnest($2::text[]) WITH ORDINALITY AS k(key, n) ORDER BY n",
+        &[
+            &TENANT,
+            &vec![
+                format!("thread:{first}"),
+                format!("thread:{second}"),
+                "title:4:Edited".to_owned(),
+            ],
+        ],
+    )
+    .await
+    .unwrap();
+    crossed(
+        &database,
+        format!(
+            "SELECT 1 FROM view.page WHERE tenant = '{TENANT}' AND page_id = {first} FOR UPDATE"
+        ),
+        Box::pin(async move {
+            app.work_once().await.unwrap();
+            let failed: Vec<Option<String>> = db
+                .query(
+                    "SELECT last_error FROM ops.projection_work WHERE attempts > 0",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .iter()
+                .map(|r| r.get(0))
+                .collect();
+            assert_eq!(failed, [], "the worker's pass");
+        }),
+        erased(alice, libel, token),
+    )
+    .await;
+    drain(&database).await;
+    rebuilds_alike(&database).await;
 }
 
 /// 01 §5.4; 03 §9.6, §9.10; 0126 A74, A76: a restriction of a message of the primary wiki

@@ -1299,3 +1299,258 @@ async fn readers_of_a_live_report_share_its_computation() {
     let (twice, once) = (title("Twice"), title("Once"));
     assert_eq!(told, [twice.clone(), once.clone(), twice, once]);
 }
+
+/// Whether one of the `titles` a report gives is `Project:{name}`.
+fn names(titles: &[String], name: &str) -> bool {
+    titles.iter().any(|t| t == &format!("Library Base:{name}"))
+}
+
+/// 0126 §2 (A80); 03 §9.10; 21 §2.5: a stored entry whose title no public page bears or
+/// links is not shown, whatever became of the work that was to take the entry out. A page
+/// links a title and an edit takes the link out, and that edit's work is given up on with
+/// the batch it was in. The page is then deleted, and what the deletion queued is applied:
+/// it reads the page's links as they stand, which no longer name the title. No operator's
+/// act on what was given up brings the title back.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn a_stored_report_names_nothing_that_only_a_hidden_page_named() {
+    use super::moves::{moderated, save};
+    use triplespace_cli::worker::{At, Filter, Named, WorkerCommand, run};
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice, token, mut anon) = moderated("parkedreports").await;
+    let db = direct(&database).await;
+    for (title, text) in [
+        (
+            "Project:Early",
+            "See [[Project:Zzearly]]. [[Category:Zzcat]]",
+        ),
+        ("Project:Late", "See [[Project:Zzlate]]."),
+        ("Project:Plain", "See [[Project:Open]]."),
+    ] {
+        save(&mut alice, &token, title, text).await;
+    }
+    triplespace_projections::reports::rebuild(app.pool(), TENANT)
+        .await
+        .unwrap();
+    drain(&database).await;
+    let delete = async |c: &mut Client, title: &str| {
+        let form = format!("action=delete&title={title}&token={}", enc(&token));
+        let r = c.api_post(&form).await;
+        assert!(r.get("error").is_none(), "{r}");
+    };
+    let work = async || {
+        for _ in 0..12 {
+            db.execute(
+                "UPDATE ops.projection_work SET failed_at = now() - interval '10 minutes'
+                 WHERE restricts AND failed_at IS NOT NULL",
+                &[],
+            )
+            .await
+            .unwrap();
+            app.work_once().await.unwrap();
+        }
+    };
+
+    // One title of the batch cannot be written, so the whole batch is given up on.
+    break_the_reports(&db, Broken::One).await;
+    save(&mut alice, &token, "Project:Bad", "[[Project:Zzlink]]").await;
+    save(&mut alice, &token, "Project:Early", "Clean.").await;
+    work().await;
+    let parked = report_work(&db).await;
+    assert!(
+        parked
+            .iter()
+            .any(|(key, n)| key == "title:4:Zzearly" && *n == 5),
+        "{parked:?}"
+    );
+    // An edit's work that no hiding made wait is applied late, or not at all.
+    assert!(names(&wanted(&mut anon).await, "Open"));
+
+    // The deletion comes once the edit's work is given up on, and in one batch with it.
+    delete(&mut alice, "Project:Early").await;
+    save(
+        &mut alice,
+        &token,
+        "Project:Bad",
+        "[[Project:Zzlink]] again",
+    )
+    .await;
+    save(&mut alice, &token, "Project:Late", "Clean.").await;
+    delete(&mut alice, "Project:Late").await;
+    work().await;
+    let left = report_work(&db).await;
+    for key in ["title:4:Zzearly", "title:4:Zzlate", "category:Zzcat"] {
+        assert!(left.iter().any(|(k, _)| k == key), "{key}: {left:?}");
+    }
+    assert!(
+        !left.iter().any(|(k, _)| k.starts_with("page:")),
+        "what the deletions queued is applied: {left:?}"
+    );
+    let stored = entries(&db).await.join("\n");
+    assert!(stored.contains("Zzearly") && stored.contains("Zzlate"));
+    let held = async |c: &mut Client, when: &str| {
+        for report in ["Wantedpages", "Wantedcategories", "Mostlinkedcategories"] {
+            let q = format!("action=query&list=querypage&qppage={report}&qplimit=max");
+            let r = c.api(&q).await.to_string();
+            for name in ["Zzearly", "Zzlate", "Zzcat"] {
+                assert!(!r.contains(name), "{when}: {r}");
+            }
+        }
+        assert!(names(&wanted(c).await, "Open"), "{when}: the rest stands");
+    };
+    held(&mut anon, "given up on").await;
+    held(&mut alice, "given up on").await;
+    run(WorkerCommand::Discard(Named {
+        at: At {
+            database: database.clone(),
+        },
+        filter: Filter {
+            consumer: Some("report".into()),
+            tenant: None,
+            key: None,
+        },
+        all: false,
+    }))
+    .await
+    .unwrap();
+    assert_eq!(report_work(&db).await, []);
+    held(&mut anon, "discarded").await;
+
+    // A public page that names the title shows it, with no work applied.
+    db.execute(
+        "INSERT INTO view.page_link (tenant, from_page, target_kind, target_id)
+         SELECT tenant, page_id, 6, '4:Zzlate' FROM view.page
+         WHERE tenant = $1 AND title = 'Plain'",
+        &[&TENANT],
+    )
+    .await
+    .unwrap();
+    let now = wanted(&mut anon).await;
+    assert!(names(&now, "Zzlate") && !names(&now, "Zzearly"), "{now:?}");
+}
+
+/// 0126 §2 (A80); 03 §9.10: an older text that is hidden, of a page or of a post, named a
+/// title that the edit after it took out. The hiding changes nothing the page shows and
+/// queues no work, and the edit's still waits for the worker: the reports name the title no
+/// more from the edit on.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_text_hidden_leaves_no_title_in_the_reports() {
+    use super::erasure::a_thread;
+    use super::hidden_posts::rewrite;
+    use super::moves::{moderated, save, text_of_revision};
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice, token, mut anon) = moderated("olderreports").await;
+    let db = direct(&database).await;
+    let older = save(&mut alice, &token, "Project:Third", "[[Project:Zzthird]]").await;
+    let (thread, [_, libel, _], _) = a_thread(&mut alice, &token).await;
+    triplespace_projections::reports::rebuild(app.pool(), TENANT)
+        .await
+        .unwrap();
+    drain(&database).await;
+    let before = wanted(&mut anon).await;
+    assert!(names(&before, "Zzthird") && names(&before, "Libelled"));
+
+    save(&mut alice, &token, "Project:Third", "Clean.").await;
+    rewrite(&mut alice, &token, thread, libel, "Clean.").await;
+    for revid in [older, libel] {
+        text_of_revision(&mut alice, &token, "hide", revid).await;
+    }
+    let waits: i64 = db
+        .query_one(
+            "SELECT count(*) FROM ops.projection_work
+             WHERE projection = 'report' AND tenant = $1 AND NOT restricts
+               AND key IN ('title:4:Zzthird', 'title:4:Libelled')",
+            &[&TENANT],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(waits, 2, "the edits' work waits");
+    assert_eq!(wanted(&mut anon).await, ["Library Base:Target"]);
+    drain(&database).await;
+    assert_eq!(wanted(&mut anon).await, ["Library Base:Target"]);
+}
+
+/// 0126 §2 (A80); 0047 §4.3: the first reader of a report has a tenant's reports built, and
+/// a deletion or an erasure that began before and commits after leaves nothing in them. It
+/// found the reports off, and the build read what it had not yet taken.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_build_keeps_nothing_of_what_goes_meanwhile() {
+    use super::erasure::a_thread;
+    use super::moves::{moderated, save};
+    use super::waits::{again, erased, waiting, waits};
+    type Act = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, _app, mut alice, token, mut anon) = moderated("firstbuild").await;
+    let db = direct(&database).await;
+    let (_, [_, libel, _], _) = a_thread(&mut alice, &token).await;
+    let libel = record_of(&mut alice, libel).await;
+    for (title, text) in [
+        ("Project:Gone", "[[Project:Zzgone]]"),
+        ("Project:Plain", "[[Project:Open]]"),
+    ] {
+        save(&mut alice, &token, title, text).await;
+    }
+    drain(&database).await;
+    let mut deleting = again(&alice);
+    let form = format!("action=delete&title=Project:Gone&token={}", enc(&token));
+    let acts: [(&str, &str, Act); 2] = [
+        (
+            "a deletion",
+            "Zzgone",
+            Box::pin(async move {
+                let r = deleting.api_post(&form).await;
+                assert!(r.get("error").is_none(), "{r}");
+            }),
+        ),
+        (
+            "an erasure",
+            "Libelled",
+            Box::pin(erased(again(&alice), libel, token.clone())),
+        ),
+    ];
+    for (what, name, act) in acts {
+        // The reports are off, as before their first reader.
+        db.batch_execute(
+            "DELETE FROM view.report_entry; DELETE FROM view.report_state;
+             DELETE FROM ops.projection_work",
+        )
+        .await
+        .unwrap();
+        // Stopped at the end of its unit of work, where it queues its purges.
+        let mut other = direct(&database).await;
+        let held = other.transaction().await.unwrap();
+        held.batch_execute("LOCK TABLE ops.purge IN SHARE MODE")
+            .await
+            .unwrap();
+        let act = tokio::spawn(act);
+        waiting(&db, 1).await;
+        // The first reader is answered, or waits for the act to end.
+        let mut first = again(&anon);
+        let first = tokio::spawn(async move { wanted(&mut first).await });
+        for _ in 0..200 {
+            if first.is_finished() || waits(&db).await == 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        held.commit().await.unwrap();
+        act.await.unwrap();
+        assert!(names(&first.await.unwrap(), "Open"), "{what}: the first");
+        assert!(!names(&wanted(&mut anon).await, name), "{what}: answered");
+        drain(&database).await;
+        assert_eq!(report_work(&db).await, []);
+        let kept = entries(&db).await;
+        assert!(!kept.join("\n").contains(name), "{what}: {kept:?}");
+        assert!(names(&wanted(&mut anon).await, "Open"), "{what}");
+    }
+}

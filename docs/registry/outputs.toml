@@ -97,7 +97,7 @@ stored = "view.report_entry"
 holds = ["content"]
 erase = { rederive = "reports" }
 hide = { flag = "reports" }
-why = "The stored reports' rows: titles and categories with counts. An erasure recomputes them in its unit of work. A page put behind a read restriction, and what a page's text named once it is hidden (0126 A69), leave the rows once the worker has applied the keys the ACL queued, and until then a report is read from the query that builds its rows, under the restriction, and gives no count of them (`reports::read`; 0126 A51)."
+why = "The stored reports' rows: titles and categories with counts. An erasure recomputes them in its unit of work. A page put behind a read restriction, and what a page's text named once it is hidden (0126 A69), leave the rows once the worker has applied the keys the ACL queued, and until then a report is read from the query that builds its rows, under the restriction, and gives no count of them (`reports::read`; 0126 A51). A stored row is given only while a public page bears its title, links it or is in its category (0126 A80)."
 
 [[output]]
 name = "statistics"

@@ -526,6 +526,30 @@ const DERIVED: [&str; 5] = [
     "page",
 ];
 
+/// The wikis' own tags queued since `mark`, in order.
+async fn wikis_told(db: &tokio_postgres::Client, mark: i64) -> Vec<String> {
+    db.query(
+        "SELECT DISTINCT tag FROM ops.purge WHERE id > $1 AND tag LIKE 'tenant:%' ORDER BY 1",
+        &[&mark],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|r| r.get(0))
+    .collect()
+}
+
+/// The L0 epoch of the other wiki, `beta`.
+async fn epoch_of_beta(db: &tokio_postgres::Client) -> i64 {
+    db.query_opt(
+        "SELECT l0_epoch FROM ops.visibility_epoch WHERE tenant = 'beta'",
+        &[],
+    )
+    .await
+    .unwrap()
+    .map_or(0, |r| r.get(0))
+}
+
 /// 0126 §2 (A76); 03 §9.6: a message of the instance's primary wiki is every wiki's, so
 /// what takes the page of one away, or gives it back, is told to every wiki, as hiding its
 /// text is (A68): a deletion, a restriction of the page or of the namespace and the end of
@@ -557,26 +581,8 @@ async fn a_message_taken_away_is_taken_from_every_wiki() {
     };
     assert!(theirs(&mut berta).await, "the primary wiki's message");
     let both = ["tenant:beta".to_owned(), format!("tenant:{TENANT}")];
-    let told = async |since: i64| -> Vec<String> {
-        db.query(
-            "SELECT DISTINCT tag FROM ops.purge WHERE id > $1 AND tag LIKE 'tenant:%' ORDER BY 1",
-            &[&since],
-        )
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| r.get(0))
-        .collect()
-    };
-    let epoch = async || -> i64 {
-        db.query_opt(
-            "SELECT l0_epoch FROM ops.visibility_epoch WHERE tenant = 'beta'",
-            &[],
-        )
-        .await
-        .unwrap()
-        .map_or(0, |r| r.get(0))
-    };
+    let told = async |since: i64| wikis_told(&db, since).await;
+    let epoch = async || epoch_of_beta(&db).await;
     let act = async |c: &mut Client, form: String| {
         let r = c.api_post(&form).await;
         assert!(r.get("error").is_none(), "{form}: {r}");
@@ -821,4 +827,111 @@ async fn the_rows_of_texts_hidden_before_are_repaired() {
         let r = c.api(si).await;
         assert!(!r.to_string().contains(LIBEL), "{r}");
     }
+}
+
+/// 0126 §2 (A80); 03 §9.6: a page that was a message of the primary wiki and has been moved
+/// out of the namespace is told of as one: what the other wikis keep from before the move
+/// says it. So for an erasure of a text it had and of the page, a suppression of a text,
+/// and a deletion; and for a move that the change lists have not reached. A page that was
+/// never one is told to no wiki.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_moved_away_is_taken_from_every_wiki_too() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, _app, mut alice, token, _) = moderated("messagemoved").await;
+    let db = direct(&database).await;
+    let mut held = Vec::new();
+    for (from, to) in [
+        ("Interface:Ts-one", "Project:One"),
+        ("Interface:Ts-two", "Project:Two"),
+        ("Interface:Ts-three", "Project:Three"),
+        ("Interface:Ts-four", "Project:Four"),
+        ("Interface:Ts-five", "Project:Five"),
+        ("Project:Never", "Project:Plain"),
+    ] {
+        let revid = save(&mut alice, &token, from, LIBEL).await;
+        // Through a third title, which says nothing of the first.
+        move_page(&mut alice, &token, from, "Project:Between").await;
+        move_page(&mut alice, &token, "Project:Between", to).await;
+        save(&mut alice, &token, to, "Kind.").await;
+        held.push((revid, record_of(&mut alice, revid).await));
+    }
+    second_tenant(&database, "messagemoved").await;
+    drain(&database).await;
+    let pages: Vec<i64> = db
+        .query(
+            "SELECT page_id FROM view.page WHERE tenant = $1 AND title = ANY($2) ORDER BY page_id",
+            &[
+                &TENANT,
+                &vec!["One", "Two", "Three", "Four", "Five", "Plain"],
+            ],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    let t = enc(&token);
+    let both = ["tenant:beta".to_owned(), format!("tenant:{TENANT}")];
+    let mut told = Vec::new();
+    let text = |revid: u64| {
+        format!(
+            "action=revisiondelete&type=revision&ids={revid}&hide=content&suppress=yes&token={t}"
+        )
+    };
+    let delete = |title: &str| format!("action=delete&title=Project:{title}&token={t}");
+    let mut parts = ask(&token);
+    parts["parts"] = json!(["text"]);
+    let erase_of = |(partition, offset): (u64, u64)| format!("/record/{partition}/{offset}/erase");
+    for (what, page, act) in [
+        ("a text suppressed", 1, Ok(text(held[1].0))),
+        ("the page deleted", 2, Ok(delete("Three"))),
+        (
+            "a text erased",
+            0,
+            Err((erase_of(held[0].1), parts.clone())),
+        ),
+        (
+            "the page erased",
+            3,
+            Err((format!("/page/{}/erase", pages[3]), ask(&token))),
+        ),
+        // The change lists are behind: they hold the text's record and none of the moves.
+        ("behind", 4, Err((erase_of(held[4].1), parts.clone()))),
+        ("no message", 5, Err((erase_of(held[5].1), parts.clone()))),
+        ("no message deleted", 5, Ok(delete("Plain"))),
+    ] {
+        if what == "behind" {
+            db.execute(
+                "DELETE FROM view.activity
+                 WHERE tenant = $1 AND target_id = $2 AND log_type = 'move'",
+                &[&TENANT, &pages[page].to_string()],
+            )
+            .await
+            .unwrap();
+        }
+        let (since, kept) = (purge_mark(&db).await, epoch_of_beta(&db).await);
+        match act {
+            Ok(form) => {
+                let r = alice.api_post(&form).await;
+                assert!(r.get("error").is_none(), "{what}: {r}");
+            }
+            Err((path, body)) => {
+                let r = alice.rest("POST", &path, Some(body)).await;
+                assert_eq!(r.status, StatusCode::OK, "{what}: {}", r.body);
+            }
+        }
+        told.push((
+            what,
+            wikis_told(&db, since).await == both,
+            epoch_of_beta(&db).await > kept,
+        ));
+    }
+    let as_told: Vec<_> = told
+        .iter()
+        .map(|(what, ..)| (*what, !what.starts_with("no"), !what.starts_with("no")))
+        .collect();
+    assert_eq!(told, as_told);
 }

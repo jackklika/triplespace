@@ -69,3 +69,9 @@ ON CONFLICT (tenant) DO UPDATE
    SET l0_epoch = greatest(ops.visibility_epoch.l0_epoch + 1, EXCLUDED.l0_epoch);
 INSERT INTO ops.purge (tenant, tag, reason)
 SELECT DISTINCT tenant, 'tenant:' || tenant, 'acl' FROM thread_hidden;
+
+-- What takes a page away that was an interface message before it was moved tells the wikis
+-- that read it (0126 A80; 03 §9.6). The page's moves say so, which are few, and are found
+-- here without its other revisions: only a move's row names the record that holds its text.
+CREATE INDEX IF NOT EXISTS entity_revision_moved
+  ON view.entity_revision (tenant, entity_id) WHERE text_offset IS NOT NULL;

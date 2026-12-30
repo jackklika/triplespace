@@ -22,7 +22,13 @@ async fn linking(c: &mut Client, title: &str) -> usize {
 }
 
 /// Rewrites a post of the thread, and gives the edit's revision.
-async fn rewrite(c: &mut Client, token: &str, thread: u64, post: u64, text: &str) -> u64 {
+pub(super) async fn rewrite(
+    c: &mut Client,
+    token: &str,
+    thread: u64,
+    post: u64,
+    text: &str,
+) -> u64 {
     let read = c.rest("GET", &format!("/thread/{thread}"), None).await;
     let base = &read.body["base"];
     let r = c
