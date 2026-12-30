@@ -1026,3 +1026,131 @@ async fn a_mention_is_told_once_across_an_erased_text() {
     app.catch_up_async().await.expect("addressing");
     assert_eq!(told().await, 1, "and of no other, after a rebuild");
 }
+
+/// 03 §6.1; 0013 A131: a page is moved away, leaving a redirect, and moved back over it.
+/// One step deletes the redirect, in the tenant's `log`, and moves the page to its title,
+/// in `pages`, both at one append time, and a partition's ID is random. A rebuild replays
+/// the deletion first whichever ID is the smaller, or two pages would hold one title and
+/// the rebuild would stop.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_moved_back_over_its_redirect_rebuilds_whatever_the_partitions_ids() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    // Instances are made until each order of the two IDs has been seen.
+    let mut seen = std::collections::BTreeSet::new();
+    for n in 0..64 {
+        let (database, _app, mut alice, token, mut anon) = moderated(&format!("moveback{n}")).await;
+        let ids = async |name: &str| -> u64 {
+            let id: i64 = direct(&database)
+                .await
+                .query_one(
+                    "SELECT partition FROM log.partition WHERE tenant = $1 AND name = $2",
+                    &[&TENANT, &name],
+                )
+                .await
+                .expect("the partition")
+                .get(0);
+            scatter_log_postgres::ids::partition_from_db(id)
+        };
+        if !seen.insert(ids("pages").await < ids("log").await) {
+            continue;
+        }
+        save(&mut alice, &token, "Library Base:Home", "The page.").await;
+        for (from, to) in [
+            ("Library Base:Home", "Library Base:Away"),
+            ("Library Base:Away", "Library Base:Home"),
+        ] {
+            let r = alice
+                .api_post(&format!(
+                    "action=move&from={}&to={}&token={}",
+                    enc(from),
+                    enc(to),
+                    enc(&token)
+                ))
+                .await;
+            assert_eq!(r["move"]["redirectcreated"], true, "{r}");
+        }
+        rebuilds_alike(&database).await;
+        let h = history(&mut anon, "Library Base:Home").await;
+        assert_eq!(
+            h.last().expect("a revision")["slots"]["main"]["content"],
+            "The page.",
+            "{h:?}"
+        );
+        let h = history(&mut anon, "Library Base:Away").await;
+        assert_eq!(
+            h.last().expect("a revision")["slots"]["main"]["content"],
+            "#REDIRECT [[Library Base:Home]]",
+            "{h:?}"
+        );
+        if seen.len() == 2 {
+            return;
+        }
+    }
+    panic!("only {seen:?} of the two orders of the IDs came up");
+}
+
+/// 03 §6.1; 0013 A131, Q13: the views are emptied before the replay, so a rebuild that
+/// stops leaves them short of the log. Its error says so, and what to run: here the tenant
+/// is answered 421, since its registration is in the part that was not replayed, until a
+/// rebuild that comes to its end makes every view again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rebuild_that_stops_says_what_it_left_and_what_to_run() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, _app, mut alice, token, _anon) = moderated("rebuildstops").await;
+    save(&mut alice, &token, "Project:Stops", "The page.").await;
+    let db = direct(&database).await;
+    db.batch_execute(
+        "ALTER TABLE view.page ADD CONSTRAINT stops CHECK (title <> 'Stops') NOT VALID",
+    )
+    .await
+    .expect("a view the replay cannot write");
+    let rebuild = || {
+        triplespace_cli::status::rebuild(triplespace_cli::status::Target {
+            database: database.clone(),
+        })
+    };
+    let e = rebuild().await.expect_err("the replay stops");
+    let said = e.to_string();
+    for part in [
+        "the log is untouched",
+        "tenant `lbwiki`: ",
+        "`pages`",
+        "421",
+        "triplespace rebuild",
+        "triplespace status",
+    ] {
+        assert!(said.contains(part), "`{part}` in: {said}");
+    }
+    let why = format!("{e:#}");
+    assert!(why.contains("projection `page`"), "{why}");
+    assert!(why.contains("stops"), "{why}");
+    // What it says is so: a server that reads the views now knows no tenant.
+    let api = "/w/api.php?action=query&meta=siteinfo&format=json";
+    let r = alice.send("GET", api, None, None, &[]).await;
+    assert_eq!(r.status, StatusCode::MISDIRECTED_REQUEST, "{}", r.body);
+    // Every other command, and a server that starts now, says to run it too.
+    let e = triplespace_cli::common::farm_at(&database)
+        .await
+        .expect_err("the views hold no farm");
+    assert!(e.to_string().contains("triplespace rebuild"), "{e}");
+    // `status`, which the error names, reads what it can.
+    triplespace_cli::status::status(triplespace_cli::status::Target {
+        database: database.clone(),
+    })
+    .await
+    .expect("status reads the log");
+
+    db.batch_execute("ALTER TABLE view.page DROP CONSTRAINT stops")
+        .await
+        .expect("the cause, fixed");
+    rebuild().await.expect("run again, it comes to its end");
+    let h = history(&mut alice, "Project:Stops").await;
+    assert_eq!(h[0]["slots"]["main"]["content"], "The page.", "{h:?}");
+    rebuilds_alike(&database).await;
+}

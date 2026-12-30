@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-26
-- **Updated:** 2026-12-28 (A130)
+- **Updated:** 2026-12-30 (A131)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0004](0004-identity-clusters-and-equivalence.md), [0007](0007-actor-identity.md), [0009](0009-keyed-entity-types-and-domain.md), [0014](0014-caches-and-search.md)
 
@@ -143,6 +143,7 @@ PostgreSQL is already part of the deployment stack, and the only question the st
 - **Q10. A `NULL` tenant in a key.** *Settled by A11.*
 - **Q11. The accounts partition read through `log.record`.** *Settled by A98.*
 - **Q12. A redirected key's kept record.** *Settled by A114.*
+- **Q13. What an instance answers while a rebuild runs, and after one that stops.** A rebuild empties the views in a transaction of its own and replays the log in batches (03 §6.1), so an instance is short of its log until the rebuild ends, and stays so where the rebuild stops; a tenant whose settings were not replayed is answered 421. A131 makes the error say so. Whether to do more is James's: (a) *nothing more*, the operator stops the server for a rebuild, which costs an outage as long as the replay; (b) *a mark in `ops`* that a rebuild sets as it empties the views and clears at its end, on which every server answers 503 with `Retry-After` in place of 421 and of pages that lack their later revisions, which is small and shortens no outage; (c) *one transaction* for the emptying and the replay, so that the old views stand until it commits and a rebuild that stops changes nothing, which holds the locks of every view and the old rows' space for as long as it runs, and so fits a small instance only; (d) *the swap*, a second schema replayed into while the first serves and renamed over it at the end, which serves throughout and needs twice the views' space, every projection's statements to name the schema they write to, and a catch-up of what was written meanwhile. Claude recommends (b) now, and (d) when an instance is too large to stop for.
 
 ## References
 
@@ -1215,3 +1216,12 @@ Replaced text: 03 §4.5; 19 §2.3.
 - **Summary:** An erasure queues the tables of `private` it updated or deleted rows of, as it queues those of `log` and `view`, and the accounts service's role vacuums them. 0126 §2 asks that the VACUUM queue cover `private`: the row an erasure deletes there, a binding's or a login's, keeps the erased name in its old version until a vacuum, and waited for autovacuum. What is decided here is who vacuums. The public API's role has no privilege on `private` (§4), and `MAINTAIN` would be its first, so the grant goes to `ts_accounts`, which already updates and deletes every row of the schema, and the server runs a second worker on the accounts service's pool. Each worker reads only the queue's rows for its own schemas, under an advisory lock of its own, so the public API's worker neither fails on a table it may not vacuum nor deletes the row as that of a table dropped since. A table of `private` that the erasing transaction wrote to for another reason is queued with the rest, as `log.partition` is: the caller's session, which the transaction of an authenticated request touches. Migration `0089_private_vacuum`. Chapter text: 01 §5.2; 03 §1.2.
 
 Replaced text: 01 §5.2.
+
+### A131. Records written together are replayed in the order their partitions depend on
+
+- **Date:** 2026-12-30
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-30; unconfirmed
+- **Change:** amends §7
+- **Summary:** Among records of one append time, a rebuild replays a partition before those whose records depend on it, and tells which that is from the partitions' names: the instance's before every tenant's, and among those of each the settings, the accounts, the `log`, what was loaded (mirrors, entity sources) and what was made here. A116 gave that order to some of the instance's partitions and left the rest to the order of their IDs, which are random. Where a tenant's `pages` had the smaller ID than its `log`, a page moved away and then back over the redirect it had left stopped the rebuild: the move was replayed before the deletion of the redirect, and two pages held one title. 0126 A64 had put a tenant's sources last, for a load's start in the `log`; they now stand where the instance's mirrors do, after the `log` still, so one rule covers both. The chapter said that a pre-pass over the ACLs kept the title index safe from any order; there was none. It also said that large tables are rebuilt aside and swapped in, which is designed and not built: the views are emptied first, and a rebuild that stops leaves them short of the log, with every tenant answered 421 where it stopped early. The command could not then be run again: it read the farm from the views it had emptied and answered that the database held no instance, so it reads it from the log now, as `status` does. Its error says what state it left, which partitions are behind, and what to run, and a restore's says to restore again. Whether the old views should stand until the replay succeeds is Q13. Chapter text: 03 §6.1.
+
+Replaced text: 03 §6.1.

@@ -226,7 +226,8 @@ Node 22 or later, and PostgreSQL (CI uses 18). A small instance needs Postgres a
    (`lbzip2 -dc … | pigz -1`).
 
 10. **Check the result.** `status` shows every partition's head, how many of its records are
-    signed, and whether each projection is current; `rebuild` replays every projection from the log.
+    signed, and whether each projection is current. `rebuild` empties the views and replays every
+    projection from the log: stop the server for it, since pages are missing until it ends.
 
     ```sh
     triplespace status

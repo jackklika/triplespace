@@ -158,42 +158,6 @@ fn policy<T: serde::de::DeserializeOwned>(what: &str, value: &str) -> Result<T> 
         .with_context(|| format!("the backup's {what} `{value}`"))
 }
 
-/// The farm, from the newest `farm` record of the backup's instance `config` partition:
-/// what the projections need before the registry they read it from exists.
-async fn farm_of(bundle: &Bundle) -> Result<triplespace_projections::Farm> {
-    let store = bundle.store();
-    let head = store
-        .head(0)
-        .await
-        .context("the instance config partition")?;
-    let mut farm = None;
-    for offset in 0..head.size {
-        let slot = store.read(0, offset).await?;
-        let Some(record) = slot.record() else {
-            continue;
-        };
-        // Its key is `farm`; the registry gives it the code `farm` too.
-        if !matches!(record.header().key.as_deref(), Some("farm" | "farm:farm")) {
-            continue;
-        }
-        if let Ok(Some(v)) = record.body().content().value() {
-            farm = Some(v.to_json()?);
-        }
-    }
-    let c = farm.context("the backup's instance config holds no `farm` record")?;
-    let text = |k: &str| {
-        c.get(k)
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned)
-            .with_context(|| format!("the `farm` record's `{k}`"))
-    };
-    Ok(triplespace_projections::Farm {
-        slug: text("slug")?,
-        code: text("code")?,
-        base: text("base")?,
-    })
-}
-
 /// Loads `bytes`, a binary `COPY` of `columns`, into `schema.table`, after checking that the
 /// database's table has the columns the backup holds.
 async fn load(
@@ -703,7 +667,9 @@ pub async fn restore_with(args: &Restore, migrator: &Migrator) -> Result<Restore
         _ => None,
     };
     preflight(&carried, sealed.as_ref())?;
-    let farm = farm_of(&bundle).await?;
+    let farm = crate::common::farm_in(bundle.store())
+        .await
+        .context("the backup's instance")?;
 
     let mut client = connect(&args.database).await?;
     // Empty means never migrated: a restore that stopped part-way has made schemas, and
@@ -825,7 +791,11 @@ pub async fn restore_with(args: &Restore, migrator: &Migrator) -> Result<Restore
     // Every projection, from the log.
     crate::status::rebuild_database(&args.database, &farm)
         .await
-        .context("rebuild the projections")?;
+        .context(
+            "rebuild the projections; the restore did not finish, and the database holds the log \
+             without the backup's other rows, so once the cause is fixed restore again into an \
+             empty database",
+        )?;
 
     // The backup's own rows, in place of what the replay wrote: from the bundle, or, for
     // a backup migrated forward, from where the migrations' result was set aside.

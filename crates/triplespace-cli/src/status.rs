@@ -3,12 +3,14 @@
 //! migrations the database has not applied; the migrations applied; and a replay of the
 //! projections from offset 0 in dependency order (0013 §7, A28).
 
+use std::fmt::Write as _;
+
 use anyhow::{Context, Result};
 use clap::Args;
 use scatter_log::header::CONFIG_PARTITION;
 use scatter_log_postgres::PgLog;
 
-use crate::common::{connect, farm_of, store};
+use crate::common::{connect, farm_in, store};
 
 /// `status` / `rebuild`.
 #[derive(Debug, Args)]
@@ -16,6 +18,14 @@ pub struct Target {
     /// The Postgres URL.
     #[arg(long, env = "TRIPLESPACE_DATABASE_URL")]
     pub database: String,
+}
+
+/// The farm, from the log and not from the views, which a rebuild that stopped leaves
+/// without one.
+async fn farm_of(log: &PgLog<tokio_postgres::Client>) -> Result<triplespace_projections::Farm> {
+    farm_in(log)
+        .await
+        .context("this database holds no instance (no `farm` record); run `instance create` first")
 }
 
 /// A partition as the registry describes it.
@@ -50,26 +60,35 @@ async fn partitions(client: &tokio_postgres::Client) -> Result<Vec<Partition>> {
 /// did when written: a deletion in a tenant's `log` meets the page its `pages` made, a
 /// tenant's edit over a mirrored entity meets the shared row as synced by then, and an
 /// upstream change after the edit fans out to the tenant's overlay, so an overlay's
-/// `first_seen` and `resolved_version` come out as live composition left them. Records one
-/// transaction appended to several partitions replay in the group's order, which lists a
-/// partition before those that depend on it: the instance `config`, the instance `log`
-/// (surrogates), mirrors, the instance's other partitions, then each tenant's. A tenant's
-/// entity sources come after its other partitions, as mirrors come after the instance's
-/// `log`: a load's start is in the tenant's `log`, and says that the entities it wrote are
-/// no rows of the activity table (0126 A64).
+/// `first_seen` and `resolved_version` come out as live composition left them.
+///
+/// Records one transaction appended to several partitions share an append time, and replay
+/// in the order the group lists the partitions: **a partition comes before those whose
+/// records depend on it** (0013 A131). The instance's come before every tenant's, and
+/// within each the order is what [`place`] says of the partitions' names. It never comes
+/// from a partition's ID, which is random.
 fn grouped(partitions: &[Partition]) -> Vec<Vec<u64>> {
-    fn rank(p: &Partition) -> (u8, &str, bool) {
-        match (&p.tenant, p.name.as_str()) {
-            (None, "config") => (0, "", false),
-            (None, "log") => (1, "", false),
-            (None, n) if n.starts_with("mirror/") => (2, "", false),
-            (None, _) => (3, "", false),
-            (Some(t), n) => (4, t.as_str(), n.starts_with("source/")),
-        }
-    }
     let mut ordered: Vec<&Partition> = partitions.iter().collect();
-    ordered.sort_by_key(|p| (rank(p), p.id));
+    ordered.sort_by_key(|p| (p.tenant.as_deref(), place(&p.name), p.name.as_str(), p.id));
     vec![ordered.into_iter().map(|p| p.id).collect()]
+}
+
+/// Where a partition of this name stands among those of its tenant, or of the instance, in
+/// [`grouped`]'s order: after every partition its records can depend on.
+fn place(name: &str) -> u8 {
+    match name.split('/').next().unwrap_or(name) {
+        // What every other record is read under.
+        "config" => 0,
+        // Who the other records name.
+        "actors" | "accounts" | "logins" => 1,
+        // The surrogate a keyed subject is written under, the deletion that frees the title
+        // a move takes, the start of the job a load's records were written by.
+        "log" => 2,
+        // What was loaded from elsewhere, which the tenant's own edits lie over.
+        "mirror" | "source" => 3,
+        // Entities, pages and files made here.
+        _ => 4,
+    }
 }
 
 /// A database URL alone.
@@ -164,10 +183,10 @@ pub async fn status(args: Target) -> Result<()> {
                 .join(", ")
         );
     }
-    let farm = farm_of(&client).await?;
-    let (store, pipeline) = store(&args.database, &farm)?;
     let parts = partitions(&client).await?;
     let log_store = PgLog::new(client);
+    let farm = farm_of(&log_store).await?;
+    let (store, pipeline) = store(&args.database, &farm)?;
     println!(
         "{:<18} {:<14} {:<24} {:>10} {:>10}  lags",
         "partition", "tenant", "graph", "head", "signed"
@@ -200,13 +219,91 @@ pub async fn status(args: Target) -> Result<()> {
     Ok(())
 }
 
-/// Replays every projection from offset 0, in replay order (03 §6.1).
+/// Replays every projection from offset 0, in replay order (03 §6.1). The views are
+/// emptied first, so a replay that stops leaves them short of the log, and the error says
+/// which partitions they lack and what to run (0013 A131).
 pub async fn rebuild(args: Target) -> Result<()> {
-    let farm = farm_of(&connect(&args.database).await?).await?;
-    for (id, records, rows) in rebuild_database(&args.database, &farm).await? {
+    let farm = farm_of(&PgLog::new(connect(&args.database).await?)).await?;
+    let done = match rebuild_database(&args.database, &farm).await {
+        Ok(done) => done,
+        Err(e) => {
+            let left = behind(&args.database, &farm).await.ok();
+            return Err(e.context(stopped(left.as_deref())));
+        }
+    };
+    for (id, records, rows) in done {
         println!("{id:#018x}: {records} records, {rows} rows");
     }
     Ok(())
+}
+
+/// The partitions some projection has not applied to their heads, as `(tenant, name)`, in
+/// replay order.
+async fn behind(
+    database: &str,
+    farm: &triplespace_projections::Farm,
+) -> Result<Vec<(Option<String>, String)>> {
+    let client = connect(database).await?;
+    let (store, pipeline) = store(database, farm)?;
+    let parts = partitions(&client).await?;
+    let log_store = PgLog::new(client);
+    let mut out = Vec::new();
+    for p in parts {
+        let lags = pipeline.lags(&store, &log_store, p.id).await?;
+        if lags.iter().any(|l| l.behind() > 0) {
+            out.push((p.tenant, p.name));
+        }
+    }
+    Ok(out)
+}
+
+/// What a rebuild that did not finish says of the state it left, and what to run (03 §6.1;
+/// 0013 A131): `behind` is [`behind`]'s answer, of which the first few tenants are named,
+/// or `None` when it could not be read.
+fn stopped(behind: Option<&[(Option<String>, String)]>) -> String {
+    const NAMED: usize = 5;
+    if behind.is_some_and(<[_]>::is_empty) {
+        // The views could not be emptied, or were all replayed and what follows failed.
+        return "the rebuild did not finish; the log is untouched, and no view is behind it, so \
+                the instance can be served as it is. Fix the cause this error names, and run \
+                `triplespace rebuild` again"
+            .to_string();
+    }
+    let mut said = "the rebuild did not finish; the log is untouched, and holds everything. The \
+                    views were emptied before the replay and hold only what was replayed before \
+                    it stopped: a tenant whose settings were not is answered 421 (Misdirected \
+                    Request), and one whose were lacks later pages, entities and accounts. Keep \
+                    the server stopped, fix the cause this error names, and run `triplespace \
+                    rebuild` again, which starts over from the log; `triplespace status` lists \
+                    how far each view stands"
+        .to_string();
+    let mut whose: Vec<(&Option<String>, Vec<String>)> = Vec::new();
+    for (tenant, name) in behind.unwrap_or_default() {
+        let name = format!("`{name}`");
+        match whose.last_mut() {
+            Some((t, names)) if *t == tenant => names.push(name),
+            _ => whose.push((tenant, vec![name])),
+        }
+    }
+    if !whose.is_empty() {
+        let named: Vec<String> = whose
+            .iter()
+            .take(NAMED)
+            .map(|(tenant, names)| {
+                let names = names.join(", ");
+                match tenant {
+                    Some(t) => format!("tenant `{t}`: {names}"),
+                    None => format!("the instance: {names}"),
+                }
+            })
+            .collect();
+        said.push_str(". Behind the log: ");
+        said.push_str(&named.join("; "));
+        if whose.len() > NAMED {
+            let _ = write!(said, "; and {} more tenants", whose.len() - NAMED);
+        }
+    }
+    said
 }
 
 /// Rebuilds every projection of the database at `database` from its log, in the replay
@@ -245,7 +342,7 @@ pub async fn rebuild_database(
 
 #[cfg(test)]
 mod tests {
-    use super::{Partition, grouped};
+    use super::{Partition, grouped, stopped};
 
     fn part(id: u64, tenant: Option<&str>, name: &str) -> Partition {
         Partition {
@@ -256,21 +353,73 @@ mod tests {
         }
     }
 
-    // 03 §6.1 (0013 A116): every partition in one group, listed in dependency order for
-    // records appended together: the instance's (config, log, mirrors, the rest), then each
-    // tenant's, its entity sources after its log, where a load's start is (0126 A64).
+    // 03 §6.1 (0013 A116, A131): every partition in one group, listed for records appended
+    // together so that a partition comes before those whose records depend on it: the
+    // instance's, then each tenant's, and in each the settings, the accounts, the log, what
+    // was loaded and what was made here. The IDs, which are random, decide nothing.
     #[test]
-    fn every_partition_replays_as_one_group() {
-        let parts = vec![
-            part(9, Some("lb"), "pages"),
-            part(4, Some("lb"), "source/mhc"),
-            part(5, None, "mirror/wikidata"),
-            part(7, Some("lb"), "log"),
-            part(2, None, "log"),
-            part(1, None, "config"),
-            part(8, Some("lb"), "config"),
-            part(3, Some("cu"), "local"),
+    fn every_partition_replays_as_one_group_in_dependency_order_whatever_the_ids() {
+        let expected = [
+            (None, "config"),
+            (None, "actors/commons"),
+            (None, "logins"),
+            (None, "log"),
+            (None, "log/commons"),
+            (None, "mirror/wikidata"),
+            (None, "files/commons"),
+            (None, "pages/commons"),
+            (Some("cu"), "config"),
+            (Some("cu"), "log"),
+            (Some("cu"), "local"),
+            (Some("lb"), "config"),
+            (Some("lb"), "accounts"),
+            (Some("lb"), "actors"),
+            (Some("lb"), "log"),
+            (Some("lb"), "source/mhc"),
+            (Some("lb"), "local"),
+            (Some("lb"), "pages"),
         ];
-        assert_eq!(grouped(&parts), vec![vec![1, 2, 5, 3, 7, 8, 9, 4]]);
+        let n = expected.len() as u64;
+        let rising: Vec<u64> = (1..=n).collect();
+        let falling: Vec<u64> = (1..=n).rev().collect();
+        // Every pair of partitions has its IDs in each order.
+        for ids in [rising, falling] {
+            let mut parts: Vec<Partition> = expected
+                .iter()
+                .zip(&ids)
+                .map(|((tenant, name), id)| part(*id, *tenant, name))
+                .collect();
+            parts.sort_by_key(|p| p.id);
+            assert_eq!(grouped(&parts), vec![ids]);
+        }
+    }
+
+    // 03 §6.1 (0013 A131): what a rebuild that stopped left, by tenant, a farm's many
+    // tenants cut short; and nothing about emptied views where none is behind.
+    #[test]
+    fn a_stopped_rebuild_names_what_is_behind() {
+        let part = |tenant: Option<&str>, name: &str| (tenant.map(str::to_string), name.into());
+        let mut behind = vec![
+            part(None, "log"),
+            part(Some("t0"), "config"),
+            part(Some("t0"), "pages"),
+        ];
+        let said = stopped(Some(&behind));
+        assert!(said.contains("were emptied"), "{said}");
+        assert!(
+            said.ends_with(". Behind the log: the instance: `log`; tenant `t0`: `config`, `pages`"),
+            "{said}"
+        );
+        for n in 1..=9 {
+            behind.push(part(Some(&format!("t{n}")), "log"));
+        }
+        let said = stopped(Some(&behind));
+        assert!(
+            said.ends_with("tenant `t3`: `log`; and 6 more tenants"),
+            "{said}"
+        );
+        let said = stopped(Some(&[]));
+        assert!(!said.contains("emptied"), "{said}");
+        assert!(stopped(None).contains("were emptied"));
     }
 }

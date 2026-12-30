@@ -2,7 +2,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use scatter_actors::issuer::IssuerRegistry;
 use scatter_log::body::Body;
 use scatter_log::cbor::Value;
@@ -17,9 +17,58 @@ use triplespace_projections::{Farm, PgBackend, milestone_pipeline};
 /// The farm a database serves (0046 §6; 0079 §4): the instance `config`'s `farm` record,
 /// which `instance create` writes and nothing changes.
 pub async fn farm_of(client: &Client) -> Result<Farm> {
-    triplespace_projections::tenants::farm(client)
+    if let Some(farm) = triplespace_projections::tenants::farm(client).await? {
+        return Ok(farm);
+    }
+    let config = scatter_log::header::CONFIG_PARTITION;
+    if scatter_log_postgres::registry::describe(client, config)
         .await?
-        .context("this database holds no instance (no `farm` record); run `instance create` first")
+        .is_some_and(|p| p.next_offset > 0)
+    {
+        bail!(
+            "the views hold no `farm` record, though this database's log is an instance's: a \
+             rebuild stopped before its end; run `triplespace rebuild`"
+        );
+    }
+    bail!("this database holds no instance (no `farm` record); run `instance create` first")
+}
+
+/// The farm as a log holds it: the newest `farm` record of the instance `config` partition.
+/// For what makes the views and so cannot read it from them: a restore, whose database has
+/// none yet, and a rebuild, which empties them before it replays anything, so that one run
+/// after another that stopped finds no farm there (03 §6.1; 0013 A131).
+pub async fn farm_in<S: scatter_log::store::LogStore>(log: &S) -> Result<Farm> {
+    use scatter_log::header::CONFIG_PARTITION;
+    let head = log
+        .head(CONFIG_PARTITION)
+        .await
+        .context("the instance config partition")?;
+    let mut farm = None;
+    for offset in 0..head.size {
+        let slot = log.read(CONFIG_PARTITION, offset).await?;
+        let Some(record) = slot.record() else {
+            continue;
+        };
+        // Its key is `farm`; the registry gives it the code `farm` too.
+        if !matches!(record.header().key.as_deref(), Some("farm" | "farm:farm")) {
+            continue;
+        }
+        if let Ok(Some(v)) = record.body().content().value() {
+            farm = Some(v.to_json()?);
+        }
+    }
+    let c = farm.context("the instance config partition holds no `farm` record")?;
+    let text = |k: &str| {
+        c.get(k)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .with_context(|| format!("the `farm` record's `{k}`"))
+    };
+    Ok(Farm {
+        slug: text("slug")?,
+        code: text("code")?,
+        base: text("base")?,
+    })
 }
 
 /// The attestor rules the command line's appends are judged by (01 §1.4; 0046 A15, A17).
