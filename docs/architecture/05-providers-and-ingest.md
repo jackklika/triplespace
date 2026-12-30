@@ -276,14 +276,15 @@ The operations that write identity links (`same-as`, `different-from`, `equivale
 
 ### 3.3 Import jobs
 
-*Sources: [0002](../decisions/0002-source-graphs-and-mass-ingest.md) §8.3; [0104](../decisions/0104-batches-and-the-job-runner.md) §1, §3, A17, A18, A19, A20.*
+*Sources: [0002](../decisions/0002-source-graphs-and-mass-ingest.md) §8.3; [0104](../decisions/0104-batches-and-the-job-runner.md) §1, §3, A17, A18, A19, A20; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A60.*
 
 Every ingest run is recorded as a **job** in the log: a job record keyed by a job ID the instance mints, with further records under the same key for its finish, failure or revert ([0011](../decisions/0011-logs.md) §6.3; [16](16-logs-feeds-and-notifications.md)). The job record holds:
 
 - the actor, which is always a subsidiary account, so the job's operator is known ([0024](../decisions/0024-subsidiary-accounts.md) §6; [07](07-actors-and-accounts.md)), except for an instance job such as a shallow-mirror fetch (§5.5), whose actor is the instance ([0040](../decisions/0040-instance-prerogatives.md) §2; [08](08-tenants-and-instances.md));
 - the source, and the source version (a dump date or snapshot manifest);
 - the adapter version;
-- the job's parameters.
+- the job's parameters;
+- why it is run, where its submitter said, as the record's comment part (0126 A60).
 
 Every entity change in the run points to its job. A revision, for data that never passed through MediaWiki, is the entity's change within a job.
 

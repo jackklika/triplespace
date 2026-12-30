@@ -33,7 +33,7 @@ owner = "triplespace-projections::activity"
 holds = ["content", "comment", "attestation", "name"]
 erase = { rederive = "activity" }
 hide = { flag = "moderation" }
-why = "A row per record: its summary, comment, actor and what it changed. An erasure writes the row again from the erased record with the erased parts' bits (`activity::apply_record`); a `read` ACL on the record sets its visibility bits (`moderation`), which every read applies. A change of the settings that lost its content stays as a change with no value (0126 A59)."
+why = "A row per record: its summary, comment, actor and what it changed. An erasure writes the row again from the erased record with the erased parts' bits (`activity::apply_record`); a `read` ACL on the record sets its visibility bits (`moderation`), which every read applies. The comment of a job's event is not copied here, since it is not public (09 §9.5; 0126 A60), and a change of the settings that lost its content stays as a change with no value (0126 A59)."
 
 [[table]]
 name = "site_stats"
@@ -417,10 +417,10 @@ why = "The keys of a mirror partition that no sync writes, each with the positio
 [[table]]
 name = "job"
 owner = "triplespace-projections::jobs"
-holds = ["content"]
+holds = ["content", "comment"]
 erase = { rederive = "jobs" }
 hide = "read-time"
-why = "A job's row, from its events in the log: who ran it and for whom, its source, mode, parameters, status and counts. The erase route takes the content of a job's event that carries rejected lines and of no other (03 §9.10; 0126 A32): replaying an erased job event closes its job as `erased`, with no counts, where the job is still running. A job's accounts reach an answer through the viewer, and its parameters without a hidden account's key (09 §9.9)."
+why = "A job's row, from its events in the log: who ran it and for whom, its source, mode, parameters, status and counts. Why it was run is among the parameters, from the comment of its start, or from the content of a start written before that. An erasure of a job's event writes the row again from the job's events (`jobs::erased`; 03 §9.10; 0126 A32, A60): without the reason where the comment went, with no source, graph or parameters where an older start's content went with it, and as `erased`, with no counts, where the event that closed the job lost its content. A job's accounts reach an answer through the viewer, its parameters without a hidden account's key (09 §9.9), and its reason only while the start's comment is not hidden."
 
 [[table]]
 name = "job_reject"

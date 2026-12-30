@@ -93,7 +93,7 @@ struct Columns {
 }
 
 /// The visibility bits of 0023 §5, as the Action API reads them.
-mod visibility {
+pub(crate) mod visibility {
     pub const CONTENT: i16 = 1;
     pub const COMMENT: i16 = 2;
     pub const USER: i16 = 4;
@@ -1415,6 +1415,21 @@ async fn previous_size(
     Ok(row.and_then(|r| r.get::<_, Option<i32>>(0)).unwrap_or(0))
 }
 
+/// A record's comment as the feed holds it. A job's event has none here: the comment of a
+/// job's start says why the job is run, which goes to the job's own actor and to holders
+/// of `ts-viewrejects`, from the job itself (0118 §6; 09 §9.5), and everything that shows
+/// this row shows its comment to everyone.
+///
+/// 0126 §2 (A60).
+fn shown_comment(record: &Record, columns: &Columns) -> Option<String> {
+    match columns.kind {
+        "job" => None,
+        // A log event whose content is erased no longer says whether it was a job's.
+        "erased" if record.header().payload_type == PAYLOAD_LOGEVENT => None,
+        _ => comment(record),
+    }
+}
+
 /// Applies one record: its row in `view.activity`.
 #[allow(clippy::too_many_lines)]
 pub(crate) async fn apply_record(cx: &PgCx, record: &Record) -> Result<Applied, String> {
@@ -1504,7 +1519,7 @@ pub(crate) async fn apply_record(cx: &PgCx, record: &Record) -> Result<Applied, 
                 &as_i64(attested.job)?,
                 &columns.summary_op,
                 &columns.summary_args,
-                &comment(record),
+                &shown_comment(record, &columns),
                 &attested.tags,
                 &columns.new,
                 &columns.size,

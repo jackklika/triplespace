@@ -3131,7 +3131,7 @@ fn the_registries_name_handlers_that_exist() {
 }
 
 /// A job's row: its status, whether it has counts, and how many rejected lines it shows.
-async fn job_row(db: &tokio_postgres::Client, job: i64) -> (String, bool, i64) {
+pub(super) async fn job_row(db: &tokio_postgres::Client, job: i64) -> (String, bool, i64) {
     let r = db
         .query_one(
             "SELECT j.status, j.counts IS NOT NULL,
@@ -3163,7 +3163,13 @@ pub(super) async fn job_event(db: &tokio_postgres::Client, job: i64, action: &st
 }
 
 /// Appends a job event to the tenant's `log` partition, as a job writes one.
-async fn job_event_as_it_was(app: &App, actor: &str, job: u64, action: &str, params: Value) {
+pub(super) async fn job_event_as_it_was(
+    app: &App,
+    actor: &str,
+    job: u64,
+    action: &str,
+    params: Value,
+) {
     use scatter_ingest::store::{IngestStore as _, Sequence};
     use scatter_projection::Backend as _;
     let store = app.store();

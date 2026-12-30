@@ -754,12 +754,14 @@ mod run {
         Ok(())
     }
 
-    /// A job's tables: the rejected lines of an event that lost its content go, and a job
-    /// it closed stays closed with no counts (0126 A32, A33).
+    /// A job's tables, where an event of a job lost its content or its comment: the job's
+    /// rows are written again from its events. The rejected lines of an event that lost its
+    /// content go, and a job it closed stays closed with no counts (0126 A32, A33); why
+    /// a job was run goes with its start's comment (0126 A60).
     pub(super) async fn jobs(cx: &PgCx, e: &Erasure<'_>, _: &mut Changed) -> Result<(), String> {
         for record in &e.targets {
             if record.header().payload_type == PAYLOAD_LOGEVENT
-                && record.body().content().is_erased()
+                && (record.body().content().is_erased() || record.body().comment().is_erased())
             {
                 crate::jobs::erased(cx, e.tenant, record).await?;
             }
@@ -1422,11 +1424,11 @@ pub(crate) mod tests {
     // crate above this one is among them, for the entry point to call.
     #[test]
     fn an_erasure_calls_the_handlers_whose_entries_hold_what_went() {
-        // A comment: the tables that keep one, which are the activity's and a file
-        // version's.
+        // A comment: the tables that keep one, which are the activity's, a file version's
+        // and, for the summary its start record's comment says (0126 A60), a job's.
         let comment = erasure(vec![target(PAYLOAD_CHANGESET, Some("Q1"), &[COMMENT])]);
         assert!(comment.took(Part::Comment) && !comment.took(Part::Content));
-        assert_eq!(names(&comment), ["activity", "files"]);
+        assert_eq!(names(&comment), ["activity", "jobs", "files"]);
         // An attestation, which an actor's name is kept for: a post's row holds one.
         let who = erasure(vec![target(PAYLOAD_CHANGESET, Some("Q1"), &[ATTESTATION])]);
         assert!(who.took(Part::Attestation) && who.took(Part::Name));

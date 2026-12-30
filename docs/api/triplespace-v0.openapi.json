@@ -7565,7 +7565,7 @@
                         },
                         "also": {
                           "type": "array",
-                          "description": "The other records the erasure reached, each with the parts it lost. Where the revision was a file's first version and lost its comment: the record that created the description page in the same request (`comment`, and `text` where the upload gave none and the page has a later revision), with its text in `kept` where that is the page's latest revision. Where a `config` record lost its content: each `settings/change` event of the tenant's `log` that quoted the value (`content`, and `comment` where the record lost the same one), with its `partition`.",
+                          "description": "The other records the erasure reached, each with the parts it lost. Where the revision was a file's first version and lost its comment: the record that created the description page in the same request (`comment`, and `text` where the upload gave none and the page has a later revision), with its text in `kept` where that is the page's latest revision. Where a `config` record lost its content: each `settings/change` event of the tenant's `log` that quoted the value (`content`, and `comment` where the record lost the same one), with its `partition`. Where a job's start written before the comment part held the job's reason lost its comment: that same record, for its `content`.",
                           "items": {
                             "type": "object",
                             "properties": {

@@ -201,9 +201,10 @@ pub struct Erased {
     pub parts: Vec<String>,
     /// What the views were brought to.
     pub rederived: Rederived,
-    /// The records that lost parts with a target: the creation of a description page whose
-    /// first upload was erased (0126 A29), and the events of the log that quote an erased
-    /// setting (0126 A59).
+    /// The records that lost parts with a target, or parts of a target that none named:
+    /// the creation of a description page whose first upload was erased (0126 A29), the
+    /// events of the log that quote an erased setting (0126 A59), and the content of a
+    /// job's start that holds the reason its comment holds today (0126 A60).
     pub also: Vec<Also>,
 }
 
@@ -680,6 +681,9 @@ pub async fn erase(
         Some(log) => setting_events(cx, partition, log, &erase.offsets(), &parts).await?,
         None => Vec::new(),
     };
+    if info.name == "log" && parts.contains(&COMMENT) {
+        also.extend(reasons_in_content(cx, partition, &erase.offsets(), &parts).await?);
+    }
     let targets: Vec<(u64, Vec<usize>)> = erase
         .offsets()
         .into_iter()
@@ -900,6 +904,43 @@ async fn setting_events(
             kept: Vec::new(),
         })
         .collect())
+}
+
+/// The starts among `offsets` of a `log` partition that hold in their content the reason
+/// their job's submitter gave, as every start written before the reason was the comment
+/// part does: an erasure of the comment, which is where the words are today, takes that
+/// content as well, by an `erase` record of its own (0118 §6). The content is one part, so
+/// the job's source, graph, mode and other parameters go with the reason, and the job is
+/// shown without them.
+///
+/// 0126 §2 (A60).
+async fn reasons_in_content(
+    cx: &PgCx,
+    partition: u64,
+    offsets: &[u64],
+    parts: &[usize],
+) -> Result<Vec<Also>, EraseError> {
+    let mut out = Vec::new();
+    if parts.contains(&CONTENT) {
+        return Ok(out);
+    }
+    for &offset in offsets {
+        let slot = scatter_log_postgres::log::read(cx, partition, offset)
+            .await
+            .map_err(store_error)?;
+        if slot
+            .record()
+            .is_some_and(triplespace_projections::jobs::reason_in_content)
+        {
+            out.push(Also {
+                partition,
+                offset,
+                parts: vec!["content"],
+                kept: Vec::new(),
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// The creation records whose comment is the comment of a first upload among `offsets`

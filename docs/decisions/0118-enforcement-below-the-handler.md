@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-08
-- **Updated:** 2026-12-28 (A34)
+- **Updated:** 2026-12-29 (A35)
 - **Author:** James Hare / Claude Fable
 - **Uses:** [0016](0016-permissions-and-access-control.md), [0023](0023-moderation.md), [0104](0104-batches-and-the-job-runner.md)
 
@@ -450,5 +450,14 @@ Replaced text: 09 §9.5 said nothing of older rows; A32's Summary said that a ro
 - **Source:** Direct: James, design discussion of 2026-12-28
 - **Change:** extends §8
 - **Summary:** A tenant's own `read` restriction is a confidential restriction for the dumps as any other is (A25, call 3): making a tenant private withdraws every dump taken before it, and making it public again brings none back, so the tenant has no dump until the next is written. James confirmed it when the permission battery, which had expected a private tenant's dumps to be served again on its return, was changed to expect this: someone may make a tenant private in order to scrub private information that was there, and a dump from before must not bring it back. He adds that the log's integrity is to be preserved through it, which is how it is built and is now said: a withdrawal stops a dump's files being served and deletes them and touches nothing of the log; the restriction is a record appended to the log, the records it hides stay, and what is scrubbed meanwhile goes by an erasure, after which the root, the headers and every checkpoint still verify (01 §5.1). Chapter text: 09 §9.7.
+
+Replaced text: none.
+
+### A35. The feed holds no comment of a job's event
+
+- **Date:** 2026-12-29
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-29; unconfirmed
+- **Change:** amends §6; extends A32
+- **Summary:** The row of a job's event in `view.activity` holds no comment, whoever asks for it. Since 0126 A60 the comment of a job's start record says why the job is run, the summary or the reason its submitter gave, which A5 gives to the job's own actor and to holders of `ts-viewrejects` with the job's other parameters; every reader of the row shows its comment to everyone who may read the event. The reason is read from the job, as before. A moderator who hides the comment of the start's event hides it there too, from everyone, the job's actor included: a hidden comment is withheld wherever it is shown. Changed: 09 §9.5; 16 §2.2.
 
 Replaced text: none.

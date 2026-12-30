@@ -30,7 +30,7 @@ name = "job_queue"
 holds = ["content", "comment"]
 erase = { expires = "the job's end" }
 hide = { expires = "the job's end" }
-why = "A queued or running job: its parameters, which carry the summary its records will have, and the file uploaded with it. Both are copies of what the job writes as records, kept until the job finishes, fails or is cancelled, when the row is deleted. An erasure in the tenant empties the file of every job, claimed or not, in its unit of work, so that no run writes from it afterwards (`triplespace_projections::jobs::take_files`; 0126 A38, A48); the summary stays until the job ends, as the job's start record holds it too."
+why = "A queued or running job: its parameters, which carry the summary its records will have, and the file uploaded with it. Both are copies of what the job writes as records, kept until the job finishes, fails or is cancelled, when the row is deleted. An erasure in the tenant empties the file of every job of the tenant, claimed or not, in its unit of work, so that no later run writes from it (`triplespace_projections::jobs::take_files`; 0126 A38, A48). An erasure of the comment of the job's start, which is that summary, takes it from the row too (`jobs::erased`; 0126 A60)."
 
 [[table]]
 name = "repo_cursor"

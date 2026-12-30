@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use scatter_log::body::Body;
 use scatter_log::cbor::Value;
 use scatter_log::store::Draft;
-use scatter_wikibase_changeset::{JobHeader, MatchKey};
+use scatter_wikibase_changeset::{JobHeader, MatchKey, Mode};
 use serde::{Deserialize, Serialize};
 
 use crate::IngestError;
@@ -29,6 +29,21 @@ pub const LOAD_LOCK_WAIT: std::time::Duration = std::time::Duration::from_mins(1
 /// The action of the event that carries a job's first rejected lines, apart from its
 /// finish, so that an erasure can take the lines and leave the finish (0126 A32).
 pub const REJECTED_LINES: &str = "rejected-lines";
+
+/// The job line's parameter in which a submitter says why a job is run: a revert's and a
+/// Nuke's `reason`, any other's `summary`. The start record holds it as its comment part
+/// and not among its parameters, so that an erasure of an act's comment takes it (01
+/// §5.1); `triplespace-projections` shows it with the job's parameters, under this name.
+///
+/// 0126 §2 (A60).
+fn why(mode: Option<Mode>) -> &'static str {
+    match mode {
+        Some(Mode::Revert | Mode::Nuke) => "reason",
+        None | Some(Mode::Upsert | Mode::Snapshot | Mode::Adopt | Mode::Import | Mode::Batch) => {
+            "summary"
+        }
+    }
+}
 
 /// How many rejects a job records for its page (0010 §9).
 pub const REJECTS_KEPT: usize = 100;
@@ -138,7 +153,8 @@ impl Job {
     }
 
     /// Appends the start record under a job ID minted earlier: the runner's, minted at
-    /// submission so that the job has an ID while it waits (0104 §4).
+    /// submission so that the job has an ID while it waits (0104 §4). Why the job is run,
+    /// where its submitter said ([`why`]), is the record's comment part.
     #[allow(clippy::too_many_arguments)]
     pub async fn start_as<S: IngestStore>(
         store: &S,
@@ -173,10 +189,16 @@ impl Job {
         if let Some(a) = &header.adapter_version {
             params.insert("adapter".into(), a.clone().into());
         }
-        if !header.params.is_empty() {
+        let mut args = header.params.clone();
+        let field = why(header.mode);
+        let comment = match args.get(field) {
+            Some(serde_json::Value::String(_)) => args.remove(field),
+            _ => None,
+        };
+        if !args.is_empty() {
             params.insert(
                 "args".into(),
-                serde_json::Value::Object(header.params.clone().into_iter().collect()),
+                serde_json::Value::Object(args.into_iter().collect()),
             );
         }
         let mut job = Self {
@@ -195,7 +217,15 @@ impl Job {
             job.written.insert(p, job.header.graph.clone());
         }
         let draft = job
-            .event(store, cx, "start", serde_json::Value::Object(params), now)
+            .event_for(
+                store,
+                cx,
+                id,
+                "start",
+                serde_json::Value::Object(params),
+                comment.as_ref().and_then(serde_json::Value::as_str),
+                now,
+            )
             .await?;
         let (record, _) =
             append_projected(store, pipeline, cx, log_partition, draft, Budget::NONE).await?;
@@ -212,12 +242,13 @@ impl Job {
         params: serde_json::Value,
         now: u64,
     ) -> Result<Draft, IngestError> {
-        self.event_for(store, cx, self.id, action, params, now)
+        self.event_for(store, cx, self.id, action, params, None, now)
             .await
     }
 
     /// A `job/{action}` event draft about job `target`, keyed by its ID, under this
-    /// job's attestation.
+    /// job's attestation, with `comment` as its comment part.
+    #[allow(clippy::too_many_arguments)]
     async fn event_for<S: IngestStore>(
         &self,
         store: &S,
@@ -225,6 +256,7 @@ impl Job {
         target: u64,
         action: &str,
         params: serde_json::Value,
+        comment: Option<&str>,
         now: u64,
     ) -> Result<Draft, IngestError> {
         let logid = store.next_id(cx, &self.tenant, &Sequence::Log).await?;
@@ -242,7 +274,7 @@ impl Job {
             page_id: None,
             body: Body::core(
                 &Value::from_json(&content),
-                &Value::Null,
+                &comment.map_or(Value::Null, Value::text),
                 &self.attestation.with_job(None).to_value(),
             )
             .map_err(|e| e.to_string())?,
@@ -433,6 +465,7 @@ impl Job {
                     id,
                     "interrupt",
                     serde_json::json!({"by": self.id}),
+                    None,
                     now,
                 )
                 .await?;

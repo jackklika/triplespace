@@ -470,9 +470,10 @@ async fn steps_two_to_five_project_and_rebuild() {
         (1, Some(2))
     );
     assert_eq!(job7.get::<_, String>(10), "local:1");
+    // The summary is the comment of the job's start record (0126 A60).
     assert_eq!(
         job7.get::<_, String>(11),
-        r#"{"follow": true, "subset": "all"}"#
+        r#"{"follow": true, "subset": "all", "summary": "test edit"}"#
     );
     assert_eq!(
         sorted(&client, "SELECT line::text || '|' || coalesce(match_key, '') || '|' || reason FROM view.job_reject WHERE job_id = 7").await,

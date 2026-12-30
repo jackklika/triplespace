@@ -62,10 +62,9 @@
 //! the erasure does, a suggestion list that L1 kept among them (0126 A56), and an `ETag`
 //! from before it answers `304` in no process (0126 A55).
 //!
-//! Two findings are asserted where they are measured, so that closing one fails its
-//! test, both in `a_record_a_job_wrote_is_erased_from_every_store`: an imported author's
-//! name, which `list=users` still serves by the surrogate's key (0126 Q12), and a job's
-//! reason (0126 Q13).
+//! One finding is asserted where it is measured, so that closing it fails its test, in
+//! `a_record_a_job_wrote_is_erased_from_every_store`: an imported author's name, which
+//! `list=users` still serves by the surrogate's key (0126 Q12).
 //!
 //! Not looked for: an attestation's actor key, which the actor's own rows hold as well,
 //! so it is no marker; the comparison with a rebuild covers it
@@ -2192,8 +2191,8 @@ const NOT_SERVED: &[(&str, &str)] = &[
     ),
     (
         JOB_SUMMARY,
-        "a job's parameters go to the same readers, and the feed's row of a job's event \
-         holds its counts alone (0118 A5, A32)",
+        "a job's reason goes to the same readers, and the feed's row of a job's event holds \
+         its counts and no comment (0118 A5, A32, A35)",
     ),
 ];
 
@@ -2405,8 +2404,8 @@ const JOB: &[&str] = &[
     JOB_SUMMARY,
 ];
 
-/// What the erasure of the job's page and of its rejected lines is meant to leave, by the
-/// rules of 03 §9.10: the column, the marker and the rule. Checked both ways
+/// What the erasure of the job's page, its rejected lines and its reason is meant to leave,
+/// by the rules of 03 §9.10: the column, the marker and the rule. Checked both ways
 /// ([`gone_but`]), so the day one of them is taken this list has to lose it.
 const JOB_KEPT: &[(&str, &str, &str)] = &[
     (
@@ -2422,18 +2421,6 @@ const JOB_KEPT: &[(&str, &str, &str)] = &[
         JOB_AUTHOR,
         "the row of the same surrogate (0126 Q12)",
     ),
-    (
-        "log.record.body",
-        JOB_SUMMARY,
-        "the reason a job's submitter gave is a parameter of its start event, which stands: \
-         no job event but the rejected lines' loses more than its comment (03 §9.10; 0126 \
-         A29, A32). Whether the reason should be erasable is 0126 Q13",
-    ),
-    (
-        "view.job.params",
-        JOB_SUMMARY,
-        "the job's row, from the same event (0126 Q13)",
-    ),
 ];
 
 /// 0126 §3; 03 §9.11 steps 1 to 4, a record planted through a job: an import that the
@@ -2441,12 +2428,12 @@ const JOB_KEPT: &[(&str, &str, &str)] = &[
 /// and author are markers, rejects a page whose title is one, and holds its submitter's
 /// reason. While the job waits, the markers are in its row of the queue and nowhere else
 /// (0126 A37). Once it has run, the row is gone and the search of the stores sees each of
-/// them. The erasure of the page whole and of the content of the job's rejected lines
-/// leaves them in no column of any table, in no answer and under no tag the erasure did
-/// not queue, but for what the rules of 03 §9.10 keep, which is named: the imported
-/// author's name in its surrogate's record, which `list=users` still serves by the
-/// surrogate's key (0126 Q12), and the submitter's reason in the job's start, each held to
-/// that one record of the log.
+/// them. The erasure of the page whole, of the content of the job's rejected lines and of
+/// the comment of its start, which is the submitter's reason (0126 A60), leaves them in no
+/// column of any table, in no answer and under no tag the erasure did not queue, but for
+/// what the rules of 03 §9.10 keep, which is named: the imported author's name in its
+/// surrogate's record, held to that one record of the log, which `list=users` still serves
+/// by the surrogate's key (0126 Q12).
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::too_many_lines)]
 async fn a_record_a_job_wrote_is_erased_from_every_store() {
@@ -2614,11 +2601,17 @@ async fn a_record_a_job_wrote_is_erased_from_every_store() {
         assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
         assert_eq!(r.body["code"], code, "{}", r.body);
     }
-    gone_but(&database, JOB, JOB_KEPT, "when the erasure answers").await;
-    // The log is one column: of its records, the surrogate's alone holds the name, and
-    // the job's start alone the reason.
-    assert_eq!(records_holding(&db, JOB_AUTHOR).await, [surrogate]);
+    // The reason is the comment of the job's start, and goes as any act's comment does.
     assert_eq!(records_holding(&db, JOB_SUMMARY).await, [start]);
+    erase_at(
+        &mut b.alice,
+        &format!("/record/{}/{}", start.0, start.1),
+        body(None, &at),
+    )
+    .await;
+    gone_but(&database, JOB, JOB_KEPT, "when the erasure answers").await;
+    // The log is one column: of its records, the surrogate's alone holds the name.
+    assert_eq!(records_holding(&db, JOB_AUTHOR).await, [surrogate]);
     // And the name is served: `list=users`, asked by the surrogate's key with no
     // credential, answers with the raw value (0126 Q12). A known leak, held both ways:
     // the day the name leaves, this fails and the list of what is kept loses it.
@@ -2662,20 +2655,19 @@ async fn a_record_a_job_wrote_is_erased_from_every_store() {
     );
     gone_but(&database, JOB, JOB_KEPT, "after the worker ran").await;
     assert_eq!(records_holding(&db, JOB_AUTHOR).await, [surrogate]);
-    assert_eq!(records_holding(&db, JOB_SUMMARY).await, [start]);
     let u = anon.api(&by_key).await;
     assert_eq!(
         u["query"]["users"][0]["name"],
         format!("imported>{JOB_AUTHOR}"),
         "after the worker ran: {u}"
     );
-    // The job's page no longer quotes the line; its counts and its reason stand.
+    // The job's page quotes neither the line nor the reason; its counts stand.
     let own = b.alice.rest("GET", &format!("/jobs/{job}"), None).await;
     assert_eq!(own.status, StatusCode::OK, "{}", own.body);
     assert_eq!(own.body["counts"]["rejected"], 1, "{}", own.body);
     let own = own.body.to_string();
     assert!(
-        !own.contains(JOB_REJECTED) && own.contains(JOB_SUMMARY),
+        !own.contains(JOB_REJECTED) && !own.contains(JOB_SUMMARY),
         "{own}"
     );
 }

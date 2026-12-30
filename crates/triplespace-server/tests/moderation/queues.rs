@@ -1,10 +1,12 @@
-//! What an erasure takes from the queues, the followers' rows and the log's events (01 §5;
-//! 03 §9.9, §9.10; 0126 A57 to A59). The battery (`battery.rs`) erases once the worker has
-//! caught up, so what waits in a queue at that moment is held here.
+//! What an erasure takes from the queues, the followers' rows, the jobs and the log's
+//! events (01 §5; 03 §9.9, §9.10; 0126 A57 to A60). The battery (`battery.rs`) erases once
+//! the worker has caught up, so what waits in a queue at that moment is held here.
 
 use scatter_projection::Backend as _;
 
-use super::erasure::{drain, erase, rebuilds_alike, record_of};
+use super::erasure::{
+    drain, erase, job_event, job_event_as_it_was, job_row, rebuilds_alike, record_of,
+};
 use super::*;
 
 /// The report projection's waiting rows of the tenant, as `(key, attempts)`.
@@ -445,6 +447,273 @@ async fn an_erased_setting_is_in_no_event_of_the_log() {
         before,
         "a rebuild derives the same"
     );
+}
+
+/// What a reader without `ts-viewrejects` asks the outputs that show a log event.
+const EVENT_READS: &[&str] = &[
+    "/w/api.php?action=query&list=logevents&lelimit=50&leprop=ids%7Ctitle%7Ctype%7Cuser%7Cuserid\
+     %7Ctimestamp%7Ccomment%7Cparsedcomment%7Cdetails%7Ctags&format=json",
+    "/w/api.php?action=query&list=recentchanges&rclimit=50&rctype=edit%7Cnew%7Clog&rcprop=ids\
+     %7Ctitle%7Cuser%7Ccomment%7Cparsedcomment%7Cloginfo%7Ctags&format=json",
+    "/w/api.php?action=query&list=usercontribs&ucuser=Alice&uclimit=50&ucprop=ids%7Ctitle\
+     %7Ccomment%7Cparsedcomment&format=json",
+    "/w/rest.php/triplespace/v0/activity?limit=50",
+    "/w/rest.php/triplespace/v0/jobs",
+];
+
+/// 0126 §2 (A60); 0118 §6 (A5); 09 §9.5; 01 §5.1: the reason a job's submitter gave is the
+/// comment part of the job's start record, and no parameter of it. It is shown where it
+/// was: to the job's own actor and to a holder of `ts-viewrejects`, on the job's page, and
+/// in no output that shows other events' comments, to a reader with no account or with
+/// one. Erasing the event's comment takes it from the log, the job's row and the row the
+/// runner would run the job from again, and the job's status and counts stand.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn a_jobs_reason_goes_with_the_comment_of_its_start() {
+    use triplespace_api_ingest::jobs;
+    const WHY: &str = "Zzjobreason";
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice) = instance("jobreason").await;
+    grant(&app, "Alice", "suppress").await;
+    let mut carol = account(&alice.router, "Carol", "carol-secret-1234").await;
+    let mut anon = Client {
+        router: alice.router.clone(),
+        cookie: None,
+    };
+    let at = alice.csrf().await;
+    let db = direct(&database).await;
+    marker::set_setting(&database, "import.sync_pages", "1").await;
+    let page =
+        |title: &str| export_page(title, 4, "2021-03-04T05:06:07Z", "Someone", None, "Text.");
+    let xml = export_of(&[page("Project:One"), page("Project:Two")]);
+    let r = import_file_with(&mut alice, &at, &[("summary", WHY)], &xml).await;
+    let job = r["job"]["id"].as_u64().unwrap_or_else(|| panic!("{r}"));
+    let ran = Box::pin(jobs::run_once(
+        app.store(),
+        app.pipeline(),
+        &jobs::Runner::new("reason"),
+        triplespace_cli::common::now,
+    ))
+    .await
+    .expect("the pass")
+    .expect("a job waited");
+    assert_eq!((ran.job_id, ran.error), (job, None));
+    drain(&database).await;
+    let job_id = i64::try_from(job).unwrap();
+    let start = job_event(&db, job_id, "start").await;
+    let slot = scatter_log_postgres::log::read(&db, start.0, start.1)
+        .await
+        .unwrap();
+    let record = slot.record().unwrap();
+    assert_eq!(
+        record.body().comment().value().unwrap(),
+        Some(scatter_log::cbor::Value::text(WHY)),
+        "the start's comment"
+    );
+    assert!(!format!("{:?}", record.body().content()).contains(WHY));
+    // The columns of the store: the record, and the job's row.
+    common::held_only(
+        &database,
+        &[WHY],
+        &["log.record.body", "view.job.params"],
+        "once the job ran",
+    )
+    .await;
+
+    // Who is shown it.
+    let own = alice.rest("GET", &format!("/jobs/{job}"), None).await;
+    assert_eq!(own.body["params"]["summary"], WHY, "{}", own.body);
+    for reader in [&mut anon, &mut carol] {
+        let page = reader.rest("GET", &format!("/jobs/{job}"), None).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        assert!(!page.body.to_string().contains(WHY), "{}", page.body);
+        for uri in EVENT_READS {
+            let r = reader.send("GET", uri, None, None, &[]).await;
+            assert_eq!(r.status, StatusCode::OK, "{uri}: {}", r.body);
+            assert!(!r.body.to_string().contains(WHY), "{uri}: {}", r.body);
+        }
+        // The `log` partition is no reader's (01 §1.4), so no record of it is served.
+        let r = reader
+            .rest("GET", &format!("/record/{}/{}", start.0, start.1), None)
+            .await;
+        assert!(!r.status.is_success(), "{}", r.body);
+        assert!(!r.body.to_string().contains(WHY), "{}", r.body);
+    }
+    // Nor do the lists show it to those who may read it: the job's page does.
+    for uri in EVENT_READS.iter().filter(|u| !u.ends_with("/jobs")) {
+        let r = alice.send("GET", uri, None, None, &[]).await;
+        assert!(!r.body.to_string().contains(WHY), "{uri}: {}", r.body);
+    }
+    // A moderator hides the event's comment: the job's page withholds it from everyone, as
+    // the log does another event's.
+    let logid: i64 = db
+        .query_one(
+            "SELECT logid FROM view.activity WHERE tenant = $1 AND log_type = 'job'
+                AND log_action = 'start' AND target_id = $2",
+            &[&TENANT, &job.to_string()],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    for (hide, shown) in [("hide", Value::Null), ("show", json!(WHY))] {
+        let r = alice
+            .api_post(&format!(
+                "action=revisiondelete&type=logging&ids={logid}&{hide}=comment&token={}",
+                enc(&at)
+            ))
+            .await;
+        assert_eq!(r["revisiondelete"]["status"], "Success", "{r}");
+        let own = alice.rest("GET", &format!("/jobs/{job}"), None).await;
+        assert_eq!(own.body["params"]["summary"], shown, "{}", own.body);
+        let list = alice.rest("GET", "/jobs", None).await;
+        assert_eq!(
+            list.body.to_string().contains(WHY),
+            hide == "show",
+            "{}",
+            list.body
+        );
+    }
+    let r = import_file_with(&mut alice, &at, &[("summary", "Beside")], &xml).await;
+    assert!(r["job"]["id"].as_u64().is_some(), "{r}");
+
+    // The job's row of the queue, as it stands while the job runs.
+    db.execute(
+        "INSERT INTO ops.job_queue (tenant, job_id, partition, kind, params, actor_key)
+         SELECT tenant, $2, partition, kind, jsonb_build_object('summary', $3::text), actor_key
+         FROM ops.job_queue WHERE tenant = $1 LIMIT 1",
+        &[&TENANT, &job_id, &WHY],
+    )
+    .await
+    .unwrap();
+    let status = job_row(&db, job_id).await;
+    let r = erase(
+        &mut alice,
+        start,
+        json!({"reason": "privacy", "authority": "ticket:1", "token": at}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["erased"]["parts"], json!(["comment"]), "{}", r.body);
+    common::held_only(&database, &[WHY], &[], "when the erasure answers").await;
+    assert_eq!(job_row(&db, job_id).await, status);
+    db.execute("DELETE FROM ops.job_queue WHERE job_id = $1", &[&job_id])
+        .await
+        .unwrap();
+    let own = alice.rest("GET", &format!("/jobs/{job}"), None).await;
+    assert_eq!(own.body["status"], "finished", "{}", own.body);
+    assert_eq!(
+        own.body["params"],
+        json!({"history": "full"}),
+        "{}",
+        own.body
+    );
+    // The start's content is an act's, and stands.
+    let r = erase(
+        &mut alice,
+        start,
+        json!({"reason": "privacy", "authority": "ticket:1", "parts": ["content"], "token": at}),
+    )
+    .await;
+    assert_eq!(r.body["code"], "ts-erase-act", "{}", r.body);
+    let before = log_rows(&database).await;
+    rebuilds_alike(&database).await;
+    assert_eq!(log_rows(&database).await, before);
+    assert_eq!(job_row(&db, job_id).await, status);
+}
+
+/// 0126 §2 (A60): a start written before the reason was its comment holds it in its
+/// content, among the job's parameters. Erasing the event's comment takes that content
+/// too, by an `erase` record of its own, and says so: the job stands with its status and
+/// counts, and without its source and parameters, as a rebuild derives it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_that_holds_the_reason_in_its_content_loses_it() {
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice) = instance("oldjobreason").await;
+    grant(&app, "Alice", "suppress").await;
+    let at = alice.csrf().await;
+    let db = direct(&database).await;
+    let actor: String = db
+        .query_one(
+            "SELECT actor_key FROM view.actor WHERE tenant = $1 AND name = 'Alice'",
+            &[&TENANT],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    for (job, mode, field) in [
+        (9_100_000_u64, "import", "summary"),
+        (9_100_001, "nuke", "reason"),
+    ] {
+        job_event_as_it_was(
+            &app,
+            &actor,
+            job,
+            "start",
+            json!({"source": "upload", "graph": "pages", "mode": mode,
+                   "args": {field: "Zzoldreason", "target": "Zzkept"}}),
+        )
+        .await;
+        job_event_as_it_was(
+            &app,
+            &actor,
+            job,
+            "finish",
+            json!({"counts": {"created": 3}}),
+        )
+        .await;
+        let id = i64::try_from(job).unwrap();
+        let own = alice.rest("GET", &format!("/jobs/{job}"), None).await;
+        assert_eq!(own.body["params"][field], "Zzoldreason", "{}", own.body);
+        let status = job_row(&db, id).await;
+        let start = job_event(&db, id, "start").await;
+        let r = erase(
+            &mut alice,
+            start,
+            json!({"reason": "privacy", "authority": "ticket:1", "token": at}),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        assert_eq!(r.body["erased"]["parts"], json!(["comment"]), "{}", r.body);
+        assert_eq!(
+            r.body["erased"]["also"],
+            json!([{"offset": start.1, "parts": ["content"]}]),
+            "{}",
+            r.body
+        );
+        common::held_only(&database, &["Zzoldreason"], &[], "after the erasure").await;
+        assert_eq!(job_row(&db, id).await, status);
+        let own = alice.rest("GET", &format!("/jobs/{job}"), None).await;
+        assert_eq!(own.body["status"], "finished", "{}", own.body);
+        assert_eq!(own.body["params"], json!({}), "{}", own.body);
+        assert_eq!(own.body["counts"]["created"], 3, "{}", own.body);
+    }
+    let jobs = |c: tokio_postgres::Client| async move {
+        c.query(
+            "SELECT row_to_json(j)::text FROM view.job j WHERE tenant = $1 ORDER BY job_id",
+            &[&TENANT],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get::<_, String>(0))
+        .collect::<Vec<_>>()
+    };
+    let before = (
+        jobs(direct(&database).await).await,
+        log_rows(&database).await,
+    );
+    rebuilds_alike(&database).await;
+    let after = (
+        jobs(direct(&database).await).await,
+        log_rows(&database).await,
+    );
+    assert_eq!(after, before, "a rebuild derives the same");
 }
 
 /// The rejects a follower's row holds, as text.

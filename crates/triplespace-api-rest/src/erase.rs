@@ -297,9 +297,10 @@ pub async fn post(
         },
     });
     // The creation record of a first upload's page, which lost its comment with the
-    // version's, and its text where that was the comment (0126 A29, A35, A36); and the
-    // events of the log that quoted an erased setting, each named with its partition, which
-    // is not the target's (0126 A59).
+    // version's, and its text where that was the comment (0126 A29, A35, A36); the events
+    // of the log that quoted an erased setting, each named with its partition, which is not
+    // the target's (0126 A59); and a job's start, which lost its content with its comment
+    // where that gave the reason (0126 A60).
     if !erased.also.is_empty() {
         body["erased"]["also"] = erased
             .also
