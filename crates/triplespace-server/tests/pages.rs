@@ -1725,7 +1725,7 @@ async fn pages_on_the_site(site: Router, project: &str) {
     assert!(history.body.contains("aria-current=\"page\">History</a>"));
 
     // Each history row links to its diff (19 §3.8); the diff walks along the history.
-    let marker = "href=\"/wiki/Project:Home?diff=";
+    let marker = "href=\"/wiki/librarybase:Home?diff=";
     let diff_links: Vec<String> = history
         .body
         .match_indices(marker)

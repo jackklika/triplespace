@@ -8,7 +8,7 @@
       "cache-control": "private, no-cache",
       "content-length": "254",
       "content-type": "application/json; charset=utf-8",
-      "date": "Sun, 06 Dec 2026 05:50:33 GMT",
+      "date": "Wed, 30 Dec 2026 05:47:04 GMT",
       "etag": "\"3b6c324b8fc028cd312f959bb84282c0\"",
       "vary": "Accept, Accept-Language"
     },
@@ -46,7 +46,7 @@
       "cache-control": "private, no-cache",
       "content-length": "356",
       "content-type": "application/json; charset=utf-8",
-      "date": "Sun, 06 Dec 2026 05:50:33 GMT",
+      "date": "Wed, 30 Dec 2026 05:47:04 GMT",
       "etag": "\"02fefb3cb24dbbf1fa3c2496eb4746d8\"",
       "vary": "Accept, Accept-Language"
     },
@@ -95,10 +95,10 @@
     "status": 200,
     "headers": {
       "cache-control": "private, no-cache",
-      "content-length": "90696",
+      "content-length": "90834",
       "content-type": "application/json; charset=utf-8",
-      "date": "Sun, 06 Dec 2026 05:50:33 GMT",
-      "etag": "\"90baa23ddf8267196e9d389e9b55b53e\"",
+      "date": "Wed, 30 Dec 2026 05:47:04 GMT",
+      "etag": "\"233bc8caa5c4b026b163cc0f9044ea9e\"",
       "vary": "Accept, Accept-Language"
     },
     "json": {
@@ -109,11 +109,11 @@
             "local"
           ],
           "articlepath": "/wiki/$1",
-          "base": "https://librarybase.org/wiki/Project:Home",
+          "base": "https://librarybase.org/wiki/librarybase:Home",
           "case": "first-letter",
           "centralidlookupprovider": "local",
           "dbtype": "postgres",
-          "dbversion": "16.15 (Ubuntu 16.15-0ubuntu0.24.04.1)",
+          "dbversion": "18.7 (Homebrew)",
           "fallback": [],
           "generator": "MediaWiki 1.43.9 (Triplespace 0.1.0)",
           "imagelimits": {
@@ -146,8 +146,9 @@
             "PMID": false,
             "RFC": false
           },
-          "mainpage": "Project:Home",
+          "mainpage": "librarybase:Home",
           "maxarticlesize": 2097152,
+          "maxuploadsize": 104857600,
           "misermode": false,
           "phpversion": "0",
           "readonly": false,
@@ -164,10 +165,10 @@
             "4": 250,
             "5": 300
           },
-          "time": "2026-12-06T05:50:33Z",
+          "time": "2026-12-30T05:47:04Z",
           "timeoffset": 0,
           "timezone": "UTC",
-          "uploadsenabled": false,
+          "uploadsenabled": true,
           "variantarticlepath": false,
           "wikibase-conceptbaseuri": "https://librarybase.org/entity/",
           "wikibase-propertytypes": {
@@ -606,9 +607,12 @@
           "api_version": "0.7.0",
           "at_farm": true,
           "build": {
-            "commit": "5f1174934cf8c8bcf11ab1613cef52248a55b350",
+            "commit": "78f6aa63c4a69f7dcdc2c9fdb0c738df79780822",
             "modified": true,
             "version": "0.1.0"
+          },
+          "cache": {
+            "backend": "none"
           },
           "capabilities": [
             "wbgetentities",
@@ -639,6 +643,7 @@
             "block",
             "delete",
             "rollback",
+            "revisiondelete",
             "nuke",
             "notifications",
             "watchlist",
@@ -661,7 +666,7 @@
             "history": true
           },
           "farm": "scatter",
-          "farm_code": "t74dwq4rtya7qmxyjuh76sacac",
+          "farm_code": "ugmkv2xkojyijapjra75vqhady",
           "grants": [
             "basic",
             "highvolume",
@@ -675,9 +680,13 @@
             "protect",
             "blockusers",
             "viewdeleted",
+            "uploadfile",
+            "uploadeditmovefile",
             "editmywatchlist",
             "ts-jobs"
           ],
+          "hash_mismatches": 0,
+          "hash_mismatches_by_type": {},
           "import": {
             "max_upload": 104857600,
             "sync_pages": 100
@@ -686,7 +695,7 @@
           "interface": {
             "messages": {}
           },
-          "issuer": "vggm3v67hqrvlfkv55fcnvlyhg",
+          "issuer": "ayfel7gr244x5ohmsvuds2qm33",
           "login": [],
           "namespace_names": [
             {
@@ -3372,10 +3381,10 @@
     "status": 200,
     "headers": {
       "cache-control": "private, no-cache",
-      "content-length": "3327",
+      "content-length": "3487",
       "content-type": "application/json; charset=utf-8",
-      "date": "Sun, 06 Dec 2026 05:50:33 GMT",
-      "etag": "\"6e4e26fe51b57c49ce021ccd0ce5139a\"",
+      "date": "Wed, 30 Dec 2026 05:47:04 GMT",
+      "etag": "\"08b022028e3b703c2ab6c3f63ae89863\"",
       "vary": "Accept, Accept-Language"
     },
     "json": {
@@ -3606,6 +3615,7 @@
               "ts-link",
               "ts-linkproperty",
               "ts-primary",
+              "ts-requestcredential",
               "ts-retain",
               "ts-revertjob",
               "ts-runjob",
@@ -3629,6 +3639,20 @@
           {
             "name": "read-all",
             "rights": []
+          },
+          {
+            "name": "credential-staff",
+            "rights": [
+              "ts-requestcredential"
+            ]
+          },
+          {
+            "name": "credential-issuer",
+            "rights": [
+              "reupload",
+              "reupload-own",
+              "upload"
+            ]
           }
         ]
       }
@@ -3643,15 +3667,15 @@
       "cache-control": "private, no-cache",
       "content-length": "93",
       "content-type": "application/json; charset=utf-8",
-      "date": "Sun, 06 Dec 2026 05:50:33 GMT",
-      "etag": "\"dcaf9204a6597e6d3ad1b811cdc4194a\"",
+      "date": "Wed, 30 Dec 2026 05:47:04 GMT",
+      "etag": "\"4c339635757d8c9e0261a308a92feb67\"",
       "vary": "Accept, Accept-Language"
     },
     "json": {
       "batchcomplete": true,
       "query": {
         "tokens": {
-          "csrftoken": "zpVj6FTm6gFE0EQJrTXtvQvClw7O00SW+\\"
+          "csrftoken": "S-FySsDUV7StlB9CbkfUBcuF3-mchpuV+\\"
         }
       }
     }
@@ -3663,10 +3687,10 @@
     "status": 200,
     "headers": {
       "cache-control": "private, no-cache",
-      "content-length": "3171",
+      "content-length": "3194",
       "content-type": "application/json; charset=utf-8",
-      "date": "Sun, 06 Dec 2026 05:50:33 GMT",
-      "etag": "\"7fd0466f95128aeb5a0ff6f2a5bbe956\"",
+      "date": "Wed, 30 Dec 2026 05:47:04 GMT",
+      "etag": "\"34cd30c1fc8656f3c51c199ad6bf8bf1\"",
       "vary": "Accept, Accept-Language"
     },
     "json": {
@@ -3674,7 +3698,7 @@
       "query": {
         "notifications": {
           "alert": {
-            "continue": "1796536175|11",
+            "continue": "1798609592|13",
             "count": "7",
             "list": [
               {
@@ -3683,21 +3707,21 @@
                   "name": "Bob"
                 },
                 "category": "ts-reply",
-                "id": 11,
+                "id": 13,
                 "revid": 248274,
                 "section": "alert",
                 "timestamp": {
-                  "mw": "20261206054935",
-                  "unix": "1796536175",
-                  "utciso8601": "2026-12-06T05:49:35Z",
-                  "utcmw": "20261206054935",
-                  "utcunix": "1796536175"
+                  "mw": "20261230054632",
+                  "unix": "1798609592",
+                  "utciso8601": "2026-12-30T05:46:32Z",
+                  "utcmw": "20261230054632",
+                  "utcunix": "1798609592"
                 },
                 "title": {
-                  "full": "Thread:2026-12-06/Is five a city?",
+                  "full": "Thread:2026-12-30/Is five a city?",
                   "namespace": "Thread",
                   "namespace-key": 214,
-                  "text": "2026-12-06/Is five a city?"
+                  "text": "2026-12-30/Is five a city?"
                 },
                 "ts-params": null,
                 "ts-reason": "reply",
@@ -3713,14 +3737,14 @@
               }
             ],
             "rawcount": 7,
-            "seenTime": "2026-12-06T05:50:28Z"
+            "seenTime": "2026-12-30T05:47:01Z"
           },
           "count": "7",
           "message": {
             "count": "0",
             "list": [],
             "rawcount": 0,
-            "seenTime": "2026-12-06T05:50:28Z"
+            "seenTime": "2026-12-30T05:47:01Z"
           },
           "rawcount": 7
         },
@@ -3844,6 +3868,7 @@
             "ts-link",
             "ts-linkproperty",
             "ts-primary",
+            "ts-requestcredential",
             "ts-retain",
             "ts-revertjob",
             "ts-runjob",
@@ -3876,7 +3901,7 @@
       "cache-control": "private, no-cache",
       "content-length": "57",
       "content-type": "application/json; charset=utf-8",
-      "date": "Sun, 06 Dec 2026 05:50:33 GMT",
+      "date": "Wed, 30 Dec 2026 05:47:04 GMT",
       "etag": "\"7d2e80cb2e677e36ba0d82df92df964f\"",
       "vary": "Accept, Accept-Language"
     },
@@ -3898,7 +3923,7 @@
       "cache-control": "private, no-cache",
       "content-length": "193",
       "content-type": "application/json; charset=utf-8",
-      "date": "Sun, 06 Dec 2026 05:50:33 GMT",
+      "date": "Wed, 30 Dec 2026 05:47:04 GMT",
       "etag": "\"bc2d7cf79d1bbbc2940e44c79c4d114c\"",
       "vary": "Accept, Accept-Language"
     },
@@ -3928,10 +3953,10 @@
     "status": 200,
     "headers": {
       "cache-control": "private, no-cache",
-      "content-length": "12030",
+      "content-length": "13524",
       "content-type": "application/json; charset=utf-8",
-      "date": "Sun, 06 Dec 2026 05:50:33 GMT",
-      "etag": "\"bdc6bc5da0edf522e996409322bb4a5a\"",
+      "date": "Wed, 30 Dec 2026 05:47:04 GMT",
+      "etag": "\"6ffb1412c371147e552f95be20857826\"",
       "vary": "Accept, Accept-Language"
     },
     "json": {
@@ -3943,7 +3968,7 @@
           "origin": "tenant",
           "record": {
             "offset": 10,
-            "partition": "0x9a3d7929e03a4248"
+            "partition": "0xc6278301bfab6687"
           },
           "value": true
         },
@@ -4002,7 +4027,7 @@
           "origin": "tenant",
           "record": {
             "offset": 8,
-            "partition": "0x9a3d7929e03a4248"
+            "partition": "0xc6278301bfab6687"
           },
           "value": 10
         },
@@ -4011,7 +4036,7 @@
           "origin": "tenant",
           "record": {
             "offset": 9,
-            "partition": "0x9a3d7929e03a4248"
+            "partition": "0xc6278301bfab6687"
           },
           "value": 14
         },
@@ -4034,6 +4059,76 @@
           "origin": "registry",
           "value": null
         },
+        "credentials.property.achievement": {
+          "can_change": true,
+          "origin": "registry",
+          "value": ""
+        },
+        "credentials.property.awarded": {
+          "can_change": true,
+          "origin": "registry",
+          "value": ""
+        },
+        "credentials.property.credential": {
+          "can_change": true,
+          "origin": "registry",
+          "value": ""
+        },
+        "credentials.property.criteria": {
+          "can_change": true,
+          "origin": "registry",
+          "value": ""
+        },
+        "credentials.property.expires": {
+          "can_change": true,
+          "origin": "registry",
+          "value": ""
+        },
+        "credentials.property.name-source": {
+          "can_change": true,
+          "origin": "registry",
+          "value": ""
+        },
+        "credentials.property.recipient": {
+          "can_change": true,
+          "origin": "registry",
+          "value": ""
+        },
+        "credentials.property.recipient-name": {
+          "can_change": true,
+          "origin": "registry",
+          "value": ""
+        },
+        "credentials.property.request": {
+          "can_change": true,
+          "origin": "registry",
+          "value": ""
+        },
+        "credentials.property.revocation-reason": {
+          "can_change": true,
+          "origin": "registry",
+          "value": ""
+        },
+        "credentials.property.revoked": {
+          "can_change": true,
+          "origin": "registry",
+          "value": ""
+        },
+        "credentials.registry": {
+          "can_change": true,
+          "origin": "registry",
+          "value": false
+        },
+        "credentials.require_link": {
+          "can_change": true,
+          "origin": "registry",
+          "value": "wikimedia-central"
+        },
+        "credentials.status_validity": {
+          "can_change": true,
+          "origin": "registry",
+          "value": "P1Y"
+        },
         "discussion.share": {
           "can_change": true,
           "origin": "registry",
@@ -4044,7 +4139,7 @@
           "instance_default": 14,
           "origin": "instance",
           "record": {
-            "offset": 203,
+            "offset": 226,
             "partition": "0x0000000000000000"
           },
           "value": 14
@@ -4073,6 +4168,11 @@
           "can_change": true,
           "origin": "registry",
           "value": null
+        },
+        "erasure.reasons": {
+          "can_change": true,
+          "origin": "registry",
+          "value": []
         },
         "export.from_namespaces": {
           "can_change": true,
@@ -4258,6 +4358,16 @@
           "can_change": true,
           "origin": "registry",
           "value": "keep"
+        },
+        "integrity.anchor_interval": {
+          "can_change": true,
+          "origin": "registry",
+          "value": "PT1H"
+        },
+        "integrity.anchors": {
+          "can_change": true,
+          "origin": "registry",
+          "value": []
         },
         "integrity.witness_partitions": {
           "can_change": true,
@@ -4558,6 +4668,11 @@
           "origin": "registry",
           "value": false
         },
+        "signing.reservation_ttl": {
+          "can_change": true,
+          "origin": "registry",
+          "value": "PT48H"
+        },
         "site.icon": {
           "can_change": true,
           "origin": "registry",
@@ -4712,7 +4827,7 @@
           "locked": true,
           "origin": "locked",
           "record": {
-            "offset": 204,
+            "offset": 227,
             "partition": "0x0000000000000000"
           },
           "value": 5
@@ -4762,10 +4877,10 @@
     "status": 200,
     "headers": {
       "cache-control": "private, no-cache",
-      "content-length": "65409",
+      "content-length": "74195",
       "content-type": "application/json; charset=utf-8",
-      "date": "Sun, 06 Dec 2026 05:50:33 GMT",
-      "etag": "\"0bf769aa463c16125b43cb4c0a5765b1\"",
+      "date": "Wed, 30 Dec 2026 05:47:04 GMT",
+      "etag": "\"614b35f8b23511d7ffc34b977a9be187\"",
       "vary": "Accept, Accept-Language"
     },
     "json": {
@@ -5049,6 +5164,186 @@
         },
         {
           "bound": "tenant",
+          "default": "",
+          "group": "entities",
+          "help": "ts-setting-credentials-property-achievement-help",
+          "key": "credentials.property.achievement",
+          "label": "ts-setting-credentials-property-achievement",
+          "meaning": "The property that holds the achievement an award is of ([25](25-credential-registries.md) §3)",
+          "scope": "tenant",
+          "source": "[0122](../decisions/0122-credential-registries.md) §11",
+          "type": "string",
+          "values": "a property ID of this tenant, or empty"
+        },
+        {
+          "bound": "tenant",
+          "default": "",
+          "group": "entities",
+          "help": "ts-setting-credentials-property-awarded-help",
+          "key": "credentials.property.awarded",
+          "label": "ts-setting-credentials-property-awarded",
+          "meaning": "The property that holds when an award was made ([25](25-credential-registries.md) §3)",
+          "scope": "tenant",
+          "source": "[0122](../decisions/0122-credential-registries.md) §11",
+          "type": "string",
+          "values": "a property ID of this tenant, or empty"
+        },
+        {
+          "bound": "tenant",
+          "default": "",
+          "group": "entities",
+          "help": "ts-setting-credentials-property-credential-help",
+          "key": "credentials.property.credential",
+          "label": "ts-setting-credentials-property-credential",
+          "meaning": "The property that holds an award's signed Open Badges document ([25](25-credential-registries.md) §3)",
+          "scope": "tenant",
+          "source": "[0122](../decisions/0122-credential-registries.md) §11",
+          "type": "string",
+          "values": "a property ID of this tenant, or empty"
+        },
+        {
+          "bound": "tenant",
+          "default": "",
+          "group": "entities",
+          "help": "ts-setting-credentials-property-criteria-help",
+          "key": "credentials.property.criteria",
+          "label": "ts-setting-credentials-property-criteria",
+          "meaning": "The property that holds what earning an achievement requires ([25](25-credential-registries.md) §3)",
+          "scope": "tenant",
+          "source": "[0122](../decisions/0122-credential-registries.md) §11",
+          "type": "string",
+          "values": "a property ID of this tenant, or empty"
+        },
+        {
+          "bound": "tenant",
+          "default": "",
+          "group": "entities",
+          "help": "ts-setting-credentials-property-expires-help",
+          "key": "credentials.property.expires",
+          "label": "ts-setting-credentials-property-expires",
+          "meaning": "The property that holds when an award lapses ([25](25-credential-registries.md) §3)",
+          "scope": "tenant",
+          "source": "[0122](../decisions/0122-credential-registries.md) §11",
+          "type": "string",
+          "values": "a property ID of this tenant, or empty"
+        },
+        {
+          "bound": "tenant",
+          "default": "",
+          "group": "entities",
+          "help": "ts-setting-credentials-property-name-source-help",
+          "key": "credentials.property.name-source",
+          "label": "ts-setting-credentials-property-name-source",
+          "meaning": "The property that qualifies an award's recipient name with where the name came from, a login issuer or `self` ([25](25-credential-registries.md) §3)",
+          "scope": "tenant",
+          "source": "[0122](../decisions/0122-credential-registries.md) §11, A16",
+          "type": "string",
+          "values": "a property ID of this tenant, or empty"
+        },
+        {
+          "bound": "tenant",
+          "default": "",
+          "group": "entities",
+          "help": "ts-setting-credentials-property-recipient-help",
+          "key": "credentials.property.recipient",
+          "label": "ts-setting-credentials-property-recipient",
+          "meaning": "The property that holds the holder's account IRI on an award ([25](25-credential-registries.md) §3)",
+          "scope": "tenant",
+          "source": "[0122](../decisions/0122-credential-registries.md) §11",
+          "type": "string",
+          "values": "a property ID of this tenant, or empty"
+        },
+        {
+          "bound": "tenant",
+          "default": "",
+          "group": "entities",
+          "help": "ts-setting-credentials-property-recipient-name-help",
+          "key": "credentials.property.recipient-name",
+          "label": "ts-setting-credentials-property-recipient-name",
+          "meaning": "The property that holds the name an award shows, with its issuer ([25](25-credential-registries.md) §3)",
+          "scope": "tenant",
+          "source": "[0122](../decisions/0122-credential-registries.md) §11",
+          "type": "string",
+          "values": "a property ID of this tenant, or empty"
+        },
+        {
+          "bound": "tenant",
+          "default": "",
+          "group": "entities",
+          "help": "ts-setting-credentials-property-request-help",
+          "key": "credentials.property.request",
+          "label": "ts-setting-credentials-property-request",
+          "meaning": "The property that holds the request an award carries out ([25](25-credential-registries.md) §3)",
+          "scope": "tenant",
+          "source": "[0122](../decisions/0122-credential-registries.md) §11",
+          "type": "string",
+          "values": "a property ID of this tenant, or empty"
+        },
+        {
+          "bound": "tenant",
+          "default": "",
+          "group": "entities",
+          "help": "ts-setting-credentials-property-revocation-reason-help",
+          "key": "credentials.property.revocation-reason",
+          "label": "ts-setting-credentials-property-revocation-reason",
+          "meaning": "The property that qualifies an award's revocation with its reason ([25](25-credential-registries.md) §3)",
+          "scope": "tenant",
+          "source": "[0122](../decisions/0122-credential-registries.md) §11, A16",
+          "type": "string",
+          "values": "a property ID of this tenant, or empty"
+        },
+        {
+          "bound": "tenant",
+          "default": "",
+          "group": "entities",
+          "help": "ts-setting-credentials-property-revoked-help",
+          "key": "credentials.property.revoked",
+          "label": "ts-setting-credentials-property-revoked",
+          "meaning": "The property that holds when an award was revoked ([25](25-credential-registries.md) §3)",
+          "scope": "tenant",
+          "source": "[0122](../decisions/0122-credential-registries.md) §11",
+          "type": "string",
+          "values": "a property ID of this tenant, or empty"
+        },
+        {
+          "bound": "tenant",
+          "default": false,
+          "group": "entities",
+          "help": "ts-setting-credentials-registry-help",
+          "key": "credentials.registry",
+          "label": "ts-setting-credentials-registry",
+          "meaning": "Whether this tenant is a credential registry: user pages rendered from data, the award routes and `Special:AwardCredential` served, and the issuer's checks on credential entities ([25](25-credential-registries.md) §1)",
+          "scope": "tenant",
+          "source": "[0122](../decisions/0122-credential-registries.md) §11",
+          "type": "boolean"
+        },
+        {
+          "bound": "tenant",
+          "default": "wikimedia-central",
+          "group": "entities",
+          "help": "ts-setting-credentials-require_link-help",
+          "key": "credentials.require_link",
+          "label": "ts-setting-credentials-require_link",
+          "meaning": "The issuer a holder must have a linked account of before an award, by which an award request names the holder ([25](25-credential-registries.md) §2.1)",
+          "scope": "tenant",
+          "source": "[0122](../decisions/0122-credential-registries.md) §11",
+          "type": "string",
+          "values": "an issuer code, or `none`"
+        },
+        {
+          "bound": "tenant",
+          "default": "P1Y",
+          "group": "entities",
+          "help": "ts-setting-credentials-status_validity-help",
+          "key": "credentials.status_validity",
+          "label": "ts-setting-credentials-status_validity",
+          "meaning": "How long a signed status list is valid after an issuer signs it; issuers sign each list again once a quarter of it has passed, and after every revocation ([25](25-credential-registries.md) §5.1)",
+          "scope": "tenant",
+          "source": "[0122](../decisions/0122-credential-registries.md) §10, §11",
+          "type": "duration"
+        },
+        {
+          "bound": "tenant",
           "default_text": "on under `discussion.cross_tenant = read-only`",
           "group": "discussion",
           "help": "ts-setting-discussion-share-help",
@@ -5148,6 +5443,20 @@
           "scope_note": "`site`; the instance record is the policy's",
           "source": "[0070](../decisions/0070-shallow-entity-mirroring.md) §6; [0082](../decisions/0082-source-form-and-the-shared-view.md) §6, A2",
           "type": "language-list"
+        },
+        {
+          "bound": "tenant",
+          "default": [],
+          "default_text": "empty",
+          "group": "moderation",
+          "help": "ts-setting-erasure-reasons-help",
+          "key": "erasure.reasons",
+          "label": "ts-setting-erasure-reasons",
+          "meaning": "Reason classes an `erase` record may name besides `legal`, `privacy`, `upstream` and `operational` ([01](01-log-and-records.md) §5.1)",
+          "scope": "tenant",
+          "source": "[0006](../decisions/0006-log-integrity-and-erasure.md) A53",
+          "type": "string-list",
+          "values": "reason class names"
         },
         {
           "bound": "tenant",
@@ -5339,7 +5648,7 @@
         {
           "bound": "tenant",
           "by_rule": true,
-          "default_text": "—",
+          "default_text": "100 MB",
           "group": "files",
           "help": "ts-setting-files-max_size-help",
           "key": "files.max_size",
@@ -5660,8 +5969,35 @@
           "label": "ts-setting-ingest-hash_mismatch",
           "meaning": "Whether a snak or reference hash that differs from upstream's is kept or aborts the job",
           "scope": "tenant",
-          "source": "[0006](../decisions/0006-log-integrity-and-erasure.md) §2",
+          "scope_note": "`site`, per job: the instance record for a registry provider's sync, the tenant's for its entity sources' syncs and its adoption",
+          "source": "[0006](../decisions/0006-log-integrity-and-erasure.md) §2, A48",
           "type": "choice"
+        },
+        {
+          "bound": "tenant",
+          "default": "PT1H",
+          "group": "exchange",
+          "help": "ts-setting-integrity-anchor_interval-help",
+          "key": "integrity.anchor_interval",
+          "label": "ts-setting-integrity-anchor_interval",
+          "meaning": "How far apart the rounds are in which the tenant's newest checkpoints and new segment manifests are submitted to its anchors ([01](01-log-and-records.md) §4.4)",
+          "scope": "tenant",
+          "source": "[0123](../decisions/0123-anchors-and-beacons.md) §2, §8",
+          "type": "duration"
+        },
+        {
+          "bound": "tenant",
+          "default": [],
+          "default_text": "empty",
+          "group": "exchange",
+          "help": "ts-setting-integrity-anchors-help",
+          "key": "integrity.anchors",
+          "label": "ts-setting-integrity-anchors",
+          "meaning": "Services that give evidence of when the tenant's checkpoints existed, and the beacons its records carry ([01](01-log-and-records.md) §4.4, §4.5); empty, the instance calls none",
+          "scope": "tenant",
+          "source": "[0123](../decisions/0123-anchors-and-beacons.md) §1, §8",
+          "type": "json",
+          "values": "list of anchors, each a name, a kind and what the kind needs: for `opentimestamps`, `calendars` and `headers`"
         },
         {
           "bound": "tenant",
@@ -6471,10 +6807,23 @@
           "help": "ts-setting-signing-require_for_bot-help",
           "key": "signing.require_for_bot",
           "label": "ts-setting-signing-require_for_bot",
-          "meaning": "Require a client signature for the `bot` group",
+          "meaning": "Require a client signature on a subsidiary's entity writes ([07](07-actors-and-accounts.md) §5.4)",
           "scope": "tenant",
           "source": "[0024](../decisions/0024-subsidiary-accounts.md) §4",
           "type": "boolean"
+        },
+        {
+          "bound": "tenant",
+          "default": "PT48H",
+          "default_text": "48 hours",
+          "group": "accounts",
+          "help": "ts-setting-signing-reservation_ttl-help",
+          "key": "signing.reservation_ttl",
+          "label": "ts-setting-signing-reservation_ttl",
+          "meaning": "How long an entity ID reserved for a signed create is held before it lapses ([07](07-actors-and-accounts.md) §5.4)",
+          "scope": "tenant",
+          "source": "[0024](../decisions/0024-subsidiary-accounts.md) §4",
+          "type": "duration"
         },
         {
           "bound": "tenant",

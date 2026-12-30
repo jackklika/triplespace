@@ -522,7 +522,7 @@ async fn the_web_tier_and_the_embedded_site_serve_the_same_pages() {
     let page = get(&web, "/wiki/Project:Home", None).await;
     assert!(
         page.body
-            .contains("<title>Project:Home – librarybase</title>"),
+            .contains("<title>librarybase:Home – librarybase</title>"),
         "{}",
         page.body
     );

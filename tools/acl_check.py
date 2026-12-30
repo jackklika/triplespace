@@ -2271,7 +2271,7 @@ def moves(x):
     must("the old title is a redirect", anon.api(action="query", prop="info", titles="Project:Movable"), "redirect")
     must("the subpage moved", anon.api(action="query", prop="info", titles="Project:Moved/Sub"), "pageid")
     must("the move is logged under the old title",
-         anon.api(action="query", list="logevents", letype="move", lelimit=5), "Project:Movable")
+         anon.api(action="query", list="logevents", letype="move", lelimit=5), "librarybase:Movable")
     # The group moves the confidential page; its old title stays absent for outsiders
     # when no redirect is left, and the move event is theirs alone.
     c = x.carol  # in board, and a sysop: the page's edit protection admits her

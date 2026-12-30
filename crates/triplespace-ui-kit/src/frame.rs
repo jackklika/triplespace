@@ -251,6 +251,9 @@ pub struct Chrome<'a> {
     /// The wiki's own namespaces, which `<body>`'s namespace class reads before the
     /// registry's (10 §1.3 rule 4).
     pub own_namespaces: &'a [triplespace_client::OwnNamespace],
+    /// The wiki's names for the registry's namespaces, which a title is written under
+    /// (10 §3.5), so that the namespace class reads `librarybase:Home` as Project's.
+    pub namespace_names: &'a [triplespace_client::NamespaceName],
 }
 
 /// The bell (19 §6.2).
@@ -630,7 +633,11 @@ pub fn model(
         m.dir(),
         page.returnto.as_deref(),
         page.action,
-        chrome.own_namespaces,
+        &crate::titles::table_from(
+            chrome.own_namespaces,
+            chrome.namespace_names,
+            chrome.sitename,
+        ),
     );
     // A retired palette among the reader's choices reads as what replaced it (0094 §4).
     let resolved = crate::appearance::resolve(chrome.prefs);
@@ -728,11 +735,11 @@ fn body_class(
     dir: &str,
     title: Option<&str>,
     action: Option<&str>,
-    own: &[triplespace_client::OwnNamespace],
+    table: &scatter_titles::Namespaces,
 ) -> String {
     let mut c = vec!["mediawiki".to_string(), dir.to_string()];
     if let Some(title) = title.filter(|t| !t.is_empty()) {
-        let (id, _) = crate::titles::namespace_of(title, own);
+        let (id, _) = crate::titles::namespace_of(title, table);
         c.push(format!("ns-{id}"));
         c.push(
             match id {
@@ -851,6 +858,7 @@ mod tests {
             notifications: None,
             rights: &[],
             own_namespaces: &[],
+            namespace_names: &[],
         }
     }
 
@@ -1098,15 +1106,25 @@ mod tests {
     #[test]
     fn body_classes() {
         assert_eq!(
-            body_class("rtl", Some("Special:Search/x y"), None, &[]),
+            body_class(
+                "rtl",
+                Some("Special:Search/x y"),
+                None,
+                scatter_titles::Namespaces::embedded()
+            ),
             "mediawiki rtl ns--1 ns-special page-Special_Search_x_y rootpage-Special_Search skin-plain action-view"
         );
         assert_eq!(
-            body_class("ltr", Some("Talk:Main Page"), Some("edit"), &[]),
+            body_class(
+                "ltr",
+                Some("Talk:Main Page"),
+                Some("edit"),
+                scatter_titles::Namespaces::embedded()
+            ),
             "mediawiki ltr ns-1 ns-talk page-Talk_Main_Page rootpage-Talk_Main_Page skin-plain action-edit"
         );
         assert_eq!(
-            body_class("ltr", None, None, &[]),
+            body_class("ltr", None, None, scatter_titles::Namespaces::embedded()),
             "mediawiki ltr skin-plain action-view"
         );
         assert_eq!(escape_class("1 a.b-c"), "a_b-c");

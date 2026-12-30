@@ -417,7 +417,7 @@ async fn a_hidden_text_is_hidden_at_the_moves_that_kept_it() {
         let log = c.api("action=query&list=logevents&letype=move").await;
         let event = &log["query"]["logevents"][0];
         assert_eq!(
-            event["params"]["ts-from-title"], "Project:Moving",
+            event["params"]["ts-from-title"], "Library Base:Moving",
             "{who}: {log}"
         );
         assert!(event.get("actionhidden").is_none(), "{who}: {log}");
@@ -441,7 +441,7 @@ async fn a_hidden_text_is_hidden_at_the_moves_that_kept_it() {
         .clone();
     assert_eq!(row["visibility"], json!(["content", "suppressed"]), "{row}");
     assert_eq!(
-        row["log"]["params"]["ts-from-title"], "Project:Moving",
+        row["log"]["params"]["ts-from-title"], "Library Base:Moving",
         "{row}"
     );
 

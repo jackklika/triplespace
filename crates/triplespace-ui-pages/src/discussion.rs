@@ -154,10 +154,11 @@ pub fn may_be_discussion(title: &str, site: &SiteInfo) -> bool {
 pub fn subject_of(talk: &str, site: &SiteInfo) -> Option<String> {
     if let Some((id, rest)) = prefix_number(talk, site) {
         let subject = scatter_titles::subject_number(id)?;
-        let name = match site.own_namespaces.iter().find(|n| n.id == subject) {
-            Some(n) => n.canonical.clone(),
-            None => Namespaces::embedded().get(subject)?.canonical.clone(),
-        };
+        // Under the wiki's name for the subject's namespace, as every title is written
+        // (10 §3.5; 0008 A61).
+        let table = titles::table(site);
+        let n = table.get(subject)?;
+        let name = n.name.clone().unwrap_or_else(|| n.canonical.clone());
         return Some(if name.is_empty() {
             rest
         } else {
@@ -803,7 +804,7 @@ fn talk_tabs_at(
     vec![
         Tab::new(
             m,
-            &triplespace_ui_kit::titles::nstab_key(subject, &site.own_namespaces),
+            &triplespace_ui_kit::titles::nstab_key(subject, &titles::table(site)),
             "ts-tab-subject",
             format!("/wiki/{}", title_url(subject)),
         ),
@@ -1610,7 +1611,10 @@ mod tests {
             assert!(!may_be_discussion(other, &site), "{other}");
         }
         assert_eq!(subject_of("Diskussion:Foo", &site).as_deref(), Some("Foo"));
-        assert_eq!(subject_of("BD:Alice", &site).as_deref(), Some("User:Alice"));
+        assert_eq!(
+            subject_of("BD:Alice", &site).as_deref(),
+            Some("Benutzer:Alice")
+        );
         assert_eq!(subject_of("RD:Brot", &site).as_deref(), Some("Rezept:Brot"));
         assert_eq!(subject_of("Benutzer:Alice", &site), None);
         // A wiki that says nothing of the name does not read it.

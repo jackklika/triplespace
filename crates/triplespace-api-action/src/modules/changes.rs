@@ -396,7 +396,7 @@ async fn run(
     let mut targets_seen: Vec<(Option<i16>, Option<String>)> = Vec::new();
     for r in &page.rows {
         let Some((holder, watches, x)) = &holding else {
-            rows.push(mw_row(ctx, &site.namespaces, r, &props, module.name()));
+            rows.push(mw_row(ctx, &site.named, r, &props, module.name()));
             continue;
         };
         // Without `wlallrev`, a page shows its newest change only, as MediaWiki's does
@@ -406,7 +406,7 @@ async fn run(
             continue;
         }
         targets_seen.push(key);
-        let mut row = mw_row(ctx, &site.namespaces, r, &props, "recentchanges");
+        let mut row = mw_row(ctx, &site.named, r, &props, "recentchanges");
         if let Value::Object(m) = &mut row {
             m.remove("rcid");
             if props.iter().any(|p| p == "notificationtimestamp") {

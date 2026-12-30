@@ -293,6 +293,35 @@ impl TenantNames {
             .clone()
     }
 
+    /// [`Self::namespaces`] with each namespace under the name the tenant writes it by
+    /// (10 §3.5; 0008 A61): Project under the site's name, or the name a `namespace`
+    /// record fixes, with the aliases the tenant reads. A title an answer shows is
+    /// prefixed from this table; one that is stored or matched as a key (a move's
+    /// `ts-from-title`) is prefixed from [`Self::namespaces`], whose names a tenant
+    /// cannot change.
+    #[must_use]
+    pub fn named(&self) -> std::sync::Arc<Namespaces> {
+        let source = self.source();
+        std::sync::Arc::new(
+            self.namespaces()
+                .with_names(source.namespaces.iter().map(|n| {
+                    let local = (!n.name.is_empty()).then(|| n.name.clone());
+                    (n.id, local, n.aliases.clone())
+                })),
+        )
+    }
+
+    /// The main page's title as the tenant writes it: `Home` under its name for the
+    /// Project namespace, which the site generates until a page of that title exists.
+    #[must_use]
+    pub fn main_page(&self) -> String {
+        let table = self.named();
+        let name = table
+            .get(scatter_titles::PROJECT)
+            .map_or("Project", |n| n.name.as_deref().unwrap_or(&n.canonical));
+        format!("{name}:Home")
+    }
+
     /// Reads a tenant's names.
     ///
     /// # Errors
@@ -329,13 +358,17 @@ impl TenantNames {
                 let (fixed, aliases) = self.overrides.get(&n.id).cloned().unwrap_or_default();
                 // Project and Project talk take the site's name unless a record fixes theirs;
                 // a namespace the registry names (Interface, 0095 §1) takes that name.
-                let local = fixed.or_else(|| {
-                    let site = self.site_name.as_deref();
-                    match n.id {
-                        scatter_titles::PROJECT => site.map(str::to_string),
-                        5 => site.map(|s| format!("{s} talk")),
-                        _ => n.name.clone(),
-                    }
+                // Project talk follows a name fixed for Project where it has none of its
+                // own, so a tenant that fixes `Project` has `Project talk` (0008 A61).
+                let project = self
+                    .overrides
+                    .get(&scatter_titles::PROJECT)
+                    .and_then(|(fixed, _)| fixed.clone())
+                    .or_else(|| self.site_name.clone());
+                let local = fixed.or_else(|| match n.id {
+                    scatter_titles::PROJECT => project,
+                    5 => project.map(|s| format!("{s} talk")),
+                    _ => n.name.clone(),
                 });
                 if let Some(local) = local.filter(|l| *l != n.canonical) {
                     ns.name = local;
@@ -1860,6 +1893,62 @@ pub(crate) async fn unlink_threads(cx: &PgCx, tenant: &str) -> Result<u64, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 10 §3.5; 0008 A61, A62: a title is written under the tenant's name for its
+    // namespace, Project talk follows Project's name, and `Project` is always read.
+    #[test]
+    fn titles_are_written_under_the_tenants_names() {
+        use serde_json::json;
+        let written = |names: &TenantNames, ns: i32| {
+            let table = names.named();
+            let n = table.get(ns).unwrap();
+            n.name.clone().unwrap_or_else(|| n.canonical.clone())
+        };
+        let site = TenantNames::from_rows("librarybase", &[]);
+        assert_eq!(written(&site, 4), "librarybase");
+        assert_eq!(written(&site, 5), "librarybase talk");
+        assert_eq!(written(&site, 2), "User");
+        assert_eq!(site.main_page(), "librarybase:Home");
+        assert_eq!(site.named().by_any_name("project").map(|n| n.id), Some(4));
+        // The stored form's table is the registry's, whatever the tenant's names.
+        assert_eq!(site.namespaces().get(4).unwrap().name, None);
+        let fixed = TenantNames::from_rows(
+            "librarybase",
+            &[(
+                "librarybase".to_string(),
+                "namespace".to_string(),
+                "4".to_string(),
+                json!({"kind": "namespace", "id": 4, "name": "Project", "aliases": ["Librarybase"]}),
+            )],
+        );
+        assert_eq!(written(&fixed, 4), "Project");
+        assert_eq!(written(&fixed, 5), "Project talk");
+        assert_eq!(fixed.main_page(), "Project:Home");
+        assert_eq!(
+            fixed.named().by_any_name("librarybase").map(|n| n.id),
+            Some(4)
+        );
+        // A name fixed for the talk namespace itself stands.
+        let both = TenantNames::from_rows(
+            "lb",
+            &[
+                (
+                    "lb".to_string(),
+                    "namespace".to_string(),
+                    "4".to_string(),
+                    json!({"kind": "namespace", "id": 4, "name": "Bibliothek"}),
+                ),
+                (
+                    "lb".to_string(),
+                    "namespace".to_string(),
+                    "5".to_string(),
+                    json!({"kind": "namespace", "id": 5, "name": "Bibliothek Diskussion"}),
+                ),
+            ],
+        );
+        assert_eq!(written(&both, 5), "Bibliothek Diskussion");
+        assert_eq!(both.main_page(), "Bibliothek:Home");
+    }
 
     #[test]
     fn a_tenant_names_its_namespaces() {

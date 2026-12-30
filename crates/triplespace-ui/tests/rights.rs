@@ -41,7 +41,12 @@ fn form(body: &[u8]) -> BTreeMap<String, String> {
 fn siteinfo() -> Value {
     json!({"query": {
         "general": {"sitename": "librarybase", "server": "https://librarybase.org", "lang": "en", "mainpage": "Project:Home"},
+        // A wiki that fixed `Project` as its name for the namespace, with the site's
+        // name an alias (10 §3.5; 0008 A61), as Librarybase does.
         "triplespace": {"api_version": 1, "tenant": "librarybase", "at_farm": true,
+            "namespace_names": [
+                {"id": 4, "name": "Project", "aliases": ["librarybase"]},
+                {"id": 5, "name": "Project talk", "aliases": ["librarybase talk"]}],
             "capabilities": ["wbgetentities", "clientlogin", "pages", "parse", "edit", "history", "recentchanges", "activity", "protect", "userrights", "renameuser", "block", "delete", "move", "rollback", "nuke", "settings"]},
         "usergroups": [
             {"name": "*", "rights": ["read"], "implicit": ""},

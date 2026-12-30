@@ -621,9 +621,10 @@ async fn a_stream_sends_no_row_of_a_confidential_target_to_a_reader_outside_its_
             row["target"][key] == value
         })
     };
-    assert!(sent("title", "Project:Minutes").is_some(), "{rows:?}");
+    // The feed names a page under the wiki's name for its namespace (10 §3.5; 0008 A61).
+    assert!(sent("title", "feedtest:Minutes").is_some(), "{rows:?}");
     assert!(sent("id", &gem).is_some(), "{rows:?}");
-    let open = sent("title", "Project:Open").expect("the public page's row");
+    let open = sent("title", "feedtest:Open").expect("the public page's row");
     assert!(member_page.next().await.data.contains("swordfish"));
 
     // A reader outside it gets the public page's row alone, the same row the group got.

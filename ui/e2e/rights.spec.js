@@ -130,7 +130,7 @@ test.describe( 'the owner', () => {
 		await page.goto( '/wiki/Special:RecentChanges' );
 		await expect( page.locator( '.ts-change--edit', { hasText: 'Doomed' } ) ).toHaveCount( 0 );
 		await page.goto( '/wiki/Special:Undelete' );
-		await page.getByRole( 'link', { name: 'Project:Doomed' } ).click();
+		await page.getByRole( 'link', { name: 'librarybase:Doomed' } ).click();
 		await page.getByRole( 'button', { name: 'Undelete' } ).click();
 		await expect( page.getByRole( 'heading', { level: 1 } ) ).toHaveText( 'librarybase:Doomed' );
 		await expect( page.getByText( 'Soon gone.' ) ).toBeVisible();
@@ -145,9 +145,9 @@ test.describe( 'the owner', () => {
 		await expect( page.getByRole( 'heading', { level: 1 } ) ).toHaveText( 'librarybase:Movable' );
 		await page.locator( '.ts-tabs__more > summary' ).click();
 		await page.getByRole( 'link', { name: 'Move…' } ).click();
-		// The form names the page under the registry's name for its namespace, whatever
-		// name the link gave it by (22 §1.2 rule 14; 0129 A10).
-		await expect( page.getByRole( 'heading', { level: 1 } ) ).toHaveText( 'Move Project:Movable' );
+		// The form names the page under the wiki's name for its namespace, as the page's
+		// own heading does (chapter 10 §3.5; ADR 0008 A61).
+		await expect( page.getByRole( 'heading', { level: 1 } ) ).toHaveText( 'Move librarybase:Movable' );
 		// The owner may suppress the redirect; the box is on by default.
 		await expect( page.getByLabel( 'Leave a redirect behind' ) ).toBeChecked();
 		await page.getByLabel( 'New title' ).fill( 'Project:Moved' );
@@ -158,7 +158,7 @@ test.describe( 'the owner', () => {
 		await page.goto( '/w/index.php?title=Project:Movable&action=edit' );
 		await expect( page.locator( '#wpTextbox1' ) ).toHaveValue( '#REDIRECT [[librarybase:Moved]]' );
 		await page.goto( '/wiki/Special:Log/move' );
-		await expect( page.locator( '.ts-change' ).first() ).toContainText( 'Project:Movable → Project:Moved' );
+		await expect( page.locator( '.ts-change' ).first() ).toContainText( 'librarybase:Movable → librarybase:Moved' );
 		// A title that is taken is refused over the form.
 		await page.goto( '/w/index.php?title=Project:Taken&action=edit' );
 		await page.locator( '#wpTextbox1' ).fill( 'Taken.' );
@@ -192,8 +192,8 @@ test.describe( 'the owner', () => {
 		await expect( page.locator( '#wpTextbox1' ) ).toHaveValue( '#REDIRECT [[librarybase:Ferry]]' );
 		await page.goto( '/wiki/Special:Log/move' );
 		const rows = page.locator( '.ts-change' );
-		await expect( rows.first() ).toContainText( 'Project:Ferry away → Project:Ferry' );
-		await expect( rows.nth( 1 ) ).toContainText( 'Project:Ferry → Project:Ferry away' );
+		await expect( rows.first() ).toContainText( 'librarybase:Ferry away → librarybase:Ferry' );
+		await expect( rows.nth( 1 ) ).toContainText( 'librarybase:Ferry → librarybase:Ferry away' );
 		// The list shows both as moves; the API names the second for what it was.
 		const log = await ( await page.request.get(
 			'/w/api.php?action=query&list=logevents&letype=move&lelimit=2&format=json&formatversion=2'

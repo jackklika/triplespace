@@ -2,7 +2,7 @@
 
 - **Status:** Accepted with proposed amendment (A15)
 - **Date:** 2026-12-18
-- **Updated:** 2026-12-30 (A15)
+- **Updated:** 2026-12-30 (A16)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0006](0006-log-integrity-and-erasure.md), [0024](0024-subsidiary-accounts.md), [0100](0100-email-addresses-and-verification-codes.md), [0106](0106-create-entities-grid-and-drafts.md), [0121](0121-one-encoding-of-z-base-32-and-key-ids.md)
 
@@ -196,3 +196,12 @@ Replaced text: 22 §1.2.
 - **Summary:** Eight tables have a handler outside their owner, where A6 named nine: `view.post` is the threads module's for a hiding too. Its entry in `docs/registry/view-tables.toml` said that a `read` ACL on a post's record has `moderation` set `view.post.hidden`, and so did rule 13. Nothing writes that column, nor `view.post.erased`: who wrote a post is filtered at the read, by the ACLs on its record and on the account, and its text is read through the log. What a hiding does change that a post made is the thread's links, which `threads` now takes and writes again (0126 A76), and the entry names it. The columns are left: to drop them is the schema's own change, and the test that pins the list holds it to the eight. Changed: 22 §1.2 rule 13
 
 Replaced text: 22 §1.2 rule 13, "nine tables", `view.post` among those whose flag `moderation` sets, and "a tenth is decided"; `view-tables.toml`, that a `read` ACL sets `view.post.hidden`.
+
+### A16. The site writes a title under the wiki's name for its namespace
+
+- **Date:** 2026-12-29
+- **Source:** Direct: James, design discussion of 2026-12-29
+- **Change:** amends §2
+- **Summary:** The site writes a title under the wiki's name for its namespace, not the registry's, as 0008 A61 has every surface do; A10's call that `pages::canonical` writes the registry's name "and never the wiki's own" is overturned. The site's table of namespaces gives each registered namespace the local name the wiki reports, and Project and Project talk the site's name on a wiki that reports none, so `titles::page("project:foo")` on a wiki named `librarybase` is `librarybase:Foo`. `talk_of`, `namespace_of`, `nstab_key` and `split` read the wiki's table where they read the registry's, which misread a title under a local name (`Talk:Librarybase:Home`), and the page's frame takes the wiki's names for its namespace class (22 §1.2).
+
+Replaced text: 22 §1.2.

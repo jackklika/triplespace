@@ -116,6 +116,41 @@ pub fn user_id(key: Option<&str>) -> u64 {
         .unwrap_or(0)
 }
 
+/// A row's parameters as an answer shows them: a move's two titles, which are stored
+/// under the registry's names so that they stay a key when a tenant renames a namespace
+/// (16 §2.3), are written under the names of `namespaces`, the tenant's where the caller
+/// passes its named table (10 §3.5; 0008 A61).
+#[must_use]
+pub fn shown_params(row: &Row, namespaces: &scatter_titles::Namespaces) -> Option<Value> {
+    let mut params = row.params.clone()?;
+    if row.log_type.as_deref() != Some("move") {
+        return Some(params);
+    }
+    for (ns_key, title_key) in [
+        ("target_ns", "target_title"),
+        ("ts-from-ns", "ts-from-title"),
+    ] {
+        let ns = params.get(ns_key).and_then(Value::as_i64);
+        let stored = params.get(title_key).and_then(Value::as_str);
+        let (Some(ns), Some(stored)) = (ns, stored) else {
+            continue;
+        };
+        let Some(n) = i32::try_from(ns)
+            .ok()
+            .filter(|n| *n != 0)
+            .and_then(|n| namespaces.get(n))
+        else {
+            continue;
+        };
+        let Some((_, text)) = stored.split_once(':') else {
+            continue;
+        };
+        let name = n.name.as_ref().unwrap_or(&n.canonical);
+        params[title_key] = json!(format!("{name}:{text}"));
+    }
+    Some(params)
+}
+
 /// The namespace number and title of a row's target (namespaces.toml; 0017 §1), a page's
 /// namespace named from the tenant's table, its own namespaces included.
 #[must_use]
@@ -350,7 +385,8 @@ pub fn mw_row(
         );
     }
     // A move's event is titled by the title the page left, as MediaWiki's is (10 §2.5).
-    let title = match (&row.log_type, &row.params) {
+    let params = shown_params(row, namespaces);
+    let title = match (&row.log_type, &params) {
         (Some(t), Some(p)) if t == "move" => p
             .get("ts-from-title")
             .and_then(Value::as_str)
@@ -468,13 +504,10 @@ pub fn mw_row(
         if (wants(props, "details") || wants(props, "loginfo")) && !action_hidden {
             m.insert(
                 "logparams".into(),
-                row.params.clone().unwrap_or_else(|| json!({})),
+                params.clone().unwrap_or_else(|| json!({})),
             );
             if module == "logevents" {
-                m.insert(
-                    "params".into(),
-                    row.params.clone().unwrap_or_else(|| json!({})),
-                );
+                m.insert("params".into(), params.clone().unwrap_or_else(|| json!({})));
             }
         }
     }
@@ -650,8 +683,8 @@ pub fn ts_row(tenant: &Tenant, namespaces: &scatter_titles::Namespaces, row: &Ro
         let mut l = Map::new();
         l.insert("type".into(), json!(t));
         l.insert("action".into(), json!(a));
-        if let Some(p) = &row.params {
-            l.insert("params".into(), p.clone());
+        if let Some(p) = shown_params(row, namespaces) {
+            l.insert("params".into(), p);
         }
         m.insert("log".into(), Value::Object(l));
     }

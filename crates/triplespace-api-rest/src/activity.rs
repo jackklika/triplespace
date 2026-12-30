@@ -610,7 +610,7 @@ async fn next_change(
             tokio::time::sleep(POLL).await;
             continue;
         }
-        let namespaces = sub.names.namespaces();
+        let namespaces = sub.names.named();
         let mut values: Vec<Value> = rows
             .iter()
             .map(|r| ts_row(&sub.tenant, &namespaces, r))
@@ -717,7 +717,7 @@ fn body(
     feed: &Feed,
     page: &feed::Page,
 ) -> Value {
-    let namespaces = names.namespaces();
+    let namespaces = names.named();
     let rows: Vec<Value> = page
         .rows
         .iter()

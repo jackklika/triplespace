@@ -248,6 +248,7 @@ impl Context {
                 .filter(|_| self.features.has(Feature::Notifications)),
             rights: &self.rights,
             own_namespaces: &self.site.own_namespaces,
+            namespace_names: &self.site.namespace_names,
         }
     }
 }
@@ -561,6 +562,7 @@ fn plain(
         notifications: None,
         rights: &[],
         own_namespaces: &[],
+        namespace_names: &[],
     };
     let Some(skin) = site.skins().choose(None, None, None, None) else {
         eprintln!("triplespace-ui: no skin is loaded");
@@ -954,8 +956,8 @@ pub fn display_title(raw: &str) -> String {
 }
 
 /// A title written canonically ([`crate::titles::page`]; 0129 §2): the wiki's
-/// [`scatter_titles::Title`] of it under the registry's name for its namespace, so
-/// `librarybase:Home` and `project:home` are `Project:Home`.
+/// [`scatter_titles::Title`] of it under the wiki's name for its namespace, so
+/// `librarybase:Home` and `project:home` are one title, the one the server writes.
 #[must_use]
 pub fn canonical(title: &str, site: &SiteInfo) -> String {
     crate::titles::page(title, site)
