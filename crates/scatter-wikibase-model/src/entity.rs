@@ -227,6 +227,11 @@ struct EntityWire {
     lastrevid: Option<u64>,
     #[serde(default)]
     modified: Option<String>,
+    /// The canonical member of the entity's cluster, which Triplespace writes beside an
+    /// entity asked for under another member's ID (04 §4). It says how the answer was
+    /// asked for and nothing about the entity, so it is read and dropped.
+    #[serde(default, rename = "canonical")]
+    _canonical: Option<serde::de::IgnoredAny>,
 }
 
 fn terms<E: serde::de::Error>(
@@ -502,6 +507,20 @@ mod tests {
         );
         // A non-empty array is still not a map.
         assert!(Entity::from_json(r#"{"type":"item","id":"Q1","claims":[1]}"#).is_err());
+    }
+
+    /// 04 §4: a member of a cluster that is not its canonical one is served with
+    /// `canonical` beside it, and what is served parses; another unknown field does not.
+    #[test]
+    fn a_cluster_members_canonical_field_is_dropped() {
+        let served = json!({"type": "item", "id": "WDQ1", "canonical": "Q1", "lastrevid": 7,
+            "labels": {"en": {"language": "en", "value": "universe"}}});
+        let p = Entity::from_value(served.clone()).unwrap();
+        assert_eq!(p.entity.id.as_str(), "WDQ1");
+        assert_eq!(p.page.unwrap().lastrevid, Some(7));
+        let mut other = served;
+        other["canonicalised"] = json!("Q1");
+        assert!(Entity::from_value(other).is_err());
     }
 
     #[test]

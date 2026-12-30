@@ -91,6 +91,12 @@ struct Client {
 
 impl Client {
     async fn raw(&self, uri: &str) -> (StatusCode, Value) {
+        let (status, body) = self.text(uri).await;
+        (status, serde_json::from_str(&body).unwrap_or(Value::Null))
+    }
+
+    /// The status and the body as text.
+    async fn text(&self, uri: &str) -> (StatusCode, String) {
         let req = Request::builder()
             .method("GET")
             .uri(uri)
@@ -100,10 +106,7 @@ impl Client {
         let response = self.router.clone().oneshot(req).await.unwrap();
         let status = response.status();
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
-        (
-            status,
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        )
+        (status, String::from_utf8_lossy(&bytes).into_owned())
     }
 
     /// A request with a session cookie, answering the reply and the cookie it set.
@@ -998,8 +1001,37 @@ async fn clusters(c: &Client, l0: &triplespace_api_action::l0::L0) -> String {
         .await;
     assert_eq!(status, StatusCode::OK, "{bundle}");
     assert_eq!(bundle["entity"]["canonical"], local.as_str());
+    cluster_pages(c, &local).await;
     cluster_history(c, &local).await;
     local
+}
+
+/// The RDF of either member of [`clusters`]' cluster is the cluster's, under the ID asked
+/// for (04 §4.9), in every serialization, and so is its page on the site.
+async fn cluster_pages(c: &Client, local: &str) {
+    let site = Client {
+        router: triplespace_ui::router(triplespace_client::Client::new(
+            triplespace_client::ServiceTransport::new(c.router.clone()),
+        )),
+    };
+    let mut wrong = Vec::new();
+    for id in ["lb:Q1", local] {
+        for (client, path) in [
+            (c, format!("/wiki/Special:EntityData/{id}.json")),
+            (c, format!("/wiki/Special:EntityData/{id}.ttl")),
+            (c, format!("/wiki/Special:EntityData/{id}.nt")),
+            (&site, format!("/wiki/Item:{id}")),
+        ] {
+            let (status, body) = client.text(&path).await;
+            if status != StatusCode::OK || !body.contains("Clustered") {
+                wrong.push(format!(
+                    "{path}: {status}: {}",
+                    body.chars().take(300).collect::<String>()
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// 09 §9.7; 0118 A7 (the audit's R13 and R21): a cluster's public form leaves out a member
