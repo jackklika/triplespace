@@ -118,6 +118,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0023 A29](0023-moderation.md#a29-an-acl-is-written-over-the-one-its-writer-read) | 2026-12-30 | An ACL is written over the one its writer read |
 | [0023 A30](0023-moderation.md#a30-a-right-that-a-block-or-a-credential-takes-away-takes-the-reading-of-what-is-hidden) | 2026-12-30 | A right that a block or a credential takes away takes the reading of what is hidden |
 | [0023 A31](0023-moderation.md#a31-an-undeletion-undoes-no-suppression-and-an-entity-is-undeleted-by-whoever-reads-in-the-deletions-group) | 2026-12-30 | An undeletion undoes no suppression, and an entity is undeleted by whoever reads in the deletion's group |
+| [0023 A32](0023-moderation.md#a32-an-entity-is-undeleted-in-part-but-for-its-latest-revision) | 2026-12-30 | An entity is undeleted in part, but for its latest revision |
 | [0024 A23](0024-subsidiary-accounts.md#a23-the-account-pages-subsidiaries-section-and-its-routes) | 2026-11-19 | The account page's Subsidiaries section and its routes |
 | [0024 A24](0024-subsidiary-accounts.md#a24-a-subsidiarys-user-page-reads-its-operator-from-listusers) | 2026-11-19 | A subsidiary's user page reads its operator from `list=users` |
 | [0024 A25](0024-subsidiary-accounts.md#a25-the-contributions-headers-operator-relation) | 2026-11-19 | The Contributions header's operator relation |
@@ -220,6 +221,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0103 A22](0103-export-transfer-and-backup.md#a22-a-bundle-says-how-often-each-partition-was-signed) | 2026-12-27 | A bundle says how often each partition was signed |
 | [0104 A21](0104-batches-and-the-job-runner.md#a21-a-revert-puts-back-no-hidden-text-or-state) | 2026-12-30 | A revert puts back no hidden text or state |
 | [0104 A22](0104-batches-and-the-job-runner.md#a22-a-revert-deletes-an-entity-only-where-the-job-created-it) | 2026-12-30 | A revert deletes an entity only where the job created it |
+| [0104 A23](0104-batches-and-the-job-runner.md#a23-a-reverts-edits-need-edit-and-a-key-moves-nothing-back-that-its-grants-do-not-cover) | 2026-12-30 | A revert's edits need `edit`, and a key moves nothing back that its grants do not cover |
 | [0106 A5](0106-create-entities-grid-and-drafts.md#a5-what-a-draft-needed-to-hold-the-tables-text-found-while-building) | 2026-11-10 | What a draft needed to hold the table's text, found while building |
 | [0106 A6](0106-create-entities-grid-and-drafts.md#a6-how-the-grid-and-the-mapping-step-are-built-found-while-building) | 2026-11-10 | How the grid and the mapping step are built, found while building |
 | [0106 A7](0106-create-entities-grid-and-drafts.md#a7-a-quantitys-unit-in-the-text-found-while-building) | 2026-11-10 | A quantity's unit in the text, found while building |
@@ -243,6 +245,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0118 A31](0118-enforcement-below-the-handler.md#a31-the-dump-writer-queues-a-withdrawn-dumps-purge-before-it-deletes-the-dump) | 2026-12-26 | The dump writer queues a withdrawn dump's purge before it deletes the dump |
 | [0118 A32](0118-enforcement-below-the-handler.md#a32-the-feed-holds-only-the-public-parameters-of-a-jobs-event) | 2026-12-27 | The feed holds only the public parameters of a job's event |
 | [0118 A35](0118-enforcement-below-the-handler.md#a35-the-feed-holds-no-comment-of-a-jobs-event) | 2026-12-29 | The feed holds no comment of a job's event |
+| [0118 A36](0118-enforcement-below-the-handler.md#a36-the-queue-keeps-what-the-request-that-submitted-a-job-had-less-than-its-account) | 2026-12-30 | The queue keeps what the request that submitted a job had less than its account |
 | [0119 A2](0119-the-shared-cache-in-valkey.md#a2-a-composition-draws-one-version-however-many-records-it-folds) | 2026-12-13 | A composition draws one version, however many records it folds |
 | [0119 A3](0119-the-shared-cache-in-valkey.md#a3-how-the-counters-and-spent-challenges-fall-back-and-how-they-are-keyed) | 2026-12-13 | How the counters and spent challenges fall back, and how they are keyed |
 | [0119 A4](0119-the-shared-cache-in-valkey.md#a4-how-an-external-login-flow-is-kept-in-valkey) | 2026-12-13 | How an external-login flow is kept in Valkey |
@@ -321,6 +324,8 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0126 A75](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a75-what-a-hiding-queued-for-the-reports-is-applied-however-long-it-takes) | 2026-12-30 | What a hiding queued for the reports is applied, however long it takes |
 | [0126 A76](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a76-a-hidden-post-takes-its-links-a-message-taken-away-leaves-every-wiki-and-a-takedown-holds-in-a-syncs-record) | 2026-12-30 | A hidden post takes its links, a message taken away leaves every wiki, and a takedown holds in a sync's record |
 | [0126 A77](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a77-an-import-brings-no-erased-text-back-a-revert-no-hidden-title-and-an-erased-row-leaves-those-beside-it-right) | 2026-12-30 | An import brings no erased text back, a revert no hidden title, and an erased row leaves those beside it right |
+| [0126 A78](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a78-a-job-reads-no-more-than-the-request-that-queued-it-and-its-file-goes-to-no-one-who-reads-less) | 2026-12-30 | A job reads no more than the request that queued it, and its file goes to no one who reads less |
+| [0126 A79](0126-every-store-says-how-erasure-and-hiding-reach-it.md#a79-an-open-stream-keeps-the-address-it-was-asked-from-and-an-unread-count-reads-on-past-what-is-withheld) | 2026-12-30 | An open stream keeps the address it was asked from, and an unread count reads on past what is withheld |
 | [0127 A1](0127-one-cache-policy-for-every-response.md#a1-the-policy-and-tag-types-and-the-check-before-any-route-uses-them) | 2026-12-22 | The policy and tag types and the check, before any route uses them |
 | [0127 A2](0127-one-cache-policy-for-every-response.md#a2-the-l1-purge-reads-a-tag-by-its-type) | 2026-12-22 | The L1 purge reads a tag by its type |
 | [0127 A3](0127-one-cache-policy-for-every-response.md#a3-the-one-writer-with-the-private-and-unstorable-answers-on-it) | 2026-12-22 | The one writer, with the private and unstorable answers on it |
