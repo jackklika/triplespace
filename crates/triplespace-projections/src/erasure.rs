@@ -968,14 +968,25 @@ mod run {
         Ok(())
     }
 
-    /// The stored reports: the entries of every title and category that the rows taken
-    /// above named are computed again, here and not when the worker next runs (03 §9.6;
-    /// 0126 A7).
+    /// The stored reports, and the queue they are kept from: the titles and categories
+    /// that wait by name go where a page's or a post's text did, with the text of the
+    /// queue's errors, whichever projection's (0126 A57); then the entries of every title
+    /// and category that the rows taken above named are computed again, here and not when
+    /// the worker next runs (03 §9.6; 0126 A7).
     pub(super) async fn reports(
         cx: &PgCx,
         e: &Erasure<'_>,
         changed: &mut Changed,
     ) -> Result<(), String> {
+        let named = |r: &super::Record| {
+            [crate::pages::PAYLOAD, crate::threads::PAYLOAD]
+                .contains(&r.header().payload_type.as_str())
+                && text_erased(r)
+        };
+        if e.targets.iter().any(named) {
+            crate::reports::unname_queued(cx, e.tenant).await?;
+        }
+        crate::backend::forget_errors(cx, e.tenant).await?;
         crate::reports::recompute(cx, e.tenant, &changed.reported).await
     }
 }

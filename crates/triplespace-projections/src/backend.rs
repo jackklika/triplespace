@@ -274,6 +274,35 @@ fn pg(e: tokio_postgres::Error) -> ProjectionError {
     ProjectionError::Backend(crate::common::describe(&e))
 }
 
+/// What a failed row of the queue holds in place of its error once an erasure has taken
+/// the error's text ([`forget_errors`]). Trying the row again says the error again.
+pub const ERROR_ERASED: &str = "the text of this error went with an erasure";
+
+/// Takes the text of the errors the queue keeps, for an erasure (03 §9.9; 0126 A57): an
+/// error can quote the value it met. The rows of `tenant`, or every row for a mirror's
+/// takedown (`""`), whose content every tenant's composition reads. That a row failed, how
+/// often and when stand, so an operator still finds it and can have it tried again.
+///
+/// A row a worker holds at that moment is not waited for: it may be the composition of
+/// what this erasure has locked. It is no row a worker has given up on, so it is tried
+/// until it is done or its error is written anew.
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn forget_errors(cx: &PgCx, tenant: &str) -> Result<(), String> {
+    cx.execute(
+        "UPDATE ops.projection_work SET last_error = $2
+         WHERE id IN (SELECT id FROM ops.projection_work
+                      WHERE last_error IS NOT NULL AND ($1 = '' OR tenant = $1)
+                      ORDER BY id FOR UPDATE SKIP LOCKED)",
+        &[&tenant, &ERROR_ERASED],
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| crate::common::describe(&e))
+}
+
 impl PgBackend {
     /// Over a pool.
     #[must_use]

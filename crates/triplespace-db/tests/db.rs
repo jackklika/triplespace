@@ -1065,3 +1065,79 @@ async fn the_signing_key_migration_keeps_the_first_registrant() {
         .collect();
     assert_eq!(indexes, ["signing_key_one_owner", "signing_key_pkey"]);
 }
+
+/// 0126 §1, §2 (A57): the migration that has erasures take what the projections' queue
+/// holds does so for the erasures made before it. A row the worker has given up on would
+/// otherwise keep an erased title, or an error that quotes one, until an operator acts. A
+/// tenant that erased nothing keeps its rows, and so does a row that only waits; applied
+/// again it changes nothing.
+#[tokio::test]
+async fn a_migration_takes_what_an_earlier_erasure_left_in_the_queue() {
+    if skipped() {
+        return;
+    }
+    let mut client = fresh().await;
+    migrator().apply(&mut client).await.unwrap();
+    client
+        .batch_execute(
+            "INSERT INTO view.activity (tenant, time, partition, \"offset\", kind, source, log_type)
+             VALUES ('erased', now(), 1, 9, 'log', 'pages', 'erase'),
+                    ('other', now(), 2, 9, 'log', 'pages', 'move');
+             INSERT INTO ops.projection_work
+                    (projection, tenant, partition, \"offset\", key, attempts, last_error)
+             SELECT p, t, 1, 7, k, a, e
+               FROM (VALUES ('erased'), ('other')) AS t (t),
+                    (VALUES ('report', 'title:0:Given up', 9, 'met Given up'),
+                            ('report', 'category:Given up', 2, 'met Given up'),
+                            ('report', 'title:0:Waiting', 0, NULL),
+                            ('report', 'page:4', 9, 'met Given up'),
+                            ('entity', 'Q4', 9, 'met Given up')) AS r (p, k, a, e);",
+        )
+        .await
+        .unwrap();
+    let rows = async |client: &Client| -> Vec<String> {
+        client
+            .query(
+                "SELECT concat_ws(' | ', tenant, projection, key, attempts, last_error)
+                   FROM ops.projection_work ORDER BY 1",
+                &[],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get(0))
+            .collect()
+    };
+    let other = [
+        "other | entity | Q4 | 9 | met Given up",
+        "other | report | category:Given up | 2 | met Given up",
+        "other | report | page:4 | 9 | met Given up",
+        "other | report | title:0:Given up | 9 | met Given up",
+        "other | report | title:0:Waiting | 0",
+    ];
+    let gone = "the text of this error went with an erasure";
+    let mut expected = vec![
+        format!("erased | entity | Q4 | 9 | {gone}"),
+        format!("erased | report | page:4 | 9 | {gone}"),
+        "erased | report | tenant | 0".to_string(),
+        "erased | report | title:0:Waiting | 0".to_string(),
+    ];
+    expected.extend(other.map(String::from));
+    let sql = include_str!("../migrations/0093_erased_queues.sql");
+    for _ in 0..2 {
+        client.batch_execute(sql).await.unwrap();
+        assert_eq!(rows(&client).await, expected);
+    }
+
+    // A takedown in a mirror reaches every tenant, whose composition reads the mirror.
+    client
+        .batch_execute(
+            "INSERT INTO view.mirror_hold (partition, entity_id, \"offset\", held_at)
+             VALUES (3, 'XDQ21', 4, now())",
+        )
+        .await
+        .unwrap();
+    client.batch_execute(sql).await.unwrap();
+    let left = rows(&client).await;
+    assert!(!left.iter().any(|r| r.contains("Given up")), "{left:#?}");
+}

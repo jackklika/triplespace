@@ -15,8 +15,9 @@
 #   erase  where `holds` is not empty: { expires = "<until>" }, a row that is deleted by
 #          the work it waits for and by nothing an erasure does. `<until>` is a setting's
 #          key or a duration where the wait has a ceiling, and otherwise names what ends it.
-#          { rederive = "<handler>" } is open to a table of `ops` as to any other; none
-#          uses it.
+#          Where an erasure takes part of the row before then, `why` says which part.
+#          { rederive = "<handler>" } is open to a table of `ops` as to any other: the
+#          handler takes what the rows hold in the erasure's unit of work.
 #   hide   where `holds` is not empty: the same, or "read-time" or { flag = "<handler>" }.
 #   why    required with `holds = []`, optional otherwise.
 #
@@ -73,8 +74,10 @@ why = "Mail waiting to be sent: an address, a subject and a body. Mail carries v
 
 [[table]]
 name = "projection_work"
-holds = []
-why = "Fan-out waiting for a worker: a projection's name, the position of the record that caused it and the ID of the entity or page to project again. What is projected is read from the log when the work is done."
+holds = ["content"]
+erase = { rederive = "reports" }
+hide = { expires = "the work's end" }
+why = "Fan-out waiting for a worker: a projection's name, the position of the record that caused it and the key to compute again. The key is an ID for every projection but the reports', whose keys are page titles and category names, which a page's text can be the only one to name (`title:{ns}:{title}`, `category:{name}`). A row that failed keeps the error's text, up to 2,000 characters, which can quote what it met. A row is deleted when its work is done; one the worker has given up on waits for an operator. An erasure of a page's or a post's text replaces the tenant's rows that name a title or a category, given up on or not, with the one row that computes every report again, and an erasure of any content takes the text of the tenant's errors (`triplespace_projections::reports`, `backend`; 0126 A57). Only an operator reads the table, so a hiding leaves its rows to the work's end."
 
 [[table]]
 name = "projection_state"

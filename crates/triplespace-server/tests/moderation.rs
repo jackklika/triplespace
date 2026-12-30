@@ -39,6 +39,8 @@ mod marker;
 mod moves;
 #[path = "moderation/names.rs"]
 mod names;
+#[path = "moderation/queues.rs"]
+mod queues;
 #[path = "moderation/viewer.rs"]
 mod viewer;
 

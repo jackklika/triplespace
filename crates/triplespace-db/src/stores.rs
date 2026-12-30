@@ -464,8 +464,9 @@ mod tests {
                     .all(|t| t.owner.is_some() || t.holds.is_empty())
             );
         }
-        // 0126 §1 (A29, A37): every table of `ops` is declared; the six that can hold a
-        // part of a record wait for their rows to go, and name no handler.
+        // 0126 §1 (A29, A37), §2 (A57): every table of `ops` is declared; seven can hold a
+        // part of a record. A hiding waits for their rows to go, and so does an erasure
+        // but in the queue whose rows it takes itself.
         let holding: Vec<_> = ops
             .tables
             .iter()
@@ -480,12 +481,15 @@ mod tests {
                 "composition_failure",
                 "purge",
                 "blob_delete",
-                "upload_stash"
+                "upload_stash",
+                "projection_work"
             ]
         );
         assert!(ops.tables.iter().all(|t| match (&t.erase, &t.hide) {
             (None, None) => t.holds.is_empty(),
             (Some(Erase::Expires(_)), Some(Hide::Expires(_))) => true,
+            (Some(Erase::Rederive(handler)), Some(Hide::Expires(_))) =>
+                t.name == "projection_work" && handler == "reports",
             _ => false,
         }));
         assert!(ops.tables.iter().all(|t| t.owner.is_none()));

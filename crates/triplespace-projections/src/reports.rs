@@ -23,7 +23,8 @@
 //!   restrictions as they stand, and [`state`] gives no count of the entries.
 //! - **An erasure recomputes its keys itself** (`recompute`; 03 §9.6; 0126 A7), in the
 //!   unit of work that takes the rows, so no report lists a title or a category that only
-//!   an erased text named once the erasure answers.
+//!   an erased text named once the erasure answers. What still waits in the queue by title
+//!   or category goes with it (`unname_queued`; 0126 A57).
 //! - **Off until built.** A tenant's reports are on once `view.report_state` has rows for
 //!   it. Until then nothing is queued, so an adoption or a bulk load costs the write path
 //!   one guarded statement per page record and no rows; the first read builds
@@ -403,6 +404,41 @@ pub(crate) async fn recompute(
     for k in keys {
         apply_key(cx, tenant, &public, k).await?;
     }
+    Ok(())
+}
+
+/// The work key that computes every report of the tenant again.
+const TENANT_KEY: &str = "tenant";
+
+/// Takes from the queue what the tenant's waiting rows name of the text of its pages, for
+/// an erasure of one (03 §9.6; 0126 A57). A title's key and a category's are queued by the
+/// revision that names it and by the edit that no longer does, so an erasure finds no row
+/// of them from its own keys: each such row, waiting or given up on, goes, and one row
+/// that computes every report again stands for them all. The worker, not the erasure,
+/// then reads all of the tenant's pages once, and only where such a row waited.
+///
+/// The rows are deleted and not changed in place. A worker that holds some of them is
+/// waited for, and one that fails and records its error afterwards ([`crate::PgBackend`]'s
+/// `fail`) then finds no row of theirs to write it on. This runs before the erasure writes
+/// an entry of its own ([`recompute`]), so neither waits for the other in turn.
+///
+/// # Errors
+///
+/// The database's.
+pub(crate) async fn unname_queued(cx: &PgCx, tenant: &str) -> Result<(), String> {
+    cx.execute(
+        "WITH named AS (
+             DELETE FROM ops.projection_work
+             WHERE projection = $1 AND tenant = $2
+               AND (key LIKE 'title:%' OR key LIKE 'category:%')
+             RETURNING 1
+         )
+         INSERT INTO ops.projection_work (projection, tenant, partition, \"offset\", key)
+         SELECT $1, $2, 0, 0, $3 WHERE EXISTS (SELECT 1 FROM named)",
+        &[&PROJECTION, &tenant, &TENANT_KEY],
+    )
+    .await
+    .map_err(|e| sql(&e))?;
     Ok(())
 }
 
@@ -970,7 +1006,7 @@ impl<B: Backend<Cx = PgCx>> Consumer<B> for ReportConsumer {
         keys: &'a [String],
     ) -> BoxFuture<'a, Result<usize, String>> {
         Box::pin(async move {
-            if keys.iter().any(|k| k == "tenant") {
+            if keys.iter().any(|k| k == TENANT_KEY) {
                 let n = rebuild_in(&*cx, tenant).await?;
                 return Ok(usize::try_from(n).unwrap_or(usize::MAX));
             }
