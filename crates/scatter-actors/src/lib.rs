@@ -52,6 +52,7 @@ pub mod signing;
 pub mod surrogate;
 pub mod tenancy;
 pub mod time;
+mod ucfirst;
 
 pub use acl::{
     Acl, AclError, AclPartition, Denied, ReadDecision, ReadKind, Restriction, SetMember, Target,

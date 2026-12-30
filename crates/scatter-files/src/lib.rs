@@ -26,6 +26,7 @@ mod name;
 mod scan;
 mod svg;
 mod types;
+mod ucfirst;
 mod upload;
 
 pub use detect::{HEAD_LEN, Magic, dimensions};

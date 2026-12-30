@@ -55,11 +55,7 @@ pub fn normalize_user(name: &str) -> String {
         }
         out.push_str(part);
     }
-    let mut chars = out.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
-    }
+    scatter_wikitext::ucfirst(&out)
 }
 
 /// The user a link target names, when it is a user page, a user talk page or a contributions

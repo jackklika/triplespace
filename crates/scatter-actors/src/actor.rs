@@ -247,11 +247,7 @@ pub fn check_name(name: &str) -> Result<(), &'static str> {
     if name.contains(['@', ':', '/', '#', '<', '>', '[', ']', '|', '{', '}', '_']) {
         return Err("contains a character MediaWiki forbids in a username");
     }
-    if name
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_lowercase() && c.to_uppercase().ne(std::iter::once(c)))
-    {
+    if crate::ucfirst::ucfirst(name) != name {
         return Err("the first letter is not capitalized");
     }
     Ok(())
@@ -320,12 +316,7 @@ impl UserName {
                 last_space = false;
             }
         }
-        let trimmed = out.trim_end();
-        let mut chars = trimmed.chars();
-        Self(match chars.next() {
-            Some(first) => first.to_uppercase().chain(chars).collect(),
-            None => String::new(),
-        })
+        Self(crate::ucfirst::ucfirst(out.trim_end()))
     }
 
     /// The normalized text.

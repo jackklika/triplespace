@@ -10,8 +10,10 @@
 
 pub mod special;
 mod title;
+mod ucfirst;
 
 pub use title::{FirstLetterOnly, Normalizers, Title, first_letter, spaced, underscored};
+pub use ucfirst::ucfirst;
 
 use std::sync::OnceLock;
 

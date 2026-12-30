@@ -31,6 +31,7 @@ mod op;
 mod signature;
 mod status;
 mod title;
+mod ucfirst;
 
 pub use fold::{
     AnyPages, Attachment, Check, Invalid, Limits, Minted, Pages, Post, Record, Thread, Writer,

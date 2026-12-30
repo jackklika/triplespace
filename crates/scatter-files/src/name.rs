@@ -57,11 +57,10 @@ impl FileName {
             .filter(|w| !w.is_empty())
             .collect::<Vec<_>>()
             .join(" ");
-        let mut chars = joined.chars();
-        let Some(first) = chars.next() else {
+        if joined.is_empty() {
             return Err(NameError::Empty);
-        };
-        let title: String = first.to_uppercase().chain(chars).collect();
+        }
+        let title = crate::ucfirst::ucfirst(&joined);
         if title.len() > MAX_NAME_BYTES {
             return Err(NameError::TooLong);
         }

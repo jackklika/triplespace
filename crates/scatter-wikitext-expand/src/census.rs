@@ -329,11 +329,7 @@ fn normalise(name: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    let mut chars = name.chars();
-    match chars.next() {
-        Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
-        None => String::new(),
-    }
+    crate::ucfirst::ucfirst(&name)
 }
 
 #[cfg(test)]
