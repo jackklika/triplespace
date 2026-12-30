@@ -48,6 +48,34 @@ pub(crate) async fn take_files(cx: &PgCx, tenant: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Takes the rejects the followers' rows hold until their day closes, for an erasure in
+/// its unit of work (03 §9.10). A reject says why upstream's state of an entity was
+/// refused, which can quote it, and names no record an erasure could find it by, so each
+/// row the erasure can concern loses all of them: every row of `tenant`, its entity
+/// sources' followers; or, for a takedown in a mirror, which is the instance's (`tenant`
+/// is `""`), the row of the provider named. The day's open job and the one still
+/// compacting lose their rejects and keep their counts, how many were rejected with them.
+/// A running follower holds its own copy: `rejects_taken` counts up, and the follower,
+/// which looks at it before it saves its row or closes its day, drops what it held.
+///
+/// 0126 §2 (A58).
+///
+/// # Errors
+///
+/// The database's.
+pub async fn take_rejects(cx: &PgCx, tenant: &str, provider: Option<&str>) -> Result<(), String> {
+    cx.execute(
+        "UPDATE ops.repo_cursor
+            SET job = job #- '{open,rejects}' #- '{closing,job,rejects}' #- '{rejects}',
+                rejects_taken = rejects_taken + 1
+          WHERE tenant = $1 AND ($2::text IS NULL OR (kind = 'provider' AND name = $2))",
+        &[&tenant, &provider],
+    )
+    .await
+    .map_err(|e| sql(&e))?;
+    Ok(())
+}
+
 /// `view.job` and `view.job_reject`.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct JobProjection;

@@ -1883,7 +1883,7 @@ async fn an_erasure_queues_its_tables_and_the_worker_vacuums_them() {
 
 /// A dump of the `internetdomains` provider: two items with no domain, which stay under
 /// their foreign IDs (`XDQ21`, `XDQ22`), at the revisions given.
-fn mirror_dump(first_label: &str, first_revid: u64) -> String {
+pub(super) fn mirror_dump(first_label: &str, first_revid: u64) -> String {
     let item = |id: &str, label: &str, revid: u64| {
         json!({"type": "item", "id": id, "labels": {"en": {"language": "en", "value": label}},
             "descriptions": {}, "aliases": {}, "claims": {}, "sitelinks": {},
@@ -1898,7 +1898,7 @@ fn mirror_dump(first_label: &str, first_revid: u64) -> String {
 }
 
 /// A dump load of the provider's mirror.
-async fn mirror_sync(database: &str, version: &str, dump: String, first: bool) {
+pub(super) async fn mirror_sync(database: &str, version: &str, dump: String, first: bool) {
     let dir = std::env::temp_dir().join(format!("tsmoderation-{}-mirror", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join(format!("internetdomains-{version}.json"));

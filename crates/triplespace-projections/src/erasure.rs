@@ -1110,6 +1110,12 @@ pub async fn dispatch(
         // Nor is the file a job was submitted with, claimed or not, which a run of the job
         // would write from afterwards (0126 A38, A48).
         crate::jobs::take_files(cx, tenant).await?;
+        // Nor are the lines a follower refused today, which it keeps until its day closes
+        // (0126 A58). The instance has a provider's follower alone, which a takedown in
+        // that provider's mirror reaches, and nothing else erased does.
+        if !tenant.is_empty() {
+            crate::jobs::take_rejects(cx, tenant, None).await?;
+        }
     }
     crate::vacuum::queue(cx, Some(partition)).await?;
     Ok(Rederived {

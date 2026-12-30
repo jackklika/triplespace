@@ -1151,7 +1151,7 @@ CREATE TABLE ops.tenant_epoch (            -- the stream epoch per tenant
 
 ### 4.12 Page repositories, mirrored pages, forks, shallow mirrors and derivations
 
-*Sources: [0052](../decisions/0052-page-repositories-and-title-inheritance.md) §8; [0053](../decisions/0053-mirrored-pages.md) §8; [0054](../decisions/0054-forking-a-mirrored-page.md) §10; [0070](../decisions/0070-shallow-entity-mirroring.md) §10; [0071](../decisions/0071-derived-statements-from-mirrored-pages.md) §12; [0092](../decisions/0092-following-recent-changes.md) §3.; [0104](../decisions/0104-batches-and-the-job-runner.md) §8.*
+*Sources: [0052](../decisions/0052-page-repositories-and-title-inheritance.md) §8; [0053](../decisions/0053-mirrored-pages.md) §8; [0054](../decisions/0054-forking-a-mirrored-page.md) §10; [0070](../decisions/0070-shallow-entity-mirroring.md) §10; [0071](../decisions/0071-derived-statements-from-mirrored-pages.md) §12; [0092](../decisions/0092-following-recent-changes.md) §3.; [0104](../decisions/0104-batches-and-the-job-runner.md) §8; [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) A58.*
 
 ```sql
 CREATE TABLE view.foreign_title (            -- the title index of a repository (0052 §2–3; filled by 0053 §3)
@@ -1195,6 +1195,7 @@ CREATE TABLE ops.repo_cursor (                   -- a follower's position: an ev
   job jsonb,                                      -- the follower's open job, the day's: ID, day, counts so far (0092 A6)
   gap jsonb,                                      -- a gap the follower would not cross: position, oldest change, when found (0092 A15)
   upstream_lag jsonb,                             -- what the wiki last said when it refused for lag, until it answers (0092 A17)
+  rejects_taken bigint NOT NULL DEFAULT 0,        -- how many times an erasure took the open job's rejects (0126 A58)
   lag_seconds integer, updated timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (tenant, kind, name)
 );
@@ -1641,7 +1642,7 @@ Valkey is never required ([22](22-crates-and-stack.md) §4.1 rule 1), and a conf
 
 ### 9.9 Every store says how erasure and hiding reach it
 
-*Sources: [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) §1, A1, A2, A3, A4, A5, A7, A9, A10, A11, A12, A13, A18, A19, A20, A21, A24, A25, A26, A27, A28, A29, A30, A31, A32, A33, A37, A38, A39, A40, A41, A42, A43, A48, A57; [0127](../decisions/0127-one-cache-policy-for-every-response.md) A10; [0118](../decisions/0118-enforcement-below-the-handler.md) A28.*
+*Sources: [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) §1, A1, A2, A3, A4, A5, A7, A9, A10, A11, A12, A13, A18, A19, A20, A21, A24, A25, A26, A27, A28, A29, A30, A31, A32, A33, A37, A38, A39, A40, A41, A42, A43, A48, A57, A58; [0127](../decisions/0127-one-cache-policy-for-every-response.md) A10; [0118](../decisions/0118-enforcement-below-the-handler.md) A28.*
 
 **A table or an output that can hold a part of a record says what erasure and hiding do to it,** in the same entry that says who may read it ([09](09-security-and-moderation.md) §9.8 rules 1 and 3). Every table of `view` has its entry in `view-tables.toml`, every table of `private` in `private-tables.toml`, every table of `ops` in `ops-tables.toml`, and every output in `outputs.toml`. Beside what those rules ask, each entry says:
 
@@ -1668,7 +1669,7 @@ An entry whose `holds` is not empty and that lacks `erase` or `hide` is a check 
 | Table | What it can hold | Until |
 |---|---|---|
 | `job_queue` | A job's parameters, with the summary its records will have, and the file uploaded with it | The job finishes, fails or is cancelled; its file, an erasure in its tenant |
-| `repo_cursor` | A follower's open rejects for the day: an entity's ID and why it was refused | The day's job closes, when they become its record of rejected lines |
+| `repo_cursor` | A follower's open rejects for the day: an entity's ID and why it was refused | The day's job closes, when they become its record of rejected lines; or an erasure in its tenant, or a takedown in its provider's mirror |
 | `projection_work` | A page title or a category's name in a report's key, and the error's text of a row that failed | The work is done, or an erasure: of a page's or a post's text for the keys, of anything for the errors |
 | `composition_failure` | The text of the error a partition's composition stopped at | The next attempt, within five minutes |
 | `purge` | The hash of a file's bytes, in its tag | `purge.keep_days` after every consumer has passed the row (§9.6) |
@@ -1679,7 +1680,9 @@ The other thirteen hold positions, counters, IDs, addresses and secrets of the i
 
 **An erasure takes what the report queue names** (0126 A57). A row of `ops.projection_work` holds an ID as its key, but for a report's, whose keys are page titles and category names (`title:{ns}:{title}`, `category:{name}`), and a page's text can be the only thing that named one. Such a row waits for seconds as a rule; one the worker has given up on waits until an operator acts. The row holds the position of the record that queued it, which may be the erased revision or the edit that removed the name, so the erasure does not try to tell which rows are its own: where a page's or a post's text goes, all of the tenant's rows that name a title or a category are replaced by the one row that computes every report of the tenant again. A worker that holds one of them at that moment is waited for, and where its work then fails it finds no row to write the error on. A row that failed keeps the error's text, which can quote what it met, so an erasure of anything takes the text of every error of its tenant, whichever projection's, and a mirror's takedown that of every tenant, and leaves a line saying so; the row keeps its attempts and is tried or listed as before. A row a worker holds is passed over for its error alone, since the worker's own end replaces it. A worker's run that began before the erasure and fails after it can still store an error that quotes what it had read; the next erasure or an operator's retry takes it. Only an operator reads the table, so a hiding leaves the rows to the work's end. Migration `0093_erased_queues` did the same to the failed rows of every tenant that had erased a revision before it, and of every tenant where a mirrored entity had been taken down.
 
-**Two of the seven have no ceiling** (0126 A37, A39). A hash in the deletion queue can have none: its row is the erasure's own work not yet done, the object it names is in the store for as long as the row stands, and dropping the row would forget the deletion. What the queue owes is that a deletion the store keeps refusing is seen, so it is reported with the work queues of §6.1, by `GET /version` and by `triplespace worker status`, as the consumer `blob-delete`: scope by scope, how many objects wait, how many the store has refused as often as the worker's attempt limit, which are still tried, and how long the oldest of the others has waited. A follower's open rejects stay until its day closes, and nothing closes that yet: whether an erasure should reach them sooner, and how, is open (0126 Q8).
+**An erasure takes the followers' open rejects** (0126 A58). A reject says why the state upstream sent was refused and can quote it, and it names no record an erasure could find it by. So an erasure in a tenant, of anything, empties the open rejects of every follower of the tenant's entity sources, in its unit of work, and a takedown in a provider's mirror those of that provider's follower, which is the instance's; neither reaches the other's rows. The counts stand, how many were rejected among them. A running follower keeps the day's job in memory and would write the rejects back, so the row counts how often an erasure took them (`rejects_taken`): the follower locks its row and reads the count in each unit of work that saves the jobs, and before a day's finish writes the rejected lines to the log, and where it moved drops what it held. An erasure comes to the row last, after every partition it locks, and a day's finish locks the log's partition before the row, so that one waits for the other and the follower writes back nothing an erasure took. An entity whose mirror was taken down is held, and a change of it that upstream sends later is skipped before it can be refused, so that it is not listed again.
+
+**A hash in the deletion queue has no ceiling, and can have none** (0126 A37, A39): its row is the erasure's own work not yet done, the object it names is in the store for as long as the row stands, and dropping the row would forget the deletion. What the queue owes is that a deletion the store keeps refusing is seen, so it is reported with the work queues of §6.1, by `GET /version` and by `triplespace worker status`, as the consumer `blob-delete`: scope by scope, how many objects wait, how many the store has refused as often as the worker's attempt limit, which are still tried, and how long the oldest of the others has waited.
 
 **Decided, and built elsewhere** (0126 A29). `private`'s tables stay in `private-tables.toml`, with no reading field. A row of the purge queue is deleted once every consumer has passed it and it is older than `purge.keep_days` (§9.6; 0126 A34). The fields of `outputs.toml` and its list of outputs are confirmed as they stand.
 
@@ -1721,7 +1724,7 @@ What a projection owes the readers of its own table is not a handler's: the ACL 
 
 ### 9.11 The erasure battery
 
-*Sources: [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) §3, A7, A8, A14, A34, A35, A36, A44, A45, A46, A47, A49, A50, A51, A52, A53, A54, A55, A56, A57.*
+*Sources: [0126](../decisions/0126-every-store-says-how-erasure-and-hiding-reach-it.md) §3, A7, A8, A14, A34, A35, A36, A44, A45, A46, A47, A49, A50, A51, A52, A53, A54, A55, A56, A57, A58.*
 
 **A test erases what it planted, and then looks everywhere.** It reuses the fixtures and the request generator of [09](09-security-and-moderation.md) §9.8 rule 4, written with a marker in every part of every record and through every writer a record of that kind comes through: an edit, an upload, a thread's post, a link, an account's binding, a job.
 
@@ -1744,7 +1747,7 @@ A marker found in an output whose entry says `expires` is allowed while its ceil
 
 **What the first runs of step 4 found** (0126 A44). A comparison of two revisions of an item's page carried the page's tag and not the entity's, and an erasure of the entity queued the entity's alone: it now queues the tag of the page an entity is filed under (§10.5; 0127 A13). A restriction written on the entity itself left the same comparison, and queues the page's tag too. Two more are closed by what an erasure does for the whole tenant. An answer that draws the erased item's label as a label source, the RDF of an item whose statement names it and the render of a page that links to it, carries its own subject's tag and no tag of the erased one (§10.3): the tenant's tag, which the erasure queues, reaches it (§9.6 step 3; 0126 A54), and the test of the subjects holds that it met both answers. After a hiding such an answer is left, and is excused only where it carries no tag of a hidden subject and holds nothing of the hidden item but its label and description. And the `ETag` from before an erasure answered `304` for the five seconds a process holds an entity's versions for readers with no account; the tenant's L0 epoch, which the `ETag` hashes, moves with the erasure (§9.3; 0126 A55). One thing is left, in a list checked both ways. Erasing the content of a setting's record leaves its value in the `settings/change` event that the same save wrote to the `log` partition, in `log.record.body` and `view.activity.params`, which the public log serves (0126 Q9). A second test erases a setting's record on a server that listens for notices and holds the tenant's table of names in L0: the listener hears the erasure, and the setting's read answers with the value from before.
 
-**What the queues keep has tests of its own** (0126 A57), since the battery runs every worker before it erases. They erase with report rows waiting, given up on and held by a worker.
+**What the queues keep has tests of its own** (0126 A57, A58), since the battery runs every worker before it erases and has no follower. They erase with report rows waiting, given up on and held by a worker; and with rejects in the rows of followers, stopped and running.
 
 **The remaining writers and parts, as built** (0126 A45). Four more things are erased on the same fixtures, each through steps 1 to 4 where a reader with no account is served it.
 

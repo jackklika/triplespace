@@ -1134,6 +1134,18 @@ pub async fn erase_mirror(
         asked.now,
     )
     .await?;
+    // What the provider's follower refused today can quote the entity, whether or not the
+    // mirror held it (0126 §2): the row's rejects go, last, since a batch that is being
+    // written holds the mirror's partition when it comes to the row.
+    let mirror = partition_info(&*cx, partition)
+        .await
+        .map_err(EraseError::Store)?
+        .name;
+    if let Some(provider) = mirror.strip_prefix("mirror/") {
+        triplespace_projections::jobs::take_rejects(cx, "", Some(provider))
+            .await
+            .map_err(EraseError::Store)?;
+    }
     Ok(TakenDown {
         partition,
         erased,

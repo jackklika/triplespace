@@ -37,7 +37,7 @@ name = "repo_cursor"
 holds = ["content"]
 erase = { expires = "the day's job closing" }
 hide = { expires = "the day's job closing" }
-why = "A follower's position, with the day's open job: its counts and its first rejects, each an entity's ID and the reason it was refused, which can quote the state upstream sent. The rejects become the job's record of rejected lines when the day closes, and the next day's job replaces them here (0092 A8; 0126 A32). The rest is times, change IDs and entity IDs."
+why = "A follower's position, with the day's open job: its counts and its first rejects, each an entity's ID and the reason it was refused, which can quote the state upstream sent. The rejects become the job's record of rejected lines when the day closes, and the next day's job replaces them here (0092 A8; 0126 A32). An erasure takes them sooner, in its unit of work: one in a tenant from every row of the tenant, and a takedown in a provider's mirror from that provider's row (`triplespace_projections::jobs::take_rejects`; 0126 A58). The rest is times, change IDs, entity IDs and a count of the times an erasure took the rejects."
 
 [[table]]
 name = "composition_failure"
