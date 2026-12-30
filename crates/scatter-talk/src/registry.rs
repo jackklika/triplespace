@@ -134,7 +134,7 @@ pub fn normalize_template_name(name: &str) -> String {
         space = false;
         out.push(c);
     }
-    scatter_wikitext::ucfirst(&out)
+    scatter_ucfirst::ucfirst(&out)
 }
 
 impl Markup {

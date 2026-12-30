@@ -1,4 +1,17 @@
-//! The first letter of a title or a name, upper-cased as MediaWiki does it.
+//! The first letter of a title or a name, upper-cased as MediaWiki does it (22 §1.2 rule 14;
+//! 0129 §2, A13, A14): one function, [`ucfirst`], which every crate that normalizes a title
+//! or a name takes from here.
+//!
+//! ```
+//! use scatter_ucfirst::ucfirst;
+//!
+//! assert_eq!(ucfirst("main page"), "Main page");
+//! // The title case of a letter, not its upper case.
+//! assert_eq!(ucfirst("ßtraße"), "Sstraße");
+//! assert_eq!(ucfirst("ǆemal"), "ǅemal");
+//! // Georgian has no title case.
+//! assert_eq!(ucfirst("აბგ"), "აბგ");
+//! ```
 
 /// `s` with its first letter upper-cased as MediaWiki's `Language::ucfirst` does with no
 /// override configured: the letter's title case (PHP's `mb_convert_case` with

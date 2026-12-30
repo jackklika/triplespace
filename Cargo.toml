@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/scatter-vocab",
     "crates/scatter-zbase32",
+    "crates/scatter-ucfirst",
     "crates/scatter-providers",
     "crates/scatter-normalize",
     "crates/scatter-keyed",
@@ -75,6 +76,7 @@ authors = ["Scatter LLC"]
 # Workspace crates
 scatter-vocab = { path = "crates/scatter-vocab", version = "0.1.0" }
 scatter-zbase32 = { path = "crates/scatter-zbase32", version = "0.1.0" }
+scatter-ucfirst = { path = "crates/scatter-ucfirst", version = "0.1.0" }
 scatter-providers = { path = "crates/scatter-providers", version = "0.2.0" }
 scatter-normalize = { path = "crates/scatter-normalize", version = "0.1.0" }
 scatter-keyed = { path = "crates/scatter-keyed", version = "0.1.0" }

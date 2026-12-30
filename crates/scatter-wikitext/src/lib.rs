@@ -29,14 +29,12 @@ pub mod html;
 mod lower;
 pub mod title;
 pub mod tree;
-mod ucfirst;
 
 use std::collections::HashSet;
 
 pub use config::{Config, ConfigSource, Interwiki, Messages, Namespace};
 pub use title::{PageInfo, Resolver, Target, Title, parse_target};
 pub use tree::{Element, Node, Span, Text};
-pub use ucfirst::ucfirst;
 
 /// A link to a local or interwiki title.
 #[derive(Clone, Debug, PartialEq, Eq)]

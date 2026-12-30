@@ -41,7 +41,6 @@ struct ReadmeDoctests;
 pub mod census;
 mod pst;
 mod registry;
-mod ucfirst;
 
 pub use pst::{Signer, pre_save_transform, signature_time};
 pub use registry::Registry;

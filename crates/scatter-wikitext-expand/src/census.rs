@@ -329,7 +329,7 @@ fn normalise(name: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    crate::ucfirst::ucfirst(&name)
+    scatter_ucfirst::ucfirst(&name)
 }
 
 #[cfg(test)]

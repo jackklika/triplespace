@@ -44,7 +44,7 @@ impl Normalizers for FirstLetterOnly {
 /// A title in its normal form: a namespace and the text within it, with spaces.
 ///
 /// The last of the types of 22 §1.2 rule 14 to be built, with `UserName`, `NameKey`,
-/// `KeyId`, `ValueKey` and `EmailKey`: implements 0129 §2 (A13).
+/// `KeyId`, `ValueKey` and `EmailKey`: implements 0129 §2 (A14).
 ///
 /// A function that compares titles takes a `&Title`:
 ///
@@ -208,7 +208,7 @@ fn collapsed(s: &str) -> String {
 }
 
 fn upper_first(s: &str) -> String {
-    crate::ucfirst::ucfirst(s)
+    scatter_ucfirst::ucfirst(s)
 }
 
 #[cfg(test)]

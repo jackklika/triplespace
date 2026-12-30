@@ -44,7 +44,7 @@ pub fn normalize_subject(subject: &str) -> Result<String, SubjectError> {
     if joined.is_empty() {
         return Err(SubjectError::Empty);
     }
-    let out = crate::ucfirst::ucfirst(&joined);
+    let out = scatter_ucfirst::ucfirst(&joined);
     if out.len() + RESERVED > scatter_pages::MAX_TITLE_BYTES {
         return Err(SubjectError::TooLong);
     }

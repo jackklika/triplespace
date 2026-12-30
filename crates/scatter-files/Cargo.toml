@@ -10,6 +10,7 @@ description = "Upload records (scatter:v0/upload), file names, the file-type reg
 publish = false
 
 [dependencies]
+scatter-ucfirst.workspace = true
 quick-xml.workspace = true
 serde.workspace = true
 serde_json.workspace = true

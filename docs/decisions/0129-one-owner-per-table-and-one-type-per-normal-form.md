@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-18
-- **Updated:** 2026-12-29 (A13)
+- **Updated:** 2026-12-29 (A14)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0006](0006-log-integrity-and-erasure.md), [0024](0024-subsidiary-accounts.md), [0100](0100-email-addresses-and-verification-codes.md), [0106](0106-create-entities-grid-and-drafts.md), [0121](0121-one-encoding-of-z-base-32-and-key-ids.md)
 
@@ -176,5 +176,14 @@ Replaced text: 22 §1.2.
 - **Source:** Direct: James, design discussion of 2026-12-29
 - **Change:** amends §2
 - **Summary:** `UserName::normalize` and `Title` upper-case a first letter as MediaWiki's `Language::ucfirst` does with no override configured, which is the letter's title case (PHP's `mb_convert_case` with `MB_CASE_TITLE`, read in MediaWiki 1.43's source) and not Rust's `to_uppercase`. James answered yes to the question A8 and A9 left open and A10 named. The two differ for 136 letters: `ß` becomes `Ss` and not `SS`, the digraphs take their middle form (`ǆ` becomes `ǅ`), a Georgian Mkhedruli letter stays as it is, a ligature becomes its letters with the first upper-cased, and Greek with an iota subscript takes the form with the adscript. So an adopted wiki's page or account whose name begins with one is found by its name, which narrows what A8 call 2 gave up. What changes for a name written here before this entry: a title or a name that began with one of those letters was stored with Rust's upper case (`SSx`), and is now asked for as `Ssx`; no migration renames one, since none is known to exist. The same function, `ucfirst`, stands in each crate that normalizes a title or a name (`scatter-titles`, `scatter-actors`, `scatter-wikitext`, which `scatter-talk` takes it from, `scatter-wikitext-expand`, `scatter-files`, `scatter-threads`), as a copy, because those crates share no crate below them and a new crate or edge is an ADR's to add; `scatter-titles` tests its copy against PHP 8's result for every letter whose title case is not its upper case, and the agreement tests of `triplespace-api-action` hold the parser's, the census's and a file name's to `Title`. `$wgOverrideUcfirstCharacters`, by which a wiki keeps an older PHP's casing (the Wikimedia wikis do), is not read: a wiki adopted with overrides set has names this normalizer changes, as before. Changed: 22 §1.2.
+
+Replaced text: 22 §1.2.
+
+### A14. The first letter's upper-casing is a crate, `scatter-ucfirst`
+
+- **Date:** 2026-12-29
+- **Source:** Direct: James, design discussion of 2026-12-29
+- **Change:** amends §2
+- **Summary:** `ucfirst` is one function in a new crate, `scatter-ucfirst`, and the seven crates that upper-case a title's or a name's first letter depend on it: `scatter-titles`, `scatter-actors`, `scatter-wikitext`, `scatter-wikitext-expand`, `scatter-talk`, `scatter-files` and `scatter-threads`. James asked for the crate in place of the six copies A13 left, which nothing held identical. The crate is in the substrate layer, pure, builds for `wasm32`, and depends on nothing. It is publishable, at 0.1.0 with a README and its licence as a symlink, because `scatter-wikitext`, `scatter-wikitext-expand` and `scatter-talk` are published and a published crate's dependencies must be on crates.io (0115 §3): James publishes it before the next version of any of the three. `scatter-wikitext` no longer exports the function, which A13 had added for `scatter-talk` and no published version carried. The crate map gains the crate and the seven edges. Changed: 22 §1.2, 22 §2.1.
 
 Replaced text: 22 §1.2.

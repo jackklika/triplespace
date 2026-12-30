@@ -20,6 +20,14 @@ z-base-32, the text form of identifiers ([0006](../decisions/0006-log-integrity-
 
 **As built** (`scatter-zbase32`, from its `//!` docs and `implements` claims): z-base-32, the text form of identifiers (01 §3.3; 0006 §2), and the key ID of a public key (0015 §1), in one place (0121 §1). `scatter-log`'s instance keys and `scatter-actors`' actor keys both take them from here, so a key ID has one encoding (22 §1.2 rule 4) and one type, `KeyId` (22 §1.2 rule 14; 0129 §2). Claims 0121 §1.
 
+### scatter-ucfirst
+
+**Depends on:** — · **Rules:** pure, wasm
+
+One function, `ucfirst`: a text with its first letter upper-cased as MediaWiki's `Language::ucfirst` does with no override configured, by the letter's title case and not its upper case, which every crate that normalizes a title or a name takes from here ([0129](../decisions/0129-one-owner-per-table-and-one-type-per-normal-form.md) A13, A14)
+
+**As built** (`scatter-ucfirst`, from its `//!` docs and `implements` claims): The first letter of a title or a name, upper-cased as MediaWiki does it (22 §1.2 rule 14; 0129 §2, A13, A14): one function, `ucfirst`, which every crate that normalizes a title or a name takes from here. Claims no section in full yet.
+
 ### scatter-log
 
 **Depends on:** `oxrdf`, `scatter-zbase32`
@@ -134,7 +142,7 @@ The extension of the pair [0115](../decisions/0115-publishing-the-shared-crates.
 
 ### scatter-actors
 
-**Depends on:** `oxrdf`, `ed25519-dalek`, `scatter-zbase32` · **Rules:** pure
+**Depends on:** `oxrdf`, `ed25519-dalek`, `scatter-zbase32`, `scatter-ucfirst` · **Rules:** pure
 
 The issuer registry, actor keys, IRI templates, the surrogate allocator trait and the account-link rules ([0007](../decisions/0007-actor-identity.md) §1–2, §5, §7); the permission model: groups, memberships, blocks, ACL targets and enclosure, and effective-permission evaluation for writes and for reads, with `parts` on `record` targets and the `actor` target ([0016](../decisions/0016-permissions-and-access-control.md) §3–4, [0023](../decisions/0023-moderation.md) §1–2); the autopatrol rule as a pure function over memberships as of a time (0023 §6); the operator attribute and `retired` status, block inheritance from the operator, grants intersected with permissions, and rate-limit policy evaluation ([0024](../decisions/0024-subsidiary-accounts.md) §1, §3–5); evaluation over a linked farm account for global groups and global blocks, template and lock checks, and the tenancy policy type ([0028](../decisions/0028-tenancy-policy.md) §1, §3–4, §8); the `statement` and `property` ACL targets and the predicate axis of enclosure ([0023](../decisions/0023-moderation.md) §2); the `pending` status and its withholding of implicit `user` membership ([0025](../decisions/0025-oauth-server.md) §3); the `scatter:v0/key` record and the current-key lookup for an actor, and the built-in `password` issuer ([0015](../decisions/0015-record-format-and-partition-registry.md) §1 and [0007](../decisions/0007-actor-identity.md) §3). Embeds `docs/registry/issuers.toml`, `groups.toml`, `grants.toml` and `tenancy.toml`; the instance-scope `blob` ACL target, the content axis of enclosure, restriction to no group, and the file and operator rights ([0039](../decisions/0039-files-and-media.md) §10, §21); the `instance` issuer and operator actor, instance rights, and prerogatives as a floor in evaluation ([0040](../decisions/0040-instance-prerogatives.md) §2, §5, §9); the `tenant` and `set` ACL targets, the visibility set of a target and the two kinds of `read` restriction, the include subset test and the lock-out check ([0056](../decisions/0056-security-model.md) §3–4, §6, §16); tenant issuer codes and the farm code derived from a founding record's leaf hash, `for_tenant` and `for_farm` keyed by code, and the 25-character limit on registered codes ([0079](../decisions/0079-derived-issuer-codes.md) §8); the observer of permission checks a process may install ([0105](../decisions/0105-catalogues-checked-against-the-running-code.md) §2) and of tenancy-switch reads on a policy ([0108](../decisions/0108-routes-modules-and-tenancy-switches-checked-against-the-running-code.md) §2)
 
@@ -150,11 +158,11 @@ Page records and their operations (`create`, `edit`, `move`; `delete` and `undel
 
 ### scatter-titles
 
-**Depends on:** `scatter-pages`, `scatter-normalize` · **Rules:** pure, wasm
+**Depends on:** `scatter-pages`, `scatter-normalize`, `scatter-ucfirst` · **Rules:** pure, wasm
 
 The namespace registry, embedding `docs/registry/namespaces.toml`, and the special-page registry, embedding `docs/registry/special-pages.toml` ([0008](../decisions/0008-namespaces-and-document-pages.md) §1, [0047](../decisions/0047-special-pages.md) §1); title normalization: the `first-letter` normalizer, which is also applied for `file-name` and for a namespace that names none, and the place a title's other normalizers (`entity-id`, with tenant-relative IDs, and the keyed types') are applied, which the caller passes in, since the types that own them are in crates above this one ([0008](../decisions/0008-namespaces-and-document-pages.md) §2, [0044](../decisions/0044-tenant-relative-ids.md) §5; [0129](../decisions/0129-one-owner-per-table-and-one-type-per-normal-form.md) A9); namespace alias and special-page alias resolution; the namespace kinds and their rules (`pages`, `resolver`, `file`, conditional namespaces, the title rules of Module, Table and Notation). Everything of a title that is a function of the registry and the string, with no store: the DB-backed resolver stays in `triplespace-titles`. Pure; builds for `wasm32`, so `triplespace-ui` and `scatter-wasm` normalize titles with the server's code; a namespace's registry local name, and `INTERFACE` ([0095](../decisions/0095-the-interface-namespace.md) §6); `Title`, a title in its normal form, whose two makers (from a title as written, and from a namespace number and a text) are its one normalizer, with the normalizers of the namespaces whose rule is not `first-letter` passed in by the caller as a `Normalizers` ([0129](../decisions/0129-one-owner-per-table-and-one-type-per-normal-form.md) §2); `underscored` and `spaced`, the one function each by which a title's spaces are written as underscores and its underscores read as spaces ([0129](../decisions/0129-one-owner-per-table-and-one-type-per-normal-form.md) §2, A10)
 
-**As built** (`scatter-titles`, from its `//!` docs and `implements` claims): The namespace registry (0008 §1; 10 §1), embedding `docs/registry/namespaces.toml`. Claims 0129 §2 (A13).
+**As built** (`scatter-titles`, from its `//!` docs and `implements` claims): The namespace registry (0008 §1; 10 §1), embedding `docs/registry/namespaces.toml`. Claims 0129 §2 (A14).
 
 ### scatter-wikitext-parse
 
@@ -166,7 +174,7 @@ The wikitext parser `scatter-wikitext` lowers from: a fork of `parse-wiki-text-2
 
 ### scatter-wikitext
 
-**Depends on:** `scatter-wikitext-parse`, `scatter-css` · **Rules:** pure, wasm
+**Depends on:** `scatter-wikitext-parse`, `scatter-css`, `scatter-ucfirst` · **Rules:** pure, wasm
 
 Parsing and rendering the wikitext subset of [0008](../decisions/0008-namespaces-and-document-pages.md) §8. The link resolver is passed in as a trait. Builds for `wasm32`; extraction of category links, sort keys, `DEFAULTSORT` and `__HIDDENCAT__`, and the leading-colon link ([0038](../decisions/0038-page-metadata-and-categories.md) §3); file embeds with MediaWiki's options, `<gallery>`, `[[:File:…]]` and `[[Media:…]]` links ([0039](../decisions/0039-files-and-media.md) §13); renders expanded text with its strip state, and extracts links, categories, file links, external links and indicators from it; `poem` and `indicator` ([0042](../decisions/0042-template-expansion-and-parsoid.md) §7, §9); the redirect line and `mw-redirect` link classes ([0051](../decisions/0051-page-redirects.md) §1–2); `<templatestyles>` and `<templatedata>`, with TemplateData's schema validation and parameter table ([0055](../decisions/0055-templatestyles-templatedata-and-page-properties.md) §3, §5). The parser is `scatter-wikitext-parse` ([0033](../decisions/0033-backend-stack.md) §9.1; [0115](../decisions/0115-publishing-the-shared-crates.md) §5); the scan API: template calls with normalized names, parameters raw and plain, `in_ref` and positions ([0072](../decisions/0072-template-mappings.md) §1, §7); list items with depth and parent, table rows with column names, headings and pseudo-headings, external links and bare URLs ([0073](../decisions/0073-lines-links-and-url-patterns.md) §1–2, §7)
 
@@ -174,7 +182,7 @@ Parsing and rendering the wikitext subset of [0008](../decisions/0008-namespaces
 
 ### scatter-wikitext-expand
 
-**Depends on:** ICU4X crates ([0033](../decisions/0033-backend-stack.md) §9.3) · **Rules:** pure, wasm
+**Depends on:** `scatter-ucfirst`, ICU4X crates ([0033](../decisions/0033-backend-stack.md) §9.3) · **Rules:** pure, wasm
 
 MediaWiki's preprocessor and frame expansion: the preprocessor tree, frames, strip markers, pre-save `subst:`, core variables and parser functions, ParserFunctions (`#expr`, `#time` and the rest, written from documentation and tests), the registry embedding `docs/registry/wikitext-functions.toml`, the `ExpandHost` trait, and the render manifest and limit-report types ([0042](../decisions/0042-template-expansion-and-parsoid.md) §4–6, §10); `#invoke`, `#property` and `#statements` call out through the host ([0043](../decisions/0043-lua-modules.md) §7); `SHORTDESC`, `__DISAMBIG__` and the other page properties, and the stylesheet lookup through the host ([0055](../decisions/0055-templatestyles-templatedata-and-page-properties.md) §3, §6). Pure, with no C dependencies; the include rule through the host, a refused include being a missing page ([0056](../decisions/0056-security-model.md) §6); `#workspace` and the block functions, the `scoped` manifest entry kind and the `triplespace-scope` TemplateData type ([0062](../decisions/0062-workspaces.md) §10); `#query` ([0063](../decisions/0063-query-namespace.md) §8); `#conformance` ([0064](../decisions/0064-entityschema-and-validation.md) §9); the census scan of a text, each template, module, variable, function and tag with its registry status, for an import ([0008](../decisions/0008-namespaces-and-document-pages.md) §9.2, A49); builds for `wasm32-unknown-unknown`, which `cargo xtask wasm` keeps so ([0115](../decisions/0115-publishing-the-shared-crates.md) §8)
 
@@ -190,7 +198,7 @@ CSS Syntax Level 3 parsing, the TemplateStyles-policy sanitizer (`validate` and 
 
 ### scatter-threads
 
-**Depends on:** `scatter-pages` · **Rules:** pure
+**Depends on:** `scatter-pages`, `scatter-ucfirst` · **Rules:** pure
 
 The `scatter:v0/thread` payload type and its four parts; the fold from records to thread state (tree, subject, attachment, status); thread title minting; validation of operations against thread state ([0019](../decisions/0019-discussions.md) §1–4; `delete` and `undelete` are ACLs since [0023](../decisions/0023-moderation.md) §4); embeds `docs/registry/thread-statuses.toml` (0019 §6). Pure. 0019 §13 also names `scatter-log`; the dependency is not needed, since a payload type is a value the log stores, as `scatter-pages` already shows. Implements the `triplespace-thread` content model ([0041](../decisions/0041-content-models.md) §5); the home-and-listings fold, `attach` and `detach`, and the `triplespace-board` model ([0049](../decisions/0049-boards.md) §3–6); `status` on `create`, `mediaType`, `imported_from` and the import-supplied title date ([0054](../decisions/0054-forking-a-mirrored-page.md) §5); board definition `version: 2` with `scope` and `thread_statement` ([0060](../decisions/0060-scopes.md) §11); the `propose`, `submit` and `withdraw` operations ([0067](../decisions/0067-proposals.md) §9); `pin`, `unpin`, `pinned` on `create` and the pinned time per attachment; the section name hash in `imported_from` ([0069](../decisions/0069-synchronized-talk-pages.md) §12); heading posts and `imported_from` on `post`, and refusing them on an editor's `post`, `collapse` and `uncollapse` on any `post`, and the `closed` status ([0090](../decisions/0090-converting-talk-pages-comment-by-comment.md) §3, §8; [0019](../decisions/0019-discussions.md) §6)
 
@@ -198,7 +206,7 @@ The `scatter:v0/thread` payload type and its four parts; the fold from records t
 
 ### scatter-talk
 
-**Depends on:** `scatter-wikitext` · **Rules:** pure
+**Depends on:** `scatter-wikitext`, `scatter-ucfirst` · **Rules:** pure
 
 The wikitext talk-page splitter: sections, comments, signatures, depth and parents, heading, closing and collapsing posts, and the section and page fallbacks; the line-level blame over a stream of revisions and the attribution of signed and unsigned text; DiscussionTools names and IDs; embeds `docs/registry/talk-markup.toml` ([0090](../decisions/0090-converting-talk-pages-comment-by-comment.md) §1–§9, §12). Pure. Moved here from `scatter-adapter-mediawiki`, so that adoption and `Special:Import` use it without the adapter
 
@@ -214,7 +222,7 @@ Planning the thread records of a converted talk page, for every import job: `sca
 
 ### scatter-files
 
-**Depends on:** `image`, `resvg` · **Rules:** pure
+**Depends on:** `image`, `resvg`, `scatter-ucfirst` · **Rules:** pure
 
 The `scatter:v0/upload` and `scatter:v0/expunge` payload types ([0039](../decisions/0039-files-and-media.md) §2, §10); the `file-name` normalizer; the file-type registry, embedding `docs/registry/file-types.toml`; type detection and the script and SVG checks (§5); metadata extraction; the transform grammar and the raster and SVG thumbnailers (§6). Pure
 

@@ -55,7 +55,7 @@ pub fn normalize_user(name: &str) -> String {
         }
         out.push_str(part);
     }
-    scatter_wikitext::ucfirst(&out)
+    scatter_ucfirst::ucfirst(&out)
 }
 
 /// The user a link target names, when it is a user page, a user talk page or a contributions

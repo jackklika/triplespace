@@ -1,0 +1,18 @@
+[package]
+name = "scatter-ucfirst"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Upper-case the first letter of a wiki title or user name as MediaWiki's Language::ucfirst does: by its title case"
+readme = "README.md"
+homepage = "https://triplespace.readthedocs.io/"
+keywords = ["mediawiki", "wikipedia", "wiki", "unicode", "titlecase"]
+categories = ["text-processing"]
+# To be published on crates.io, since published crates depend on it (0115 §3); the LICENSE is
+# a symlink into the repository, which `cargo package` stores as a file (0115 §2).
+
+[lints]
+workspace = true

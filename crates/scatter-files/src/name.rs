@@ -60,7 +60,7 @@ impl FileName {
         if joined.is_empty() {
             return Err(NameError::Empty);
         }
-        let title = crate::ucfirst::ucfirst(&joined);
+        let title = scatter_ucfirst::ucfirst(&joined);
         if title.len() > MAX_NAME_BYTES {
             return Err(NameError::TooLong);
         }

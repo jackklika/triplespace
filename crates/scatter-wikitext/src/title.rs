@@ -183,7 +183,7 @@ fn clean(s: &str) -> String {
 }
 
 fn upper_first(s: &str) -> String {
-    crate::ucfirst::ucfirst(s)
+    scatter_ucfirst::ucfirst(s)
 }
 
 /// Resolves `/Sub`, `../Sibling` and `../` against the page's title.
