@@ -55,7 +55,7 @@ owner = "triplespace-projections::pages"
 holds = ["content"]
 erase = { rederive = "pages" }
 hide = { flag = "moderation" }
-why = "A page's namespace, title and content model, from its records' operations, and where its latest revision is. An erasure of every record of the page takes the row (`pages::clear`); the text the page shows cannot be erased, whatever moves and uploads follow its record. A `read` ACL on the page sets `deleted`, and every list filters by the viewer's index besides."
+why = "A page's namespace, title and content model, from its records' operations, and where its latest revision is. Its column `owner_actor` is written and read by nothing, and is null in every row. An erasure of every record of the page takes the row (`pages::clear`); the text the page shows cannot be erased, whatever moves and uploads follow its record. A `read` ACL on the page sets `deleted`, and every list filters by the viewer's index besides."
 
 [[table]]
 name = "page_text"
@@ -140,10 +140,10 @@ why = "An entity's local graph as its change sets fold. An erasure of a change s
 [[table]]
 name = "entity_source"
 owner = "triplespace-projections::sources"
-holds = ["content"]
+holds = ["content", "attestation"]
 erase = { rederive = "sources" }
 hide = "read-time"
-why = "Which graphs hold an entity, and each graph's version cursor: the offset, upstream version, content hash and size of its newest change set. An erasure sets the cursor back to the newest change set left (`sources::reset_cursor`); a read of an entity's sources takes the viewer."
+why = "Which graphs hold an entity, and each graph's version cursor: the offset, upstream version, content hash and size of its newest change set, and the job that wrote it, which the change set's attestation names. An erasure sets the cursor back to the newest change set left, and writes it again where only the attestation went (`sources::reset_cursor`); a read of an entity's sources takes the viewer."
 
 [[table]]
 name = "entity"
@@ -340,7 +340,7 @@ owner = "triplespace-projections::actors"
 holds = ["content"]
 erase = { rederive = "actors" }
 hide = "read-time"
-why = "A permission group's current definition: its permissions and scope, from its newest group record. No entry point erases such a record yet (03 §9.10); replaying an erased group record deletes the row (`actors`). It names no target and no account."
+why = "A permission group's current definition: its permissions and scope, from its newest group record. The erase route takes a group record's comment alone (03 §9.10; 0126 A29), which this table does not hold; replaying a group record that lost its content deletes the row (`actors`). It names no target and no account."
 
 [[table]]
 name = "membership"
@@ -348,7 +348,7 @@ owner = "triplespace-projections::actors"
 holds = ["content"]
 erase = { rederive = "actors" }
 hide = "read-time"
-why = "An account's current memberships, by layer, with their expiry. No entry point erases such a record yet (03 §9.10); replaying an erased membership record writes nothing, so a rebuild has no row where the record that added it is erased and an incremental replay keeps it. A member's groups are told with the account, which the viewer may withhold."
+why = "An account's current memberships, by layer, with their expiry. The erase route takes a membership record's comment alone (03 §9.10; 0126 A29), which this table does not hold; replaying one that lost its content writes nothing. A member's groups are told with the account, which the viewer may withhold."
 
 [[table]]
 name = "block"
@@ -356,7 +356,7 @@ owner = "triplespace-projections::actors"
 holds = ["content"]
 erase = { rederive = "actors" }
 hide = "read-time"
-why = "An account's current blocks, by layer: what each removes and when it lapses. No entry point erases such a record yet (03 §9.10); replaying an erased block record writes nothing, as for a membership. A block is told with its account, by the viewer. The row holds no reason: a block's reason and who set it are read from the log event it was made by, and are withheld where that event's comment or user is hidden, from whoever the hiding does not leave them to (09 §6.3; 0126 A62)."
+why = "An account's current blocks, by layer: what each removes and when it lapses. The erase route takes a block record's comment alone (03 §9.10; 0126 A29), which this table does not hold; replaying one that lost its content writes nothing. A block is told with its account, by the viewer. The row holds no reason: a block's reason and who set it are read from the log event it was made by, and are withheld where that event's comment or user is hidden, from whoever the hiding does not leave them to (09 §6.3; 0126 A62)."
 
 [[table]]
 name = "acl"
@@ -364,7 +364,7 @@ owner = "triplespace-projections::actors"
 holds = ["content"]
 erase = { rederive = "actors" }
 hide = "read-time"
-why = "The current ACL of a target: its restrictions, the kind of a read restriction, and what else the record says (the parts, a reserved title, a set's members and name). No entry point erases such a record yet (03 §9.10). It is read to decide what a viewer may read (`acl_read`) and by the projections that apply a restriction; hiding a target is itself a row here."
+why = "The current ACL of a target: its restrictions, the kind of a read restriction, and what else the record says (the parts, a reserved title, a set's members and name). The erase route takes an ACL record's comment alone (03 §9.10; 0126 A29), which this table does not hold. It is read to decide what a viewer may read (`acl_read`) and by the projections that apply a restriction; hiding a target is itself a row here."
 
 [[table]]
 name = "set_member"
@@ -372,7 +372,7 @@ owner = "triplespace-projections::actors"
 holds = ["content"]
 erase = { rederive = "actors" }
 hide = "read-time"
-why = "The pages and entities a set's ACL record lists, by ID, rewritten whole from each record of the set. No entry point erases such a record yet (03 §9.10). Read with the set's ACL, by the viewer."
+why = "The pages and entities a set's ACL record lists, by ID, rewritten whole from each record of the set. The erase route takes an ACL record's comment alone (03 §9.10; 0126 A29), which this table does not hold. Read with the set's ACL, by the viewer."
 
 [[table]]
 name = "signing_key"
@@ -380,15 +380,15 @@ owner = "triplespace-projections::actors"
 holds = ["content"]
 erase = { rederive = "actors" }
 hide = "read-time"
-why = "An account's registered signing keys: the public key, its ID, its validity and whether it is revoked. One account owns a key on a tenant, by the unique index on `(tenant, key_id)` (0129 A5). No entry point erases such a record yet (03 §9.10); replaying an erased registration writes nothing, so the row an incremental replay made stays and a rebuild makes none. A key is listed for its account, which the viewer may withhold."
+why = "An account's registered signing keys: the public key, its ID, its validity and whether it is revoked. One account owns a key on a tenant, by the unique index on `(tenant, key_id)` (0129 A5). The erase route takes a key record's comment alone (03 §9.10; 0126 A29), which this table does not hold; replaying one that lost its content writes nothing. A key is listed for its account, which the viewer may withhold."
 
 [[table]]
 name = "registry"
 owner = "triplespace-projections::registry"
-holds = ["content"]
+holds = ["content", "attestation"]
 erase = { rederive = "registry" }
 hide = "read-time"
-why = "The current configuration, an entry per kind and code, with who set it. The erase route takes the content of a config record other than a group's or one the instance set (03 §9.10; 0126 A29): the entry falls back to the newest record of its key that survives (`registry::erased`), and replaying an erased config record changes nothing. It names no target a `read` ACL hides; it is read by its kind, by the code that applies it and by the settings routes."
+why = "The current configuration, an entry per kind and code, with who set it. The erase route takes the content of a config record other than a group's or one the instance set (03 §9.10; 0126 A29): the entry falls back to the newest record of its key that survives (`registry::erased`), and replaying an erased config record changes nothing. Its attestation, which says who set the entry, goes only with its content, and an entry written again is written with what its record still says. It names no target a `read` ACL hides; it is read by its kind, by the code that applies it and by the settings routes."
 
 [[table]]
 name = "keyed_surrogate"
@@ -417,10 +417,10 @@ why = "The keys of a mirror's partition, or of a tenant's entity source's (0126 
 [[table]]
 name = "job"
 owner = "triplespace-projections::jobs"
-holds = ["content", "comment"]
+holds = ["content", "comment", "attestation"]
 erase = { rederive = "jobs" }
 hide = "read-time"
-why = "A job's row, from its events in the log: who ran it and for whom, its source, mode, parameters, status and counts. Why it was run is among the parameters, from the comment of its start, or from the content of a start written before that. An erasure of a job's event writes the row again from the job's events (`jobs::erased`; 03 §9.10; 0126 A32, A60): without the reason where the comment went, with no source, graph or parameters where an older start's content went with it, and as `erased`, with no counts, where the event that closed the job lost its content. A job's accounts reach an answer through the viewer, its parameters without a hidden account's key (09 §9.9), and its reason only while the start's comment is not hidden."
+why = "A job's row, from its events in the log: who ran it, from its start's attestation, and for whom, its source, mode, parameters, status and counts. Why it was run is among the parameters, from the comment of its start, or from the content of a start written before that. An erasure of a job's event writes the row again from the job's events (`jobs::erased`; 03 §9.10; 0126 A32, A60, A66): without the reason where the comment went, with no source, graph or parameters where an older start's content went with it, as `erased`, with no counts, where the event that closed the job lost its content, and with no account where the start lost its attestation, which no route takes. A job's accounts reach an answer through the viewer, its parameters without a hidden account's key (09 §9.9), and its reason only while the start's comment is not hidden."
 
 [[table]]
 name = "job_reject"

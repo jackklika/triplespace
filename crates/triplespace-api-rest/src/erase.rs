@@ -165,7 +165,7 @@ fn allowed(
     }
     let object: Map<String, Value> = match serde_json::from_slice(body) {
         Ok(Value::Object(o)) => o,
-        _ => {
+        Ok(_) | Err(_) => {
             return Err(error(
                 StatusCode::BAD_REQUEST,
                 "badbody",

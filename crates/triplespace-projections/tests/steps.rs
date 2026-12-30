@@ -2669,6 +2669,112 @@ async fn a_takedown_reaches_every_tenant_and_an_erasure_its_own() {
     );
 }
 
+// 03 §9.10; 0126 §1, §2 (A66): who ran a job, who set an entry of the configuration and
+// the job that wrote an entity's newest change set are in the attestation of a record,
+// so an erasure of that part leaves none of them, as a rebuild does.
+#[tokio::test]
+async fn an_erased_attestation_leaves_no_value_of_it() {
+    if skipped() {
+        return;
+    }
+    let (client, backend) = fresh().await;
+    let client = seed(client).await;
+    more_partitions(&client).await;
+    let p = pipeline();
+    let order = [
+        CONFIG_PARTITION,
+        TENANT_CONFIG,
+        INSTANCE_LOG,
+        MIRROR,
+        LOCAL,
+        TENANT_LOG,
+    ];
+    let mut store = PgLog::new(client);
+    store
+        .append(TENANT_CONFIG, reconcile(&json!({"infer": false})))
+        .await
+        .unwrap();
+    // The newest change set about the item, by the tenant's job.
+    store
+        .append(
+            LOCAL,
+            draft(
+                PAYLOAD_CHANGESET,
+                "Q6",
+                &json!({"op": "add", "id": "Q6", "labels": {"de": "Sechs"}}),
+                Some(8),
+                Some(6),
+            ),
+        )
+        .await
+        .unwrap();
+    for partition in order {
+        p.catch_up(&backend, &store, partition, 10).await.unwrap();
+    }
+    let attested = "SELECT 'job|' || actor_key FROM view.job WHERE tenant = 'librarybase'
+         UNION ALL SELECT 'setting|' || coalesce(actor, '-') FROM view.registry
+          WHERE tenant = 'librarybase' AND kind = 'reconcile'
+         UNION ALL SELECT 'cursor|' || coalesce(job_id::text, '-') FROM view.entity_source
+          WHERE tenant = 'librarybase' AND entity_id = 'Q6'";
+    assert_eq!(
+        sorted(store.client(), attested).await,
+        ["cursor|8", "job|local:1", "setting|local:1"]
+    );
+    for (partition, sql) in [
+        (
+            TENANT_LOG,
+            "SELECT min(\"offset\") FROM log.record WHERE partition = $1",
+        ),
+        (
+            TENANT_CONFIG,
+            "SELECT max(\"offset\") FROM log.record WHERE partition = $1",
+        ),
+        (
+            LOCAL,
+            "SELECT max(\"offset\") FROM log.record WHERE partition = $1",
+        ),
+    ] {
+        let offset: i64 = store
+            .client()
+            .query_one(
+                sql,
+                &[&scatter_log_postgres::ids::partition_to_db(partition)],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let offset = u64::try_from(offset).unwrap();
+        store
+            .erase_parts(partition, offset, &[scatter_log::body::ATTESTATION])
+            .await
+            .unwrap();
+        let mut cx = scatter_projection::Backend::begin(&backend).await.unwrap();
+        triplespace_projections::erasure::rederive(
+            &mut cx,
+            TENANT,
+            partition,
+            &[offset],
+            offset + 1,
+        )
+        .await
+        .unwrap();
+        scatter_projection::Backend::commit(&backend, cx)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        sorted(store.client(), attested).await,
+        ["cursor|-", "job|", "setting|-"]
+    );
+    let live = snapshot(store.client()).await;
+    p.rebuild(&backend, &store, &order, 3).await.unwrap();
+    assert_eq!(snapshot(store.client()).await, live);
+    assert_eq!(
+        sorted(store.client(), attested).await,
+        ["cursor|-", "job|", "setting|-"]
+    );
+}
+
 /// Every row of the cluster tables, but for a cluster's version, which counts recomputations.
 async fn identity_rows(client: &Client) -> Vec<String> {
     let mut out = Vec::new();

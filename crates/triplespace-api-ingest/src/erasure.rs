@@ -4,8 +4,10 @@
 //! registries name for an erasure ([`triplespace_projections::erasure::dispatch`];
 //! 03 §9.10). Every entry point here goes through `apply` once it has appended.
 //!
-//! [`erase`] is the erase route's: the revisions of a tenant's `local` and `pages`
-//! partitions, by offset, checked first ([`check`]). A change set loses any of its three
+//! [`erase`] is the erase route's, by offset, checked first ([`check`]): the revisions of
+//! a tenant's `local` and `pages` partitions, and the parts that the records of its
+//! `actors`, `log` and `config` partitions may lose (03 §9.10; 0126 A29).
+//! A change set loses any of its three
 //! parts, all of them where none are named. A page record loses its `text`, `comment` or
 //! `attestation`, those three where none are named, but not its `content`, the operation
 //! that sets its title and model ([`triplespace_projections::erasure`]). A thread record,
@@ -17,9 +19,10 @@
 //! bytes out of the views (12 §5.2; 0039 A23). [`erase_subject`] takes every revision of
 //! an entity or a page, a file page's versions with it, or every record of a thread,
 //! whose shell stays unless `content` is named
-//! with the rest, which takes the thread whole (0006 A64). `append_erase` is the mechanism
-//! alone, for a caller that erases its own kind of record and keeps its own views, as
-//! unlinking an account does with its binding (`crate::accounts`).
+//! with the rest, which takes the thread whole (0006 A64). [`erase_own_record`] takes one
+//! record whole for the service that wrote it: an account's binding, a link or a login's
+//! record, which their holder removes. `append_erase` is what each of these does first,
+//! and nothing outside this module appends an `erase` record.
 //!
 //! [`erase_mirror`] is a takedown of a mirrored entity (01 §5.4; 0006 A66; 0126 A64):
 //! every record under its key in the provider's mirror partition, or in the partition of
@@ -102,7 +105,9 @@ const UPLOAD: &str = triplespace_projections::files::PAYLOAD;
 #[derive(Debug, thiserror::Error)]
 pub enum EraseError {
     /// The partition is not one of the tenant's that the route reaches.
-    #[error("the erase route reaches the revisions of the tenant's local and pages partitions")]
+    #[error(
+        "the erase route reaches the records of this wiki's local, pages, actors, log and config partitions; a mirrored entity is taken down by its ID"
+    )]
     Partition,
     /// No record is at the offset, or it was compacted away.
     #[error("no record is at offset {0}")]
@@ -262,11 +267,13 @@ fn known_reasons(added: Option<&serde_json::Value>) -> Vec<String> {
 const PAGE_PARTS: [&str; 3] = ["text", "comment", "attestation"];
 
 /// Checks an erasure the route asks for (0006 A38), and returns the one to write: the
-/// partition is the tenant's `local` or `pages`, the reason class is a known one, every
-/// offset holds a revision there with the parts named (a file version's upload record
-/// is one), a page record's content is not among them, and a page's latest revision
-/// keeps its text. A page record's parts are written out where none were named, since an
-/// `erase` that names none erases all; an erasure of upload records alone names none.
+/// partition is one of the tenant's that the route reaches and the reason class is a
+/// known one. In `local` and `pages` every offset holds a revision with the parts named (a
+/// file version's upload record is one), a page record's content is not among them, and a
+/// page's latest revision keeps its text. A page record's parts are written out where
+/// none were named, since an `erase` that names none erases all; an erasure of upload
+/// records alone names none. In `actors`, `log` and `config` each record may lose the
+/// parts 03 §9.10 says its kind may (0126 A29, A32).
 ///
 /// # Errors
 ///
@@ -466,7 +473,7 @@ async fn check_acts(cx: &PgCx, partition: u64, erase: &Erase) -> Result<Erase, E
 fn mints(record: &Record) -> bool {
     match threads::read_record(record) {
         Ok(Some(r)) => !matches!(r.op, ThreadOp::Post { .. } | ThreadOp::Edit { .. }),
-        _ => threads::minted(record) != scatter_threads::Minted::default(),
+        Ok(None) | Err(_) => threads::minted(record) != scatter_threads::Minted::default(),
     }
 }
 

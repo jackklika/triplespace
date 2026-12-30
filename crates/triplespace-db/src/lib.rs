@@ -415,6 +415,10 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0093_erased_queues",
         sql: include_str!("../migrations/0093_erased_queues.sql"),
     },
+    Migration {
+        name: "0095_activity_acts_alone",
+        sql: include_str!("../migrations/0095_activity_acts_alone.sql"),
+    },
 ];
 
 /// The crate name migrations are recorded under.

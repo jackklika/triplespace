@@ -1441,6 +1441,23 @@ fn shown_comment(record: &Record, columns: &Columns) -> Option<String> {
     }
 }
 
+/// Whether a record of this payload type is an act the table lists. A setting's record, a
+/// link's, a binding's, a login's and an uploaded version's are not (0126 A66).
+pub(crate) fn has_row(header: &Header) -> bool {
+    header.partition != CONFIG_PARTITION
+        && (header.payload_type == PAYLOAD_CHANGESET
+            || header.payload_type == PAYLOAD_LOGEVENT
+            || header.payload_type == PAYLOAD_RECLAIM
+            || header.payload_type == scatter_pages::PAYLOAD_PAGE
+            || header.payload_type == scatter_threads::PAYLOAD_THREAD
+            || header.payload_type == crate::actors::payload::ACL
+            || header.payload_type == crate::actors::payload::MEMBERSHIP
+            || header.payload_type == crate::actors::payload::BLOCK
+            || header.payload_type == crate::actors::payload::ACTOR
+            || header.payload_type == crate::actors::payload::KEY
+            || header.payload_type == crate::erasure::PAYLOAD)
+}
+
 /// Applies one record: its row in `view.activity`.
 #[allow(clippy::too_many_lines)]
 pub(crate) async fn apply_record(cx: &PgCx, record: &Record) -> Result<Applied, String> {
@@ -1678,18 +1695,7 @@ impl<B: Backend<Cx = PgCx>> Projection<B> for ActivityProjection {
     }
 
     fn accepts(&self, header: &Header) -> bool {
-        header.partition != CONFIG_PARTITION
-            && (header.payload_type == PAYLOAD_CHANGESET
-                || header.payload_type == PAYLOAD_LOGEVENT
-                || header.payload_type == PAYLOAD_RECLAIM
-                || header.payload_type == scatter_pages::PAYLOAD_PAGE
-                || header.payload_type == scatter_threads::PAYLOAD_THREAD
-                || header.payload_type == crate::actors::payload::ACL
-                || header.payload_type == crate::actors::payload::MEMBERSHIP
-                || header.payload_type == crate::actors::payload::BLOCK
-                || header.payload_type == crate::actors::payload::ACTOR
-                || header.payload_type == crate::actors::payload::KEY
-                || header.payload_type == crate::erasure::PAYLOAD)
+        has_row(header)
     }
 
     /// A change-set's row is made from the record alone, and a page revision's from the

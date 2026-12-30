@@ -26,8 +26,13 @@
 //! (`hide = { flag = … }`) is run, and [`crate::hiding::dispatch`] calls those, a step of
 //! the pipeline at a time.
 //!
-//! The erase route reaches the revisions of a tenant's `local` and `pages` partitions
-//! ([`reached`]). A page record's text is its `text` part, which may be erased but on the
+//! What an erasure may take is its entry point's to check (`triplespace-api-ingest`;
+//! 03 §9.10): a revision of a tenant's `local` and `pages` partitions ([`reached`]), a
+//! part of a record of its `actors`, `log` and `config`, a record a service wrote and its
+//! holder removes, or, by a takedown, every record of an entity of a mirror or of one of
+//! the tenant's entity sources.
+//!
+//! A page record's text is its `text` part, which may be erased but on the
 //! page's latest revision, since the page's text, links and categories are drawn from it,
 //! and MediaWiki refuses to hide it too ([`current_page_revision`]). A page record's
 //! `content` part is its operation, the title and content model it sets, without which a
@@ -355,10 +360,16 @@ impl Erasure<'_> {
     /// The entities whose change sets lost their content, each once, in the targets'
     /// order: those folded and composed again.
     fn folded(&self) -> Vec<EntityId> {
+        self.entities_where(text_erased)
+    }
+
+    /// The entities of the change sets among the targets that `lost` holds of, each once,
+    /// in the targets' order.
+    fn entities_where(&self, lost: impl Fn(&Record) -> bool) -> Vec<EntityId> {
         let mut out: Vec<EntityId> = Vec::new();
         for record in &self.targets {
             if record.header().payload_type == PAYLOAD_CHANGESET
-                && text_erased(record)
+                && lost(record)
                 && let Some(id) = self.entity_of(record)
                 && !out.contains(id)
             {
@@ -720,14 +731,17 @@ mod run {
     use crate::common::{PAYLOAD_CHANGESET, PAYLOAD_LOGEVENT};
 
     /// `view.activity`: each target's row again from the erased record, with the erased
-    /// parts' bits (01 §5.3).
+    /// parts' bits (01 §5.3). The record of a setting, a link or an uploaded version has no
+    /// row there, and its erasure gives it none (0126 A66).
     pub(super) async fn activity(
         cx: &PgCx,
         e: &Erasure<'_>,
         _: &mut Changed,
     ) -> Result<(), String> {
         for record in &e.targets {
-            crate::activity::apply_record(cx, record).await?;
+            if crate::activity::has_row(record.header()) {
+                crate::activity::apply_record(cx, record).await?;
+            }
         }
         Ok(())
     }
@@ -756,7 +770,8 @@ mod run {
     }
 
     /// `view.registry`: the entry of a config record that lost its content falls back to
-    /// the newest record of its key that survives (0126 A29).
+    /// the newest record of its key that survives (0126 A29); and one that lost its
+    /// attestation, which says who set it, is written again without that (A66).
     pub(super) async fn registry(
         cx: &PgCx,
         e: &Erasure<'_>,
@@ -764,7 +779,7 @@ mod run {
     ) -> Result<(), String> {
         for record in &e.targets {
             if record.header().payload_type == scatter_log::registry::PAYLOAD_CONFIG
-                && record.body().content().is_erased()
+                && (record.body().content().is_erased() || record.body().attestation().is_erased())
             {
                 crate::registry::erased(cx, record).await?;
             }
@@ -772,14 +787,18 @@ mod run {
         Ok(())
     }
 
-    /// A job's tables, where an event of a job lost its content or its comment: the job's
-    /// rows are written again from its events. The rejected lines of an event that lost its
-    /// content go, and a job it closed stays closed with no counts (0126 A32, A33); why
-    /// a job was run goes with its start's comment (0126 A60).
+    /// A job's tables, where an event of a job lost a part: the job's rows are written
+    /// again from its events. The rejected lines of an event that lost its content go, and
+    /// a job it closed stays closed with no counts (0126 A32, A33); why a job was run goes
+    /// with its start's comment (0126 A60), and who ran it with its start's attestation
+    /// (A66).
     pub(super) async fn jobs(cx: &PgCx, e: &Erasure<'_>, _: &mut Changed) -> Result<(), String> {
         for record in &e.targets {
+            let body = record.body();
             if record.header().payload_type == PAYLOAD_LOGEVENT
-                && (record.body().content().is_erased() || record.body().comment().is_erased())
+                && (body.content().is_erased()
+                    || body.comment().is_erased()
+                    || body.attestation().is_erased())
             {
                 crate::jobs::erased(cx, e.tenant, record).await?;
             }
@@ -892,9 +911,11 @@ mod run {
     }
 
     /// An entity's sources: the version cursor of each entity folded again is set back
-    /// to the newest change set left, with that one's content hash (01 §5.3).
+    /// to the newest change set left, with that one's content hash (01 §5.3). The cursor
+    /// names the job its change set was written by, which the attestation says, so it is
+    /// written again where only that went (0126 A66).
     pub(super) async fn sources(cx: &PgCx, e: &Erasure<'_>, _: &mut Changed) -> Result<(), String> {
-        for id in e.folded() {
+        for id in e.entities_where(|r| text_erased(r) || r.body().attestation().is_erased()) {
             crate::sources::reset_cursor(cx, e.partition, &id).await?;
         }
         Ok(())
@@ -1140,8 +1161,8 @@ pub async fn dispatch(
     // tenant's kept files with it, here, in its unit of work (03 §9.9; 0126 A20, A25).
     if exported {
         crate::export_epoch::void(cx, tenant).await?;
-        // Nor is the file a job was submitted with, claimed or not, which a run of the job
-        // would write from afterwards (0126 A38, A48).
+        // Nor is the file a job was submitted with, claimed or not, which a run of the
+        // job would write from again (0126 A38, A48).
         crate::jobs::take_files(cx, tenant).await?;
         // Nor are the lines a follower refused today, which it keeps until its day closes
         // (0126 A58). The instance has a provider's follower alone, which a takedown in
@@ -1472,7 +1493,13 @@ pub(crate) mod tests {
         // An attestation, which an actor's name is kept for: a post's row holds one.
         let who = erasure(vec![target(PAYLOAD_CHANGESET, Some("Q1"), &[ATTESTATION])]);
         assert!(who.took(Part::Attestation) && who.took(Part::Name));
-        assert_eq!(names(&who), ["activity", "actors", "threads", "files"]);
+        // So do a job's row, a setting's and an entity's cursor, which names a job.
+        assert_eq!(
+            names(&who),
+            [
+                "activity", "actors", "registry", "jobs", "threads", "files", "sources"
+            ]
+        );
         // Content: every handler that re-derives, in the order the erasure needs, the
         // identity tables before the entities are folded and composed and the reports
         // last; then the three of the crates above.

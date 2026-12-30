@@ -371,14 +371,15 @@ async fn replay_erased(cx: &PgCx, record: &Record) -> Result<u64, String> {
     .map_err(|e| sql(&e))
 }
 
-/// What an erasure of a job event's content or comment does, in the erasure's unit of
-/// work: the job's rows are written again from the events under its key, as a rebuild
-/// writes them, so what the event no longer says is in neither. Why a job is run is in
-/// the row its runner runs it from too (`ops.job_queue.params`), which loses it here: a
+/// What an erasure of a part of a job's event does, in the erasure's unit of work: the
+/// job's rows are written again from the events under its key, as a rebuild writes them,
+/// so what the event no longer says is in neither: a start that lost its attestation
+/// names no account that ran the job. Why a job is run is in the row its runner runs it
+/// from too (`ops.job_queue.params`), which loses it here: a
 /// run that has begun holds its own copy until it ends, and the records it writes give it
 /// as their comment, which an erasure of each takes.
 ///
-/// 0126 §2 (A32, A60).
+/// 0126 §2 (A32, A60, A66).
 ///
 /// # Errors
 ///
@@ -400,6 +401,9 @@ pub(crate) async fn erased(cx: &PgCx, tenant: &str, record: &Record) -> Result<(
         .map_err(|e| e.to_string())?;
     for (_, event) in &events {
         apply_event(cx, event).await?;
+    }
+    if !record.body().content().is_erased() && !record.body().comment().is_erased() {
+        return Ok(());
     }
     cx.execute(
         "UPDATE ops.job_queue SET params = params - 'summary' - 'reason'
