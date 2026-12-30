@@ -1112,7 +1112,7 @@ pub async fn state<C: PgClient>(c: &C, tenant: &str, report: &Report) -> Result<
 /// A page of a report: up to `limit` rows from `offset`, and whether there are more.
 ///
 /// A projection report's are its stored entries, unless a restriction's work waits
-/// ([`restriction_waits`]): then they are what its build selects now, under the
+/// (`restriction_waits`): then they are what its build selects now, under the
 /// restrictions as they stand, in the same order. So the rows, their counts and the
 /// paging are those the worker is about to store, and no read answers with what the
 /// restriction hides for the worker's lag (0047 §4.5; 0126 A51).

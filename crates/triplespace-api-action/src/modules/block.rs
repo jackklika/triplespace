@@ -730,7 +730,7 @@ fn asked_range(param: &str, value: &str) -> Result<Range, ApiError> {
 
 /// The caller's own block in force, as `meta=userinfo&uiprop=blockinfo` reports it in
 /// MediaWiki's fields (09 §3.3): the tenant's before the instance's. A reason hidden in
-/// the log is withheld here too, and the answer says that it is ([`Told`]).
+/// the log is withheld here too, and the answer says that it is (`Told`).
 pub async fn own(ctx: &Ctx) -> Result<Option<serde_json::Map<String, Value>>, ApiError> {
     let Some(key) = ctx.caller.identity.actor_key.as_deref() else {
         return Ok(None);

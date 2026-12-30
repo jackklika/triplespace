@@ -81,6 +81,7 @@ Log entries whose Source ends in *unconfirmed*: decisions made in code and logge
 | [0013 A130](0013-postgres-storage.md#a130-the-erasure-worker-vacuums-the-tables-of-private-as-the-accounts-services-role) | 2026-12-28 | The erasure worker vacuums the tables of `private`, as the accounts service's role |
 | [0013 A131](0013-postgres-storage.md#a131-records-written-together-are-replayed-in-the-order-their-partitions-depend-on) | 2026-12-30 | Records written together are replayed in the order their partitions depend on |
 | [0013 A132](0013-postgres-storage.md#a132-a-bootstrap-load-lets-other-writers-in-between-its-blocks) | 2026-12-30 | A bootstrap load lets other writers in between its blocks |
+| [0013 A133](0013-postgres-storage.md#a133-while-a-rebuild-has-not-finished-the-views-nothing-is-served-from-them-and-nothing-works-on-them) | 2026-12-30 | While a rebuild has not finished the views, nothing is served from them and nothing works on them |
 | [0014 A36](0014-caches-and-search.md#a36-every-public-answer-carries-its-tenants-tag-and-the-pages-it-lists) | 2026-12-08 | Every public answer carries its tenant's tag, and the pages it lists |
 | [0014 A38](0014-caches-and-search.md#a38-how-l0-learns-of-a-change) | 2026-12-08 | How L0 learns of a change |
 | [0014 A39](0014-caches-and-search.md#a39-the-l0-epoch) | 2026-12-08 | The L0 epoch |
@@ -380,7 +381,6 @@ Every unsettled question in every ADR (24 §8), with its first sentence. Settle 
 | [0013 Q4](0013-postgres-storage.md) | Statement rows for the local graph | Whether `statement_assertion` should also index property and rank for every local statement, so that per-property views of large local entities can be paged in SQL instead of from the blob. |
 | [0013 Q8](0013-postgres-storage.md) | Partition count at farm scale | and whether small tenants share physical child tables (0018 Q1). |
 | [0013 Q9](0013-postgres-storage.md) | The addressing projection's role | §7 runs it under the notifier's role because it writes to `private`; whether `ops.projection_state` should record its position like the others, or `private.inbox` should carry its own high-water mark, is an implementatio… |
-| [0013 Q13](0013-postgres-storage.md) | What an instance answers while a rebuild runs, and after one that stops | A rebuild empties the views in a transaction of its own and replays the log in batches (03 §6.1), so an instance is short of its log until the rebuild ends, and stays so where the rebuild stops; a tenant whose settings w… |
 | [0014 Q1](0014-caches-and-search.md) | TTL ceilings and `s-maxage` | in §4 and §6 are starting values. |
 | [0014 Q2](0014-caches-and-search.md) | Analysis configuration | Whether to vendor CirrusSearch's per-language analyzer settings, which are extensive and depend on plugins, or start from OpenSearch's built-in language analyzers and grow. |
 | [0014 Q3](0014-caches-and-search.md) | `statement_keywords` scope | Which properties are indexed for `haswbstatement:` at Wikidata scale; indexing all of them is what makes that field large. |

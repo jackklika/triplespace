@@ -299,7 +299,7 @@ fn pg(e: tokio_postgres::Error) -> ProjectionError {
 }
 
 /// What a failed row of the queue holds in place of its error once an erasure has taken
-/// the error's text ([`forget_errors`]). Trying the row again says the error again.
+/// the error's text (`forget_errors`). Trying the row again says the error again.
 pub const ERROR_ERASED: &str = "the text of this error went with an erasure";
 
 /// Takes the text of the errors the queue keeps, for an erasure (03 §9.9; 0126 A57): an

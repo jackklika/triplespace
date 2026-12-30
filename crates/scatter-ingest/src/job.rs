@@ -154,7 +154,7 @@ impl Job {
 
     /// Appends the start record under a job ID minted earlier: the runner's, minted at
     /// submission so that the job has an ID while it waits (0104 §4). Why the job is run,
-    /// where its submitter said ([`why`]), is the record's comment part.
+    /// where its submitter said (`why`), is the record's comment part.
     #[allow(clippy::too_many_arguments)]
     pub async fn start_as<S: IngestStore>(
         store: &S,

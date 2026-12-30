@@ -326,7 +326,7 @@ pub struct Erasure<'a> {
     pub gone: Option<Gone>,
     /// The targets that hold a record, as they read once erased, in the order named.
     pub targets: Vec<Record>,
-    /// The entity each header key among the targets names ([`entities_named`]): an erased
+    /// The entity each header key among the targets names (`entities_named`): an erased
     /// change set says what it was about in its key alone.
     pub entities: BTreeMap<String, EntityId>,
 }

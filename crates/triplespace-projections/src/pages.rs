@@ -22,7 +22,7 @@
 //! names (0008 A37), with the tenant's own namespaces (10 §1.3 rule 4; 0008 A54).
 //!
 //! All of these are what anyone may read. While the text a page shows is hidden, its rows
-//! are those of a page whose text is not held ([`hide_text`]; 09 §6.3; 0126 A69), so a
+//! are those of a page whose text is not held (`hide_text`; 09 §6.3; 0126 A69), so a
 //! reader of them asks no hiding; `view.entity_revision` keeps the text, and its readers do.
 
 use std::collections::BTreeSet;

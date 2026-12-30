@@ -278,7 +278,7 @@ pub async fn by_revid(
 
 /// The text of a page after a revision; `None` when the revision's text is not stored
 /// (withheld or erased), is hidden (0023 §5), or the revision is not the page's. Every
-/// read of a page's text by this crate comes through here but [`left_text_at`], so a
+/// read of a page's text by this crate comes through here but `left_text_at`, so a
 /// hidden text reaches no view, transclusion or edit base.
 pub async fn text_at(
     db: &Client,

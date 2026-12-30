@@ -699,7 +699,7 @@ pub async fn erase_own_record(
 /// (`apply`), all in the caller's unit of work.
 ///
 /// Erasing a record of the `config` partition takes the events of the `log` partition
-/// that quote it as well ([`setting_events`]). It holds the lock a save of the settings
+/// that quote it as well (`setting_events`). It holds the lock a save of the settings
 /// holds, so that no save writes such an event meanwhile, and then the two partitions in
 /// the order a save takes them, before anything else: what an erasure does to the
 /// followers' rows comes after the `log` partition there, as it does where a follower
