@@ -280,7 +280,8 @@ pub(crate) mod run {
             | Target::Blob(_) => return Ok(()),
         };
         let h = hiding.record.header();
-        crate::reports::queue(cx, hiding.tenant, h.partition, h.offset, &[key].into()).await
+        let keys = [key].into();
+        crate::reports::queue_restricting(cx, hiding.tenant, h.partition, h.offset, &keys).await
     }
 
     /// What the views draw from the text a page shows (09 §6.3; 0126 A69): its length, its
@@ -307,7 +308,7 @@ pub(crate) mod run {
         }
         page.touched.insert(format!("page:{}", page.page_id));
         let h = hiding.record.header();
-        crate::reports::queue(cx, tenant, h.partition, h.offset, &page.touched).await?;
+        crate::reports::queue_restricting(cx, tenant, h.partition, h.offset, &page.touched).await?;
         shown.tags.push(Tag::Tenant(tenant.to_owned()));
         if page.ns == scatter_titles::INTERFACE {
             let sql = |e: tokio_postgres::Error| crate::common::describe(&e);

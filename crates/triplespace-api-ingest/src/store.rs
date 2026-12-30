@@ -462,6 +462,18 @@ impl Backend for PgIngest {
             .await
     }
 
+    async fn claim_stalled(
+        &self,
+        cx: &mut PgCx,
+        consumer: &str,
+        tenant: &str,
+        max_attempts: u32,
+    ) -> Result<Vec<Queued>, ProjectionError> {
+        self.backend
+            .claim_stalled(cx, consumer, tenant, max_attempts)
+            .await
+    }
+
     async fn finish(&self, cx: &mut PgCx, ids: &[u64]) -> Result<(), ProjectionError> {
         self.backend.finish(cx, ids).await
     }

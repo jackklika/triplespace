@@ -21,6 +21,13 @@
 //!    next tenant. An item that has failed [`Worker::max_attempts`] times is left out of
 //!    every lease, so one poisoned key stops neither its tenant nor the queue; it waits
 //!    in the lag report for an operator.
+//! 5. **Go on trying what may not be given up.** Of some work the readers depend until it
+//!    is applied, and the backend keeps which: such an item, once it has failed as often,
+//!    is **stalled** and not left out. Each pass leases one key of a tenant's stalled items
+//!    that is due ([`crate::Backend::claim_stalled`]), in a unit of work of its own, so
+//!    that an item that failed for being in one batch with a poisoned key is applied; and
+//!    the time to its next attempt grows to a bound with every failure, so that one that
+//!    cannot be applied costs little and is applied soon after its cause is gone.
 //!
 //! A read never does this work: a page shows the lag ([`crate::Backend::queue_lag`]) and
 //! the worker catches up behind it.
@@ -140,7 +147,8 @@ impl<B: Backend> Worker<B> {
     }
 
     /// One pass over every consumer and every tenant with work for it: at most one
-    /// batch per tenant per consumer. Call it again while [`Ran::idle`] is false.
+    /// batch per tenant per consumer, and one stalled key. Call it again while
+    /// [`Ran::idle`] is false.
     ///
     /// # Errors
     ///
@@ -191,23 +199,34 @@ impl<B: Backend> Worker<B> {
         tenant: &str,
         ran: &mut Ran,
     ) -> Result<(), ProjectionError> {
+        self.run_batch(backend, consumer, tenant, false, ran)
+            .await?;
+        self.run_batch(backend, consumer, tenant, true, ran).await
+    }
+
+    /// Leases and applies a tenant's oldest items in one unit of work, or, where
+    /// `stalled`, the one key of its stalled items whose turn it is.
+    async fn run_batch(
+        &self,
+        backend: &B,
+        consumer: &dyn Consumer<B>,
+        tenant: &str,
+        stalled: bool,
+        ran: &mut Ran,
+    ) -> Result<(), ProjectionError> {
         let mut cx = backend.begin().await?;
-        if !backend
-            .lock_tenant(&mut cx, consumer.name(), tenant)
-            .await?
-        {
+        let (name, max) = (consumer.name(), self.max_attempts);
+        if !backend.lock_tenant(&mut cx, name, tenant).await? {
             backend.rollback(cx).await?;
             return Ok(());
         }
-        let leased = backend
-            .claim(
-                &mut cx,
-                consumer.name(),
-                tenant,
-                self.batch,
-                self.max_attempts,
-            )
-            .await?;
+        let leased = if stalled {
+            backend.claim_stalled(&mut cx, name, tenant, max).await?
+        } else {
+            backend
+                .claim(&mut cx, name, tenant, self.batch, max)
+                .await?
+        };
         if leased.is_empty() {
             backend.rollback(cx).await?;
             return Ok(());

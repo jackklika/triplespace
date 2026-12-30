@@ -292,11 +292,36 @@ fn backend(e: impl std::fmt::Display) -> ProjectionError {
     ProjectionError::Backend(e.to_string())
 }
 
+/// A row of `ops.projection_work` as a worker leases it: its ID, consumer, tenant,
+/// partition, offset, key and attempts.
+fn queued(r: &tokio_postgres::Row) -> Result<Queued, ProjectionError> {
+    Ok(Queued {
+        id: u64::try_from(r.get::<_, i64>(0)).map_err(backend)?,
+        work: Work {
+            projection: r.get(1),
+            tenant: r.get(2),
+            partition: scatter_log_postgres::ids::partition_from_db(r.get(3)),
+            offset: u64::try_from(r.get::<_, i64>(4)).map_err(backend)?,
+            key: r.get(5),
+        },
+        attempts: u32::try_from(r.get::<_, i32>(6)).unwrap_or(u32::MAX),
+    })
+}
+
 /// A Postgres error, with the server's message rather than the driver's "db error".
 #[allow(clippy::needless_pass_by_value)]
 fn pg(e: tokio_postgres::Error) -> ProjectionError {
     ProjectionError::Backend(crate::common::describe(&e))
 }
+
+/// When the worker tries a stalled row of `ops.projection_work` again, in SQL, with `$1` the
+/// attempts after which a row is leased with the others no longer: a second after the
+/// attempt that made it one, twice as long after each that follows, and five minutes at
+/// most, as a partition's composition is tried again (0083 A11). A stalled row is one that
+/// `restricts` (03 §6.1; 0126 A75): while it waits the reports are read live, so it is
+/// never given up. `NULL` for a row that has not failed.
+pub const NEXT_ATTEMPT: &str =
+    "failed_at + least(300, power(2, least(attempts - $1, 16))) * interval '1 second'";
 
 /// What a failed row of the queue holds in place of its error once an erasure has taken
 /// the error's text (`forget_errors`). Trying the row again says the error again.
@@ -506,10 +531,14 @@ impl Backend for PgBackend {
     ) -> Result<Vec<String>, ProjectionError> {
         let rows = cx
             .query(
-                "SELECT tenant FROM ops.projection_work
-                 WHERE projection = $1 AND attempts < $2
-                 GROUP BY tenant ORDER BY min(id)",
-                &[&consumer, &i32::try_from(max_attempts).unwrap_or(i32::MAX)],
+                &format!(
+                    "SELECT tenant FROM ops.projection_work
+                     WHERE projection = $2
+                       AND (attempts < $1
+                            OR restricts AND coalesce({NEXT_ATTEMPT} <= now(), true))
+                     GROUP BY tenant ORDER BY min(id)"
+                ),
+                &[&i32::try_from(max_attempts).unwrap_or(i32::MAX), &consumer],
             )
             .await
             .map_err(pg)?;
@@ -597,21 +626,40 @@ impl Backend for PgBackend {
             )
             .await
             .map_err(pg)?;
-        rows.iter()
-            .map(|r| {
-                Ok(Queued {
-                    id: u64::try_from(r.get::<_, i64>(0)).map_err(backend)?,
-                    work: Work {
-                        projection: r.get(1),
-                        tenant: r.get(2),
-                        partition: scatter_log_postgres::ids::partition_from_db(r.get(3)),
-                        offset: u64::try_from(r.get::<_, i64>(4)).map_err(backend)?,
-                        key: r.get(5),
-                    },
-                    attempts: u32::try_from(r.get::<_, i32>(6)).unwrap_or(u32::MAX),
-                })
-            })
-            .collect()
+        rows.iter().map(queued).collect()
+    }
+
+    /// The stalled rows are those that `restrict`; the key whose last attempt is longest
+    /// ago comes first, so that one that keeps failing holds up no other.
+    async fn claim_stalled(
+        &self,
+        cx: &mut PgCx,
+        consumer: &str,
+        tenant: &str,
+        max_attempts: u32,
+    ) -> Result<Vec<Queued>, ProjectionError> {
+        let rows = cx
+            .query(
+                &format!(
+                    "SELECT id, projection, tenant, partition, \"offset\", key, attempts
+                     FROM ops.projection_work
+                     WHERE projection = $2 AND tenant = $3 AND restricts AND attempts >= $1
+                       AND key = (SELECT key FROM ops.projection_work
+                                  WHERE projection = $2 AND tenant = $3 AND restricts
+                                    AND attempts >= $1
+                                    AND coalesce({NEXT_ATTEMPT} <= now(), true)
+                                  ORDER BY failed_at NULLS FIRST, id LIMIT 1)
+                     ORDER BY id FOR UPDATE SKIP LOCKED"
+                ),
+                &[
+                    &i32::try_from(max_attempts).unwrap_or(i32::MAX),
+                    &consumer,
+                    &tenant,
+                ],
+            )
+            .await
+            .map_err(pg)?;
+        rows.iter().map(queued).collect()
     }
 
     async fn finish(&self, cx: &mut PgCx, ids: &[u64]) -> Result<(), ProjectionError> {
@@ -647,9 +695,11 @@ impl Backend for PgBackend {
         let rows = cx
             .query(
                 "SELECT projection, tenant,
-                        count(*) FILTER (WHERE attempts < $1),
-                        count(*) FILTER (WHERE attempts >= $1),
-                        coalesce(extract(epoch FROM now() - min(queued_at) FILTER (WHERE attempts < $1)), 0)::bigint
+                        count(*) FILTER (WHERE attempts < $1 OR restricts),
+                        count(*) FILTER (WHERE attempts >= $1 AND NOT restricts),
+                        coalesce(extract(epoch FROM now() - min(queued_at)
+                                         FILTER (WHERE attempts < $1 OR restricts)), 0)::bigint,
+                        count(*) FILTER (WHERE attempts >= $1 AND restricts)
                  FROM ops.projection_work
                  GROUP BY projection, tenant ORDER BY projection, tenant",
                 &[&i32::try_from(max_attempts).unwrap_or(i32::MAX)],
@@ -662,6 +712,7 @@ impl Backend for PgBackend {
                 consumer: r.get(0),
                 tenant: r.get(1),
                 waiting: u64::try_from(r.get::<_, i64>(2)).unwrap_or(0),
+                stalled: u64::try_from(r.get::<_, i64>(5)).unwrap_or(0),
                 failed: u64::try_from(r.get::<_, i64>(3)).unwrap_or(0),
                 oldest_seconds: u64::try_from(r.get::<_, i64>(4)).unwrap_or(0),
             })

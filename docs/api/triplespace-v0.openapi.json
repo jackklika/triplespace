@@ -12820,9 +12820,16 @@
           },
           "stalled": {
             "type": "array",
-            "description": "The partitions whose composition has stopped at a record (chapter 03 §6.2; ADR 0083 A11): a projection could not apply the record, and the partition's later records wait behind it, in log order, until the cause is fixed. The server tries it again with backoff. Listed for the same tenants as `queues`; empty when nothing has stopped.",
+            "description": "What keeps failing and is not given up; the server tries each again with backoff. First the partitions whose composition has stopped at a record (chapter 03 §6.2; ADR 0083 A11): a projection could not apply the record, and the partition's later records wait behind it, in log order, until the cause is fixed. After them the queued work that hides something (chapter 03 §6.1; ADR 0083 A13), by consumer and tenant: until it is applied the tenant's reports are computed as they are read. Listed for the same tenants as `queues`; empty when nothing has stopped.",
             "items": {
-              "$ref": "#/components/schemas/StalledComposition"
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/StalledComposition"
+                },
+                {
+                  "$ref": "#/components/schemas/StalledWork"
+                }
+              ]
             }
           },
           "components_listed": {
@@ -15439,6 +15446,7 @@
           "consumer",
           "tenant",
           "waiting",
+          "stalled",
           "failed",
           "oldest_seconds"
         ],
@@ -15453,7 +15461,11 @@
           },
           "waiting": {
             "type": "integer",
-            "description": "Items not yet applied."
+            "description": "Items not yet applied, but for those counted in `failed`."
+          },
+          "stalled": {
+            "type": "integer",
+            "description": "Of those waiting, the items that have failed the worker's attempt limit and are not given up: each is tried again by itself, with backoff (`stalled`)."
           },
           "failed": {
             "type": "integer",
@@ -15508,6 +15520,47 @@
           "error": {
             "type": "string",
             "description": "What the projection said at the latest attempt; only for a holder of `ts-config`, since an error can quote what a tenant holds."
+          }
+        }
+      },
+      "StalledWork": {
+        "type": "object",
+        "required": [
+          "tenant",
+          "consumer",
+          "items",
+          "attempts",
+          "since_seconds",
+          "next_seconds"
+        ],
+        "properties": {
+          "tenant": {
+            "type": "string",
+            "description": "The tenant; empty for the instance."
+          },
+          "consumer": {
+            "type": "string",
+            "description": "The queue, as in `queues`."
+          },
+          "items": {
+            "type": "integer",
+            "description": "How many items of the queue are stalled."
+          },
+          "attempts": {
+            "type": "integer",
+            "description": "Failed attempts of the item tried most."
+          },
+          "since_seconds": {
+            "type": "integer",
+            "description": "Seconds since the oldest of them was queued."
+          },
+          "next_seconds": {
+            "type": "integer",
+            "description": "Seconds until one of them is tried again; 0 where one is due."
+          },
+          "error": {
+            "type": "string",
+            "description": "What the consumer said at the latest attempt; only for a holder of `ts-config`, since an error can quote what a tenant holds."
           }
         }
       },

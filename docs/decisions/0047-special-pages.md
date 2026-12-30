@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-09-30
-- **Updated:** 2026-12-29 (A49)
+- **Updated:** 2026-12-30 (A50)
 - **Author:** James Hare / Claude Opus
 - **Uses:** [0019](0019-discussions.md), [0021](0021-notifications.md), [0028](0028-tenancy-policy.md), [0034](0034-frontend-stack.md), [0038](0038-page-metadata-and-categories.md), [0039](0039-files-and-media.md), [0040](0040-instance-prerogatives.md)
 
@@ -557,3 +557,12 @@ Replaced text: 21 §2.3.
 - **Source:** Direct: Claude, while building the fixes of the 2026-12-29 review of 0126, 2026-12-29; unconfirmed
 - **Change:** extends §4.5
 - **Summary:** While the work a restriction queued for a tenant's reports waits for the worker, a projection report is read by the query that builds it, under the restrictions as they stand, in place of its stored entries, and `row_count` is null. §4.5 says that a report never lists what an anonymous reader could not see, and between a restriction's answer and the worker's next pass one did: a title that only a page made confidential links to, a category of it. The work an edit queues hides nothing, and leaves a report on its entries. Decided in 0126 A51, which says why the stored entries are not filtered instead. Chapter text: 21 §2.5; 09 §9.7.
+
+### A50. Readers of a report that is computed live share the computation
+
+- **Date:** 2026-12-30
+- **Source:** Direct: Claude, while building the fixes of the 2026-12-30 review of 0126's branch, 2026-12-30; unconfirmed
+- **Change:** extends §4.5
+- **Summary:** While a restriction's work waits, a server process computes a report once for the readers who ask for it at once, and gives each its own rows of the block computed. A49 has each such read run the report's build, up to 0.9 s at fifty thousand pages, on the reader's own connection, so a handful of readers held the pool. It is the single flight the caches have (03 §9.4), with nothing kept afterwards: the answer is for those who waited for it, and a stored one would need a rule for when it lapses. The key holds the tenant's L0 epoch, which every restriction and erasure moves, so a reader never gets rows from before a hiding it could know of. What remains: a reader who waits still holds its request's connection, for as long as one run takes in place of as long as all of them; and each process runs its own. Chapter text: 21 §2.5.
+
+Replaced text: none.

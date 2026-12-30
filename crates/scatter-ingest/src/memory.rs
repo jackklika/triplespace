@@ -416,6 +416,17 @@ impl Backend for MemoryIngest {
         Ok(cx.state.work.claim(consumer, tenant, limit, max_attempts))
     }
 
+    /// None: every item here may be given up.
+    async fn claim_stalled(
+        &self,
+        _cx: &mut MemoryCx,
+        _consumer: &str,
+        _tenant: &str,
+        _max_attempts: u32,
+    ) -> Result<Vec<Queued>, ProjectionError> {
+        Ok(Vec::new())
+    }
+
     async fn finish(&self, cx: &mut MemoryCx, ids: &[u64]) -> Result<(), ProjectionError> {
         cx.state.work.finish(ids);
         Ok(())

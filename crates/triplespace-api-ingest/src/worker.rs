@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use scatter_projection::{Pipeline, ProjectionError, Worker};
+use triplespace_projections::backend::NEXT_ATTEMPT;
 
 use crate::PgIngest;
 
@@ -22,8 +23,9 @@ pub fn worker(pipeline: &Pipeline<PgIngest>) -> Result<Worker<PgIngest>, Project
         .with(Arc::new(triplespace_rdf::updates::DeltaConsumer))
 }
 
-/// A parked item: one that failed as often as the worker retries, and waits for an
-/// operator (03 §6.1).
+/// An item that failed as often as the worker leases one with others: parked, so that it
+/// waits for an operator, or stalled, so that the worker goes on trying it by itself (03
+/// §6.1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parked {
     /// The queue ID.
@@ -38,9 +40,72 @@ pub struct Parked {
     pub attempts: i32,
     /// What the consumer said last.
     pub last_error: Option<String>,
+    /// Whether it is stalled and not parked: what a restriction or a hiding queued for the
+    /// stored reports, which are read live until it is applied (0126 A51, A75).
+    pub stalled: bool,
 }
 
-/// Which parked items a command names: all, or those of a consumer, a tenant or a key.
+/// The stalled items of a consumer for a tenant (0126 A75). Their keys are not here: a
+/// report's can be a title that only a hidden text named, and `GET /version` shows this to
+/// everybody but for the error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stalled {
+    /// The consumer.
+    pub consumer: String,
+    /// The tenant, `""` for the instance.
+    pub tenant: String,
+    /// How many items.
+    pub items: u64,
+    /// The failed attempts of the one tried most.
+    pub attempts: i32,
+    /// Seconds since the oldest was queued.
+    pub since_seconds: u64,
+    /// Seconds until one of them is tried again; 0 where one is due.
+    pub next_seconds: u64,
+    /// What the consumer said at the latest attempt on any of them.
+    pub error: String,
+}
+
+/// The stalled items of every consumer and tenant, by both.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn stalled(
+    client: &tokio_postgres::Client,
+    max_attempts: u32,
+) -> Result<Vec<Stalled>, tokio_postgres::Error> {
+    let rows = client
+        .query(
+            &format!(
+                "SELECT projection, tenant, count(*), max(attempts),
+                        extract(epoch FROM now() - min(queued_at))::bigint,
+                        ceil(extract(epoch FROM min({NEXT_ATTEMPT}) - now()))::bigint,
+                        (array_agg(last_error ORDER BY failed_at DESC NULLS LAST))[1]
+                   FROM ops.projection_work
+                  WHERE restricts AND attempts >= $1
+                  GROUP BY projection, tenant ORDER BY projection, tenant"
+            ),
+            &[&attempts(max_attempts)],
+        )
+        .await?;
+    let seconds = |n: Option<i64>| n.and_then(|n| u64::try_from(n).ok()).unwrap_or(0);
+    Ok(rows
+        .iter()
+        .map(|r| Stalled {
+            consumer: r.get(0),
+            tenant: r.get(1),
+            items: seconds(r.get(2)),
+            attempts: r.get(3),
+            since_seconds: seconds(r.get(4)),
+            next_seconds: seconds(r.get(5)),
+            error: r.get::<_, Option<String>>(6).unwrap_or_default(),
+        })
+        .collect())
+}
+
+/// Which parked and stalled items a command names: all, or those of a consumer, a tenant
+/// or a key.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Which {
     /// The consumer's name.
@@ -60,7 +125,7 @@ fn attempts(max_attempts: u32) -> i32 {
     i32::try_from(max_attempts).unwrap_or(i32::MAX)
 }
 
-/// The parked items `which` names, oldest first, at most `limit`.
+/// The parked and the stalled items `which` names, oldest first, at most `limit`.
 ///
 /// # Errors
 ///
@@ -74,7 +139,7 @@ pub async fn parked(
     let rows = client
         .query(
             &format!(
-                "SELECT id, projection, tenant, key, attempts, last_error
+                "SELECT id, projection, tenant, key, attempts, last_error, restricts
                    FROM ops.projection_work WHERE {FILTER} ORDER BY id LIMIT $5"
             ),
             &[
@@ -95,13 +160,14 @@ pub async fn parked(
             key: r.get(3),
             attempts: r.get(4),
             last_error: r.get(5),
+            stalled: r.get(6),
         })
         .collect())
 }
 
-/// Puts the parked items `which` names back in the queue, their attempts forgotten, for
-/// the worker to try again; the last error is kept until the next attempt. Returns how
-/// many.
+/// Puts the parked and the stalled items `which` names back in the queue, their attempts
+/// forgotten, for the worker to try again; the last error is kept until the next attempt.
+/// Returns how many.
 ///
 /// # Errors
 ///
@@ -124,8 +190,19 @@ pub async fn retry(
         .await
 }
 
+/// What a discard did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Discarded {
+    /// Parked items removed.
+    pub removed: u64,
+    /// Stalled items named and kept.
+    pub kept: u64,
+}
+
 /// Removes the parked items `which` names from the queue: their keys are not computed
-/// until something queues them again, or the projection is rebuilt. Returns how many.
+/// until something queues them again, or the projection is rebuilt. A stalled item is not
+/// removed: with it gone the stored reports would be read again, which may name what the
+/// restriction that queued it hides (0126 A75).
 ///
 /// # Errors
 ///
@@ -134,10 +211,16 @@ pub async fn discard(
     client: &tokio_postgres::Client,
     max_attempts: u32,
     which: &Which,
-) -> Result<u64, tokio_postgres::Error> {
-    client
-        .execute(
-            &format!("DELETE FROM ops.projection_work WHERE {FILTER}"),
+) -> Result<Discarded, tokio_postgres::Error> {
+    let row = client
+        .query_one(
+            &format!(
+                "WITH removed AS (
+                     DELETE FROM ops.projection_work WHERE {FILTER} AND NOT restricts RETURNING 1
+                 )
+                 SELECT (SELECT count(*) FROM removed),
+                        (SELECT count(*) FROM ops.projection_work WHERE {FILTER} AND restricts)"
+            ),
             &[
                 &attempts(max_attempts),
                 &which.consumer,
@@ -145,5 +228,10 @@ pub async fn discard(
                 &which.key,
             ],
         )
-        .await
+        .await?;
+    let count = |n: i64| u64::try_from(n).unwrap_or(0);
+    Ok(Discarded {
+        removed: count(row.get(0)),
+        kept: count(row.get(1)),
+    })
 }

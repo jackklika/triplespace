@@ -6,7 +6,8 @@
 //! work, **leased** by a worker ([`Backend::claim`]) and removed when the work that
 //! applied it commits ([`Backend::finish`]), so a worker that dies mid-batch loses
 //! nothing; one that fails records the attempt ([`Backend::fail`]) and the row is
-//! skipped once it has failed [`crate::worker::Worker::max_attempts`] times. One tenant's
+//! skipped once it has failed [`crate::worker::Worker::max_attempts`] times, unless it is
+//! one the backend may not give up ([`Backend::claim_stalled`]). One tenant's
 //! work for one consumer is applied by one worker at a time ([`Backend::lock_tenant`]).
 
 use std::future::Future;
@@ -50,8 +51,12 @@ pub struct QueueLag {
     pub consumer: String,
     /// The tenant, `""` for the instance.
     pub tenant: String,
-    /// Items waiting to be applied.
+    /// Items waiting to be applied, the stalled ones among them.
     pub waiting: u64,
+    /// Of those, the items that have failed too often to be leased with the others and
+    /// are not given up: each is tried again by itself, at growing intervals
+    /// ([`Backend::claim_stalled`]).
+    pub stalled: u64,
     /// Items that have failed too often to be retried, and wait for an operator.
     pub failed: u64,
     /// How long the oldest waiting item has waited, in seconds.
@@ -175,7 +180,8 @@ pub trait Backend: Send + Sync {
     ) -> impl Future<Output = Result<(), ProjectionError>> + Send;
 
     /// The tenants with work waiting for a consumer that has failed fewer than
-    /// `max_attempts` times, the tenant with the oldest item first.
+    /// `max_attempts` times, or that is stalled and due, the tenant with the oldest item
+    /// first.
     fn tenants_waiting(
         &self,
         cx: &mut Self::Cx,
@@ -202,6 +208,20 @@ pub trait Backend: Send + Sync {
         consumer: &str,
         tenant: &str,
         limit: usize,
+        max_attempts: u32,
+    ) -> impl Future<Output = Result<Vec<Queued>, ProjectionError>> + Send;
+
+    /// Leases the stalled items of one key of a tenant's for a consumer: items that have
+    /// failed `max_attempts` times and that the backend may not give up, since readers
+    /// depend on what they are to change. The key is one that is due, by an interval that
+    /// grows with its attempts to a bound; none where none is. A backend whose items may
+    /// all be given up leases nothing here. It has no default, so that a backend over
+    /// another says which it is.
+    fn claim_stalled(
+        &self,
+        cx: &mut Self::Cx,
+        consumer: &str,
+        tenant: &str,
         max_attempts: u32,
     ) -> impl Future<Output = Result<Vec<Queued>, ProjectionError>> + Send;
 

@@ -396,33 +396,51 @@ pub struct Request<'a> {
     /// The partitions whose composition has stopped at a record (03 §6.2; 0083 A11), of
     /// the same tenants as `queues`; `error` is empty unless the caller holds `ts-config`.
     pub stalled: Vec<triplespace_api_ingest::composition::Stalled>,
+    /// The queued work that keeps failing and is not given up (03 §6.1; 0126 A75), of the
+    /// same tenants, its `error` likewise.
+    pub stalled_work: Vec<triplespace_api_ingest::worker::Stalled>,
     /// Upstream hashes kept because the recomputation differed, by value type, over every
     /// job of the instance (0006 §2, A48).
     pub hash_mismatches: std::collections::BTreeMap<String, u64>,
 }
 
-/// The partitions whose composition has stopped (0083 A11), as `GET /version` lists
-/// them; `error` only where the caller may see it (the handler empties it otherwise).
-fn stalled(list: &[triplespace_api_ingest::composition::Stalled]) -> Value {
-    json!(
-        list.iter()
-            .map(|f| {
-                let mut row = json!({
-                    "tenant": f.tenant,
-                    "partition": f.name,
-                    "projection": f.projection,
-                    "offset": f.offset,
-                    "behind": f.behind,
-                    "attempts": f.attempts,
-                    "since_seconds": f.since_seconds,
-                });
-                if !f.error.is_empty() {
-                    row["error"] = json!(f.error);
-                }
-                row
-            })
-            .collect::<Vec<_>>()
-    )
+/// The partitions whose composition has stopped (0083 A11), and after them the queued
+/// work that keeps failing (0126 A75), as `GET /version` lists them; `error` only where
+/// the caller may see it (the handler empties it otherwise).
+fn stalled(
+    partitions: &[triplespace_api_ingest::composition::Stalled],
+    work: &[triplespace_api_ingest::worker::Stalled],
+) -> Value {
+    let with_error = |mut row: Value, error: &str| {
+        if !error.is_empty() {
+            row["error"] = json!(error);
+        }
+        row
+    };
+    let stopped = partitions.iter().map(|f| {
+        let row = json!({
+            "tenant": f.tenant,
+            "partition": f.name,
+            "projection": f.projection,
+            "offset": f.offset,
+            "behind": f.behind,
+            "attempts": f.attempts,
+            "since_seconds": f.since_seconds,
+        });
+        with_error(row, &f.error)
+    });
+    let failing = work.iter().map(|w| {
+        let row = json!({
+            "tenant": w.tenant,
+            "consumer": w.consumer,
+            "items": w.items,
+            "attempts": w.attempts,
+            "since_seconds": w.since_seconds,
+            "next_seconds": w.next_seconds,
+        });
+        with_error(row, &w.error)
+    });
+    json!(stopped.chain(failing).collect::<Vec<_>>())
 }
 
 /// The response body.
@@ -461,6 +479,7 @@ pub fn body(app: &App, req: &Request<'_>) -> Value {
                         "consumer": q.consumer,
                         "tenant": q.tenant,
                         "waiting": q.waiting,
+                        "stalled": q.stalled,
                         "failed": q.failed,
                         "oldest_seconds": q.oldest_seconds,
                     })
@@ -468,7 +487,7 @@ pub fn body(app: &App, req: &Request<'_>) -> Value {
                 .collect::<Vec<_>>()
         ),
     );
-    o.insert("stalled".into(), stalled(&req.stalled));
+    o.insert("stalled".into(), stalled(&req.stalled, &req.stalled_work));
     let listed = build_info.listed();
     o.insert("components_listed".into(), json!(listed));
     let strip = |list: &str| -> Vec<Value> {
@@ -556,6 +575,36 @@ async fn prelude(
     Ok((tenant, caller))
 }
 
+/// What keeps failing and is not given up, of the tenants the caller sees: the partitions
+/// whose composition has stopped, and the queued work. Why each fails is shown to a holder
+/// of `ts-config` alone, and emptied for anyone else: an error can quote what a tenant
+/// holds.
+async fn failing(
+    app: &App,
+    seen: impl Fn(&str) -> bool,
+    errors_shown: bool,
+) -> Result<
+    (
+        Vec<triplespace_api_ingest::composition::Stalled>,
+        Vec<triplespace_api_ingest::worker::Stalled>,
+    ),
+    String,
+> {
+    let mut stopped = app.stalled().await?;
+    stopped.retain(|f| seen(&f.tenant));
+    let mut work = app.stalled_work().await?;
+    work.retain(|w| seen(&w.tenant));
+    if !errors_shown {
+        for f in &mut stopped {
+            f.error.clear();
+        }
+        for w in &mut work {
+            w.error.clear();
+        }
+    }
+    Ok((stopped, work))
+}
+
 /// `GET /version`.
 pub async fn handle(
     State(app): State<App>,
@@ -608,27 +657,14 @@ pub async fn handle(
     // The queues' lag: everyone sees their tenant's and the instance's; a holder of
     // `ts-config` at the farm base sees every tenant's (0077 §4 disclosure applies).
     let every_tenant = at_farm && disclosure == Disclosure::Full;
+    let seen = |of: &str| every_tenant || of.is_empty() || of == tenant.slug;
     let queues = match app.queue_lag().await {
-        Ok(all) => all
-            .into_iter()
-            .filter(|q| every_tenant || q.tenant.is_empty() || q.tenant == tenant.slug)
-            .collect(),
+        Ok(all) => all.into_iter().filter(|q| seen(&q.tenant)).collect(),
         Err(e) => return internal(&e),
     };
-    // What failed is shown to a holder of `ts-config` alone: a projection's error can
-    // quote what a tenant holds.
     let errors_shown = caller.require("ts-config").is_ok();
-    let stalled = match app.stalled().await {
-        Ok(all) => all
-            .into_iter()
-            .filter(|f| every_tenant || f.tenant.is_empty() || f.tenant == tenant.slug)
-            .map(|mut f| {
-                if !errors_shown {
-                    f.error.clear();
-                }
-                f
-            })
-            .collect(),
+    let (stalled, stalled_work) = match failing(&app, seen, errors_shown).await {
+        Ok(lists) => lists,
         Err(e) => return internal(&e),
     };
     let hash_mismatches =
@@ -645,6 +681,7 @@ pub async fn handle(
         providers,
         queues,
         stalled,
+        stalled_work,
         hash_mismatches,
     };
     let body = body(&app, &req).to_string();

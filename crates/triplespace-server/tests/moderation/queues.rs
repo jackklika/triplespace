@@ -1021,3 +1021,281 @@ async fn a_running_follower_drops_the_rejects_an_erasure_took() {
         .get(0);
     assert_eq!(counts["rejected"], 3, "{counts}");
 }
+
+/// What of the stored reports' writes fails, with an error that quotes `Zzlink`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Broken {
+    /// Every one.
+    All,
+    /// That of an entry named `Zzlink`.
+    One,
+    /// None.
+    Nothing,
+}
+
+/// Makes the writes of the stored reports fail so.
+async fn break_the_reports(db: &tokio_postgres::Client, broken: Broken) {
+    db.batch_execute(
+        "DROP TRIGGER IF EXISTS refused ON view.report_entry;
+         CREATE OR REPLACE FUNCTION public.refused() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+           IF TG_LEVEL = 'STATEMENT' OR to_jsonb(coalesce(OLD, NEW))::text LIKE '%Zzlink%' THEN
+             RAISE EXCEPTION 'refused at \"Zzlink\"';
+           END IF;
+           RETURN coalesce(NEW, OLD);
+         END $$",
+    )
+    .await
+    .unwrap();
+    let each = match broken {
+        Broken::All => "STATEMENT",
+        Broken::One => "ROW",
+        Broken::Nothing => return,
+    };
+    db.batch_execute(&format!(
+        "CREATE TRIGGER refused BEFORE INSERT OR UPDATE OR DELETE ON view.report_entry
+             FOR EACH {each} EXECUTE FUNCTION public.refused()"
+    ))
+    .await
+    .unwrap();
+}
+
+/// The titles `Special:WantedPages` gives a reader with no account.
+async fn wanted(c: &mut Client) -> Vec<String> {
+    let r = c
+        .api("action=query&list=querypage&qppage=Wantedpages&qplimit=max")
+        .await;
+    r["query"]["querypage"]["results"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{r}"))
+        .iter()
+        .map(|row| row["title"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// 0126 §2 (A75); 03 §6.1; 21 §2.5: what a hiding queued for the stored reports is not
+/// given up when it has failed as often as the worker retries. The reports are read live
+/// until it is applied and name nothing hidden; the worker goes on trying it, by itself
+/// and at growing intervals; and once the cause is gone it is applied and the stored
+/// reports are read again. `GET /version` says that it is stalled and, to a holder of
+/// `ts-config` alone, why; no discard takes it, which would have the stored reports name
+/// what is hidden, and an item that is parked goes beside it.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn what_a_hiding_queued_for_the_reports_is_never_given_up() {
+    use super::moves::{moderated, save, text_of_revision};
+    use triplespace_api_ingest::worker;
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice, token, mut anon) = moderated("stalledreports").await;
+    let db = direct(&database).await;
+    let says = "See [[Project:Zzlink]]. [[Category:Zzcat]]";
+    let held = save(&mut alice, &token, "Project:Source", says).await;
+    save(&mut alice, &token, "Project:Plain", "See [[Project:Open]].").await;
+    triplespace_projections::reports::rebuild(app.pool(), TENANT)
+        .await
+        .unwrap();
+    drain(&database).await;
+    assert_eq!(wanted(&mut anon).await.len(), 2);
+
+    break_the_reports(&db, Broken::All).await;
+    text_of_revision(&mut alice, &token, "hide", held).await;
+    let open = "Library Base:Open";
+    for _ in 0..9 {
+        app.work_once().await.unwrap();
+        assert_eq!(wanted(&mut anon).await, [open], "read live");
+    }
+    let failed = report_work(&db).await;
+    assert!(
+        failed.iter().any(|(key, _)| key.contains("Zzlink"))
+            && failed.iter().any(|(key, _)| key.starts_with("page:"))
+            && failed.iter().all(|(_, attempts)| *attempts >= 5),
+        "{failed:?}"
+    );
+
+    // It is not tried again at once, and the wait doubles to five minutes.
+    let stalled = async |attempts: i32| {
+        db.execute(
+            "UPDATE ops.projection_work SET attempts = $1, failed_at = now()
+             WHERE projection = 'report'",
+            &[&attempts],
+        )
+        .await
+        .unwrap();
+        worker::stalled(&db, 5).await.unwrap()
+    };
+    let [seventh] = &stalled(7).await[..] else {
+        panic!("one queue of one tenant");
+    };
+    let named = (seventh.consumer.as_str(), seventh.tenant.as_str());
+    assert_eq!(named, ("report", TENANT));
+    assert!((3..=4).contains(&seventh.next_seconds), "{seventh:?}");
+    let last = stalled(30).await;
+    assert!((290..=300).contains(&last[0].next_seconds), "{last:?}");
+    app.work_once().await.unwrap();
+    assert!(report_work(&db).await.iter().all(|(_, n)| *n == 30));
+
+    // `GET /version` says so to everybody, and why to a holder of `ts-config` alone.
+    let items = failed.len();
+    for (reader, told) in [(&mut anon, false), (&mut alice, true)] {
+        let v = reader.rest("GET", "/version", None).await.body;
+        let of = |list: &str| -> Value {
+            v[list]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|q| q["consumer"] == "report" && q["tenant"] == TENANT)
+                .unwrap_or_else(|| panic!("{v}"))
+                .clone()
+        };
+        let queue = of("queues");
+        let counts = [&queue["waiting"], &queue["stalled"], &queue["failed"]];
+        assert_eq!(counts, [&json!(items), &json!(items), &json!(0)], "{queue}");
+        let row = of("stalled");
+        assert_eq!(row["items"], items, "{row}");
+        assert_eq!(row["attempts"], 30, "{row}");
+        assert!(row["next_seconds"].as_u64().unwrap() <= 300, "{row}");
+        assert_eq!(row["error"].is_string(), told, "{row}");
+        assert_eq!(v.to_string().contains("Zzlink"), told, "{v}");
+    }
+
+    // An operator discards what is parked, and not this.
+    db.execute(
+        "INSERT INTO ops.projection_work (projection, tenant, partition, \"offset\", key, attempts)
+         VALUES ('report', $1, 0, 0, 'title:4:Open', 5)",
+        &[&TENANT],
+    )
+    .await
+    .unwrap();
+    let which = worker::Which {
+        consumer: Some("report".into()),
+        ..Default::default()
+    };
+    let listed = worker::parked(&db, 5, &which, 100).await.unwrap();
+    assert_eq!(listed.iter().filter(|p| p.stalled).count(), items);
+    assert_eq!(listed.len(), items + 1);
+    let discard = || {
+        use triplespace_cli::worker::{At, Filter, Named, WorkerCommand, run};
+        run(WorkerCommand::Discard(Named {
+            at: At {
+                database: database.clone(),
+            },
+            filter: Filter {
+                consumer: Some("report".into()),
+                tenant: None,
+                key: None,
+            },
+            all: false,
+        }))
+    };
+    let refused = discard().await.unwrap_err().to_string();
+    assert!(refused.contains("stalled item(s) kept"), "{refused}");
+    assert_eq!(report_work(&db).await.len(), items, "the parked item went");
+    assert_eq!(wanted(&mut anon).await, [open], "and none of the others");
+
+    // Each is tried by itself, so those that failed for the company of one are applied.
+    let later = "UPDATE ops.projection_work SET failed_at = now() - interval '10 minutes'";
+    break_the_reports(&db, Broken::One).await;
+    db.execute(later, &[]).await.unwrap();
+    app.work_until_idle(1000).await.unwrap();
+    let left = report_work(&db).await;
+    assert_eq!(left, [("title:4:Zzlink".to_owned(), 31)]);
+    assert_eq!(wanted(&mut anon).await, [open], "read live still");
+
+    // The cause gone, the next attempt applies it, and the stored rows are read again.
+    break_the_reports(&db, Broken::Nothing).await;
+    db.execute(later, &[]).await.unwrap();
+    app.work_until_idle(1000).await.unwrap();
+    assert_eq!(report_work(&db).await, []);
+    assert_eq!(wanted(&mut anon).await, [open]);
+    let applied = entries(&db).await;
+    triplespace_projections::reports::rebuild(app.pool(), TENANT)
+        .await
+        .unwrap();
+    assert_eq!(applied, entries(&db).await, "as a rebuild makes them");
+    discard().await.unwrap();
+}
+
+/// 0126 §2 (A75); 21 §2.5: while a hiding's work waits, the readers who ask for a report at
+/// once share one computation of it, whichever of its rows each asks for, and each gets
+/// its own. One that began before the tenant's L0 epoch moved, as a hiding moves it, is
+/// not shared with a reader who asks after.
+#[tokio::test(flavor = "multi_thread")]
+async fn readers_of_a_live_report_share_its_computation() {
+    use super::moves::{moderated, save, text_of_revision};
+    if admin_config().is_none() {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    }
+    let (database, app, mut alice, token, anon) = moderated("sharedreports").await;
+    let db = direct(&database).await;
+    let text = "[[Project:Once]] and [[Project:Twice]].";
+    save(&mut alice, &token, "Project:Open", text).await;
+    save(&mut alice, &token, "Project:Other", "[[Project:Twice]].").await;
+    let held = save(&mut alice, &token, "Project:Held", "[[Project:Zzlink]].").await;
+    triplespace_projections::reports::rebuild(app.pool(), TENANT)
+        .await
+        .unwrap();
+    drain(&database).await;
+    text_of_revision(&mut alice, &token, "hide", held).await;
+
+    let ask = |offset: usize| {
+        let mut c = Client {
+            router: anon.router.clone(),
+            cookie: None,
+        };
+        tokio::spawn(async move {
+            let q = "action=query&list=querypage&qppage=Wantedpages&qplimit=1";
+            let r = c.api(&format!("{q}&qpoffset={offset}")).await;
+            r["query"]["querypage"]["results"][0]["title"].clone()
+        })
+    };
+    // How many computations wait for the links, once as many do as will.
+    let computing = async |least: i64| -> i64 {
+        let mut n = 0;
+        for _ in 0..100 {
+            n = db
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity
+                     WHERE datname = current_database() AND wait_event_type = 'Lock'",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            if n >= least {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        n
+    };
+    let mut other = direct(&database).await;
+    let links = other.transaction().await.unwrap();
+    links
+        .batch_execute("LOCK TABLE view.page_link IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let mut asked: Vec<_> = [0, 1, 0].into_iter().map(ask).collect();
+    computing(1).await;
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    assert_eq!(computing(1).await, 1, "three readers, one computation");
+    db.execute(
+        "UPDATE ops.visibility_epoch SET l0_epoch = l0_epoch + 1 WHERE tenant = $1",
+        &[&TENANT],
+    )
+    .await
+    .unwrap();
+    asked.push(ask(1));
+    assert_eq!(computing(2).await, 2, "a reader who asks after a hiding");
+    links.commit().await.unwrap();
+    let mut told = Vec::new();
+    for a in asked {
+        told.push(a.await.unwrap());
+    }
+    let title = |s: &str| json!(format!("Library Base:{s}"));
+    let (twice, once) = (title("Twice"), title("Once"));
+    assert_eq!(told, [twice.clone(), once.clone(), twice, once]);
+}
