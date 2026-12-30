@@ -135,6 +135,11 @@ holds = []
 why = "Hashes of the keys trusted proxies present (0057 §10): secrets of the instance, and no account's."
 
 [[table]]
+name = "rebuild"
+holds = []
+why = "The mark of a rebuild that has not finished: a name made for it and when it began (03 §6.1)."
+
+[[table]]
 name = "migration"
 holds = []
 why = "The migrations applied, by name and checksum."

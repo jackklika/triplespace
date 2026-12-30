@@ -89,11 +89,23 @@ pub enum ClientError {
 /// an API that is away.
 pub const LIMITED_WAIT: u64 = 30;
 
-/// The API's answer, or [`ClientError::Limited`] when it is the rate layer's refusal
-/// (07 §6.3): a `429` that is the Action API's `ratelimited` error or the plain text
-/// every other path gets. A route's own `429` (sending codes, exports) is a JSON answer
-/// with its own code and wait, which its caller reads, and passes.
+/// The API's answer, or the error it is where a layer of the API's refused the request
+/// before any route took it:
+///
+/// - [`ClientError::Limited`] for the rate layer's refusal (07 §6.3): a `429` that is the
+///   Action API's `ratelimited` error or the plain text every other path gets. A route's own
+///   `429` (sending codes, exports) is a JSON answer with its own code and wait, which its
+///   caller reads, and passes.
+/// - [`ClientError::Unreachable`] for a `503` with `Retry-After`: the instance answers
+///   nothing for now, as while its views are rebuilt (0013 A133), so a page says what it
+///   says when the API is away. A route's own `503` names no wait, and passes.
 pub(crate) fn admitted(r: ApiResponse) -> Result<ApiResponse, ClientError> {
+    if r.status == StatusCode::SERVICE_UNAVAILABLE && r.headers.contains_key("retry-after") {
+        return Err(ClientError::Unreachable(format!(
+            "it answers 503 for now: {}",
+            String::from_utf8_lossy(&r.body).trim()
+        )));
+    }
     if r.status != StatusCode::TOO_MANY_REQUESTS {
         return Ok(r);
     }
@@ -521,6 +533,21 @@ mod tests {
         ));
         let own = answer(&[("content-type", "application/json"), ("retry-after", "60")]);
         assert_eq!(admitted(own).unwrap().status, StatusCode::TOO_MANY_REQUESTS);
+        // 0013 A133: an instance that answers nothing for now is away, whatever was asked;
+        // a route that cannot do one thing says so itself.
+        let away = |headers| ApiResponse {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            ..answer(headers)
+        };
+        assert!(matches!(
+            admitted(away(&[("retry-after", "30")])),
+            Err(ClientError::Unreachable(_))
+        ));
+        let own = away(&[("content-type", "application/json")]);
+        assert_eq!(
+            admitted(own).unwrap().status,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
     }
 
     use super::*;

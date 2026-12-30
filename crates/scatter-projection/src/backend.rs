@@ -99,6 +99,16 @@ pub trait Backend: Send + Sync {
     /// Opens a unit of work.
     fn begin(&self) -> impl Future<Output = Result<Self::Cx, ProjectionError>> + Send;
 
+    /// Opens the unit of work a rebuild empties the views in, before it replays the log in
+    /// others ([`crate::Pipeline::rebuild_grouped`]). A backend whose views are read
+    /// meanwhile notes here that they are not whole, so that the note is there as soon as
+    /// they are emptied and not if they are not; its caller takes the note away once the
+    /// rebuild has ended, which this backend's own units of work do not wait for. The
+    /// default opens a unit of work like any other.
+    fn begin_rebuild(&self) -> impl Future<Output = Result<Self::Cx, ProjectionError>> + Send {
+        self.begin()
+    }
+
     /// Commits it.
     fn commit(&self, cx: Self::Cx) -> impl Future<Output = Result<(), ProjectionError>> + Send;
 

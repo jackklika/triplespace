@@ -348,6 +348,10 @@ impl Backend for PgIngest {
         self.backend.begin().await
     }
 
+    async fn begin_rebuild(&self) -> Result<PgCx, ProjectionError> {
+        self.backend.begin_rebuild().await
+    }
+
     async fn commit(&self, mut cx: PgCx) -> Result<(), ProjectionError> {
         let deferred = cx.take_deferred();
         // What a restriction hid when it was composed leaves the update stream with that

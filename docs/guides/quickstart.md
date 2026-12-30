@@ -227,7 +227,9 @@ Node 22 or later, and PostgreSQL (CI uses 18). A small instance needs Postgres a
 
 10. **Check the result.** `status` shows every partition's head, how many of its records are
     signed, and whether each projection is current. `rebuild` empties the views and replays every
-    projection from the log: stop the server for it, since pages are missing until it ends.
+    projection from the log. The server can go on running: it answers 503 to everyone until the
+    rebuild has ended, then serves again by itself. If the rebuild stops with an error, the 503
+    stays until you have fixed the cause and run `rebuild` again.
 
     ```sh
     triplespace status

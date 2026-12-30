@@ -535,3 +535,11 @@ strike what stops being true. Implementation status is not kept here (24 §15: `
   `vacuum::pass(app.accounts_pool(), vacuum::PRIVATE)`. A test that erases a sign-in method
   and then waits for `ops.erase_vacuum` to be empty must run both, or it waits for ever
   (2026-12-28).
+- **A test that rebuilds with `Pipeline::rebuild` leaves the views marked as not whole.** Over a
+  `PgBackend` it sets the mark of `ops.rebuild` as it empties them
+  ([03](../architecture/03-storage-caches-and-search.md) §6.1), and what takes the mark away is
+  the end of `triplespace rebuild`, not of the replay. The API then answers 503 to every request
+  and every other backend refuses its next unit of work, while the test's own goes on. Call
+  `backend().rebuilt()` once the replay has ended, as
+  `a_partition_rebuild_keeps_the_other_partitions_acls` does, or run `status::rebuild_database`
+  (2026-12-30).

@@ -840,3 +840,72 @@ async fn key_rows(client: &Client, key_id: &str) -> Vec<(String, bool, i64, i64)
         .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
         .collect()
 }
+
+// 03 §6.1; 0013 A133: the mark of a rebuild is set in the transaction that empties the views
+// and not outside it, only the rebuild that set it works under it, and one that another has
+// superseded neither goes on nor calls the other's views whole.
+#[tokio::test]
+async fn only_the_rebuild_that_emptied_the_views_works_on_them_and_ends_the_mark() {
+    if skipped() {
+        return;
+    }
+    let (_, client, first) = fresh().await;
+    let second = PgBackend::new(first.pool().clone());
+    let reader = PgBackend::new(first.pool().clone());
+    let marks = async || count(&client, "SELECT count(*) FROM ops.rebuild").await;
+    let refused = async |b: &PgBackend| match b.begin().await {
+        Ok(cx) => {
+            b.rollback(cx).await.unwrap();
+            None
+        }
+        Err(e) => Some(e.to_string()),
+    };
+
+    // Rolled back, as where the views cannot be emptied: no mark, before or after.
+    let cx = first.begin_rebuild().await.unwrap();
+    assert_eq!(marks().await, 0, "seen before the views are emptied");
+    first.rollback(cx).await.unwrap();
+    assert_eq!(marks().await, 0);
+    assert_eq!(refused(&reader).await, None);
+    assert_eq!(refused(&first).await, None);
+
+    // Committed: the first's own units of work open, and no other's but one that reads
+    // nothing of the views.
+    let cx = first.begin_rebuild().await.unwrap();
+    first.commit(cx).await.unwrap();
+    assert_eq!(marks().await, 1);
+    assert_eq!(refused(&first).await, None);
+    assert_eq!(refused(&first.clone()).await, None);
+    assert_eq!(refused(&reader.in_any_state()).await, None);
+    let why = refused(&reader).await.expect("a unit of work was opened");
+    assert!(why.contains("triplespace rebuild"), "{why}");
+
+    // A second takes the mark over, but not from under a unit of work of the first.
+    let batch = first.begin().await.unwrap();
+    let empties = tokio::spawn({
+        let second = second.clone();
+        async move {
+            let cx = second.begin_rebuild().await?;
+            second.commit(cx).await
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(
+        !empties.is_finished(),
+        "emptied under a batch being replayed"
+    );
+    first.commit(batch).await.unwrap();
+    empties.await.unwrap().unwrap();
+    assert_eq!(marks().await, 1);
+    let why = refused(&first).await.expect("the first went on");
+    assert!(why.contains("another"), "{why}");
+    let why = first.rebuilt().await.unwrap_err().to_string();
+    assert!(why.contains("another"), "{why}");
+    assert_eq!(marks().await, 1, "the first took the second's mark away");
+    assert_eq!(refused(&second).await, None);
+
+    second.rebuilt().await.unwrap();
+    assert_eq!(marks().await, 0);
+    assert_eq!(refused(&reader).await, None);
+    assert_eq!(refused(&second).await, None);
+}

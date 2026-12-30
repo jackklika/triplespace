@@ -5,12 +5,12 @@
 
 use std::fmt::Write as _;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::Args;
 use scatter_log::header::CONFIG_PARTITION;
 use scatter_log_postgres::PgLog;
 
-use crate::common::{connect, farm_in, store};
+use crate::common::{connect_to_log, instance_in, store, store_in_any_state};
 
 /// `status` / `rebuild`.
 #[derive(Debug, Args)]
@@ -18,14 +18,6 @@ pub struct Target {
     /// The Postgres URL.
     #[arg(long, env = "TRIPLESPACE_DATABASE_URL")]
     pub database: String,
-}
-
-/// The farm, from the log and not from the views, which a rebuild that stopped leaves
-/// without one.
-async fn farm_of(log: &PgLog<tokio_postgres::Client>) -> Result<triplespace_projections::Farm> {
-    farm_in(log)
-        .await
-        .context("this database holds no instance (no `farm` record); run `instance create` first")
 }
 
 /// A partition as the registry describes it.
@@ -105,7 +97,7 @@ pub struct Database {
 /// restored from a dump onto another server is whole (0013 §4; 08 §6.7). Last, a keyed type
 /// registered since the instance was created gets its surrogate counter (0110 A8).
 pub async fn migrate(args: Database) -> Result<()> {
-    let mut client = connect(&args.database).await?;
+    let mut client = connect_to_log(&args.database).await?;
     let applied = triplespace_db::migrator()
         .apply(&mut client)
         .await
@@ -168,7 +160,7 @@ pub async fn migrate(args: Database) -> Result<()> {
 /// manifest covers (01 §4.2), and each projection's lag, and the migrations the database has
 /// not applied.
 pub async fn status(args: Target) -> Result<()> {
-    let client = connect(&args.database).await?;
+    let client = connect_to_log(&args.database).await?;
     let pending = triplespace_db::migrator()
         .pending(&client)
         .await
@@ -184,9 +176,17 @@ pub async fn status(args: Target) -> Result<()> {
         );
     }
     let parts = partitions(&client).await?;
+    if let Some(started) = triplespace_db::rebuild::standing(&client).await? {
+        println!(
+            "the views are not whole: a rebuild that began at {started} emptied them and has not \
+             made them all again. Until one has, the server answers 503 and nothing else reads \
+             them; if none is running, run `triplespace rebuild`, which starts over from the log"
+        );
+    }
     let log_store = PgLog::new(client);
-    let farm = farm_of(&log_store).await?;
-    let (store, pipeline) = store(&args.database, &farm)?;
+    // From the log and not from the views, which a rebuild that stopped leaves without one.
+    let farm = instance_in(&log_store).await?;
+    let (store, pipeline) = store_in_any_state(&args.database, &farm)?;
     println!(
         "{:<18} {:<14} {:<24} {:>10} {:>10}  lags",
         "partition", "tenant", "graph", "head", "signed"
@@ -220,15 +220,28 @@ pub async fn status(args: Target) -> Result<()> {
 }
 
 /// Replays every projection from offset 0, in replay order (03 §6.1). The views are
-/// emptied first, so a replay that stops leaves them short of the log, and the error says
-/// which partitions they lack and what to run (0013 A131).
+/// emptied first, so a replay that stops leaves them short of the log, marked so that
+/// nothing is served from them (0013 A133), and the error says which partitions they lack
+/// and what to run (0013 A131).
 pub async fn rebuild(args: Target) -> Result<()> {
-    let farm = farm_of(&PgLog::new(connect(&args.database).await?)).await?;
+    let client = connect_to_log(&args.database).await?;
+    let pending = triplespace_db::migrator()
+        .pending(&client)
+        .await
+        .context("migrations")?;
+    if !pending.is_empty() {
+        bail!(
+            "the database lacks {} migrations of this version, and a rebuild fills the tables \
+             they make: run `triplespace migrate` first",
+            pending.len()
+        );
+    }
+    let farm = instance_in(&PgLog::new(client)).await?;
     let done = match rebuild_database(&args.database, &farm).await {
         Ok(done) => done,
         Err(e) => {
-            let left = behind(&args.database, &farm).await.ok();
-            return Err(e.context(stopped(left.as_deref())));
+            let left = left(&args.database, &farm).await.ok();
+            return Err(e.context(stopped(left.as_ref())));
         }
     };
     for (id, records, rows) in done {
@@ -237,48 +250,60 @@ pub async fn rebuild(args: Target) -> Result<()> {
     Ok(())
 }
 
-/// The partitions some projection has not applied to their heads, as `(tenant, name)`, in
-/// replay order.
-async fn behind(
-    database: &str,
-    farm: &triplespace_projections::Farm,
-) -> Result<Vec<(Option<String>, String)>> {
-    let client = connect(database).await?;
-    let (store, pipeline) = store(database, farm)?;
+/// The state a rebuild that did not finish left the views in.
+struct Left {
+    /// Whether they are marked as not whole ([`triplespace_db::rebuild`]).
+    marked: bool,
+    /// The partitions some projection has not applied to their heads, as `(tenant, name)`,
+    /// in replay order.
+    behind: Vec<(Option<String>, String)>,
+}
+
+async fn left(database: &str, farm: &triplespace_projections::Farm) -> Result<Left> {
+    let client = connect_to_log(database).await?;
+    let marked = triplespace_db::rebuild::standing(&client).await?.is_some();
+    let (store, pipeline) = store_in_any_state(database, farm)?;
     let parts = partitions(&client).await?;
     let log_store = PgLog::new(client);
-    let mut out = Vec::new();
+    let mut behind = Vec::new();
     for p in parts {
         let lags = pipeline.lags(&store, &log_store, p.id).await?;
         if lags.iter().any(|l| l.behind() > 0) {
-            out.push((p.tenant, p.name));
+            behind.push((p.tenant, p.name));
         }
     }
-    Ok(out)
+    Ok(Left { marked, behind })
 }
 
 /// What a rebuild that did not finish says of the state it left, and what to run (03 §6.1;
-/// 0013 A131): `behind` is [`behind`]'s answer, of which the first few tenants are named,
-/// or `None` when it could not be read.
-fn stopped(behind: Option<&[(Option<String>, String)]>) -> String {
+/// 0013 A131, A133): `left` is `None` when it could not be read. Of what is behind the log,
+/// the first few tenants are named.
+fn stopped(left: Option<&Left>) -> String {
     const NAMED: usize = 5;
-    if behind.is_some_and(<[_]>::is_empty) {
-        // The views could not be emptied, or were all replayed and what follows failed.
-        return "the rebuild did not finish; the log is untouched, and no view is behind it, so \
-                the instance can be served as it is. Fix the cause this error names, and run \
-                `triplespace rebuild` again"
+    let Some(left) = left else {
+        return "the rebuild did not finish, and how far it came could not be read; the log is \
+                untouched, and holds everything. If it had emptied the views, the server answers \
+                503 (Service Unavailable) until a rebuild ends. Fix the cause this error names, \
+                and run `triplespace rebuild` again, which starts over from the log; `triplespace \
+                status` says how the views stand"
+            .to_string();
+    };
+    if !left.marked {
+        // Emptied and marked in one transaction, which did not commit.
+        return "the rebuild did not finish; the log is untouched, and the views are as they were \
+                before it, since it stopped before it emptied them, so the instance is served as \
+                it was. Fix the cause this error names, and run `triplespace rebuild` again"
             .to_string();
     }
     let mut said = "the rebuild did not finish; the log is untouched, and holds everything. The \
-                    views were emptied before the replay and hold only what was replayed before \
-                    it stopped: a tenant whose settings were not is answered 421 (Misdirected \
-                    Request), and one whose were lacks later pages, entities and accounts. Keep \
-                    the server stopped, fix the cause this error names, and run `triplespace \
-                    rebuild` again, which starts over from the log; `triplespace status` lists \
-                    how far each view stands"
+                    views were emptied before the replay and are not whole, so the server answers \
+                    503 (Service Unavailable) to everyone, for every wiki, and no command that \
+                    reads them runs, until a rebuild ends. Fix the cause this error names, and \
+                    run `triplespace rebuild` again, which starts over from the log; `triplespace \
+                    status` lists how far each view stands"
         .to_string();
     let mut whose: Vec<(&Option<String>, Vec<String>)> = Vec::new();
-    for (tenant, name) in behind.unwrap_or_default() {
+    for (tenant, name) in &left.behind {
         let name = format!("`{name}`");
         match whose.last_mut() {
             Some((t, names)) if *t == tenant => names.push(name),
@@ -317,23 +342,47 @@ pub async fn rebuild_database(
     database: &str,
     farm: &triplespace_projections::Farm,
 ) -> Result<Vec<(u64, u64, u64)>> {
-    let client = connect(database).await?;
+    rebuild_in(database, farm, BATCH).await
+}
+
+/// The records a rebuild replays in one unit of work.
+const BATCH: usize = 500;
+
+/// [`rebuild_database`], `batch` records to a unit of work: what a rebuild that stops has
+/// replayed is every unit before the one that failed.
+///
+/// # Errors
+///
+/// As [`rebuild_database`].
+pub async fn rebuild_in(
+    database: &str,
+    farm: &triplespace_projections::Farm,
+    batch: usize,
+) -> Result<Vec<(u64, u64, u64)>> {
+    let client = connect_to_log(database).await?;
     let (store, pipeline) = store(database, farm)?;
     let parts = partitions(&client).await?;
     let groups = grouped(&parts);
     let log_store = PgLog::new(client);
     let progress = pipeline
-        .rebuild_grouped(&store, &log_store, &groups, 500)
+        .rebuild_grouped(&store, &log_store, &groups, batch)
         .await
         .context("rebuild")?;
     // Every L1 key from before the rebuild is unreachable from here (03 §9.4), and every
     // server's L0 drops what it held.
     triplespace_cache::epoch::bump(
-        &connect(database).await?,
+        log_store.client(),
         triplespace_projections::common::L0_CHANNEL,
     )
     .await
     .context("the cache epoch")?;
+    // Last, once nothing kept from before can be served beside what is: the views are whole
+    // (0013 A133).
+    store
+        .backend()
+        .rebuilt()
+        .await
+        .context("the mark of the rebuild")?;
     Ok(progress
         .into_iter()
         .map(|(id, p)| (id, p.records, u64::try_from(p.rows).unwrap_or(u64::MAX)))
@@ -342,7 +391,7 @@ pub async fn rebuild_database(
 
 #[cfg(test)]
 mod tests {
-    use super::{Partition, grouped, stopped};
+    use super::{Left, Partition, grouped, stopped};
 
     fn part(id: u64, tenant: Option<&str>, name: &str) -> Partition {
         Partition {
@@ -394,32 +443,50 @@ mod tests {
         }
     }
 
-    // 03 §6.1 (0013 A131): what a rebuild that stopped left, by tenant, a farm's many
-    // tenants cut short; and nothing about emptied views where none is behind.
+    // 03 §6.1 (0013 A131, A133): what a rebuild that stopped left, by tenant, a farm's many
+    // tenants cut short; and that the instance is served only where the mark is not set,
+    // however far the views have come.
     #[test]
-    fn a_stopped_rebuild_names_what_is_behind() {
+    fn a_stopped_rebuild_names_what_is_behind_and_whether_anything_is_served() {
         let part = |tenant: Option<&str>, name: &str| (tenant.map(str::to_string), name.into());
-        let mut behind = vec![
-            part(None, "log"),
-            part(Some("t0"), "config"),
-            part(Some("t0"), "pages"),
-        ];
-        let said = stopped(Some(&behind));
-        assert!(said.contains("were emptied"), "{said}");
+        let mut left = Left {
+            marked: true,
+            behind: vec![
+                part(None, "log"),
+                part(Some("t0"), "config"),
+                part(Some("t0"), "pages"),
+            ],
+        };
+        let said = stopped(Some(&left));
+        assert!(
+            said.contains("were emptied") && said.contains("503"),
+            "{said}"
+        );
         assert!(
             said.ends_with(". Behind the log: the instance: `log`; tenant `t0`: `config`, `pages`"),
             "{said}"
         );
         for n in 1..=9 {
-            behind.push(part(Some(&format!("t{n}")), "log"));
+            left.behind.push(part(Some(&format!("t{n}")), "log"));
         }
-        let said = stopped(Some(&behind));
+        let said = stopped(Some(&left));
         assert!(
             said.ends_with("tenant `t3`: `log`; and 6 more tenants"),
             "{said}"
         );
-        let said = stopped(Some(&[]));
-        assert!(!said.contains("emptied"), "{said}");
-        assert!(stopped(None).contains("were emptied"));
+        // Every record replayed, and what follows failed: not served all the same.
+        left.behind.clear();
+        let said = stopped(Some(&left));
+        assert!(
+            said.contains("503") && !said.contains("Behind the log"),
+            "{said}"
+        );
+        left.marked = false;
+        let said = stopped(Some(&left));
+        assert!(
+            said.contains("as they were") && !said.contains("503"),
+            "{said}"
+        );
+        assert!(stopped(None).contains("could not be read"));
     }
 }

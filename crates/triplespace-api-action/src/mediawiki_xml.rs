@@ -11,9 +11,15 @@ use scatter_providers::Registry;
 use tokio_postgres::Client;
 use triplespace_projections::acl_read::Hidden;
 use triplespace_projections::entities::EntityProjection;
+use triplespace_projections::tenants;
 use triplespace_rdf::bundle::Reader;
 use triplespace_rdf::portable::{self, Options, StandIns, TalkText};
 use triplespace_rdf::xml::{self, BuildError, Plan};
+
+#[allow(clippy::needless_pass_by_value)] // the shape `map_err` hands it
+fn db(e: tokio_postgres::Error) -> BuildError {
+    BuildError::Database(e.to_string())
+}
 
 /// The talk pages' wikitext, as a reader may see it.
 pub struct Talk<'a> {
@@ -62,21 +68,25 @@ pub struct Planned {
 }
 
 impl Planned {
-    /// Writes the export chunk by chunk, each awaited before more is read.
+    /// Writes the export chunk by chunk, each awaited before more is read, and none of
+    /// views a rebuild has not finished (0013 A133), which may have begun since the request
+    /// did: it is asked for each chunk, once it is read and before it is emitted.
     ///
     /// # Errors
     ///
-    /// A database failure, or `emit`'s: the document then ends without its closing tag.
+    /// A database failure, a rebuild, or `emit`'s: the document then ends without its
+    /// closing tag.
     pub async fn write_chunks<F, Fut>(
         &self,
         client: &Client,
         order: &EntityProjection,
-        emit: F,
+        mut emit: F,
     ) -> Result<(), BuildError>
     where
         F: FnMut(Vec<u8>) -> Fut,
         Fut: Future<Output = Result<(), BuildError>>,
     {
+        let views = tenants::whole(client).await.map_err(db)?;
         let tenant = self.reader.viewer.tenant.as_str();
         let mut stand_ins = StandIns::of_tenant(client, tenant, &self.base).await?;
         stand_ins
@@ -93,9 +103,25 @@ impl Planned {
             own_ids: false,
             chunk: xml::CHUNK,
         };
-        portable::write_chunks(client, &self.plan, &mut stand_ins, &talk, options, emit)
-            .await
-            .map(|_| ())
+        portable::write_chunks(
+            client,
+            &self.plan,
+            &mut stand_ins,
+            &talk,
+            options,
+            |chunk| {
+                let emitted = emit(chunk);
+                async move {
+                    if tenants::still_whole(client, views).await.map_err(db)? {
+                        emitted.await
+                    } else {
+                        Err(BuildError::Database(tenants::NOT_WHOLE.into()))
+                    }
+                }
+            },
+        )
+        .await
+        .map(|_| ())
     }
 
     /// The whole document in memory, for an export small enough to be part of an answer.

@@ -1191,11 +1191,17 @@ pub async fn reconcile<C: PgClient>(client: &C) -> Result<Vec<String>, String> {
                       'false'::jsonb) = 'true'::jsonb,
                     (SELECT enabled FROM ops.tenant_epoch x WHERE x.tenant = t.code)
                FROM view.registry t
-              WHERE t.tenant = '' AND t.kind = 'tenant'",
+              WHERE t.tenant = '' AND t.kind = 'tenant'
+                AND NOT EXISTS (SELECT 1 FROM ops.rebuild)",
             &[],
         )
         .await
         .map_err(e)?;
+    if rows.is_empty() {
+        // A rebuild has emptied the views, and what they say of a setting it has not come to
+        // would turn off a stream that is on (0013 A133).
+        return Ok(Vec::new());
+    }
     let mut changed = Vec::new();
     let mut any_on = false;
     for r in &rows {

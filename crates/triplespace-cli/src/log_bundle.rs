@@ -44,6 +44,7 @@ use scatter_integrity::bundle::{Bundle, BundlePartition};
 use scatter_integrity::records::PartitionReport;
 use scatter_integrity::verify::{KeyAnswer, KeyAsked, Level};
 use scatter_log::header::CONFIG_PARTITION;
+use scatter_log_postgres::PgLog;
 pub use scatter_log_postgres::signer::Signed;
 use tokio_postgres::IsolationLevel;
 use triplespace_projections::actors::payload;
@@ -51,7 +52,7 @@ use triplespace_rdf::bundle::{
     PartitionRow, Plan, Reader, host_of, origin_of, partition_rows, signing_key,
 };
 
-use crate::common::{connect, farm_of, now};
+use crate::common::{connect, connect_to_log, farm_of, instance_in, now, views_whole};
 use crate::signer::{Signer, take_over};
 use crate::tenant::{current_key, project};
 
@@ -191,9 +192,9 @@ pub async fn export(args: &Export) -> Result<Vec<BundlePartition>> {
         (Scope::Transfer, _) => bail!("the transfer scope (0103 §3) is not built yet"),
     };
     let carry = carry_of(args, scope)?;
-    let mut client = connect(&args.database).await?;
-    let farm = farm_of(&client).await?;
-    let farm_host = host_of(&farm.base);
+    // A backup is the log and no view, so it is made whatever state they are in; an export
+    // is what they say an anonymous reader may see (0013 A133).
+    let mut client = connect_to_log(&args.database).await?;
     // One instant for every partition.
     let tx = client
         .build_transaction()
@@ -201,12 +202,15 @@ pub async fn export(args: &Export) -> Result<Vec<BundlePartition>> {
         .read_only(true)
         .start()
         .await?;
+    let farm = instance_in(&PgLog::new(&tx)).await?;
+    let farm_host = host_of(&farm.base);
     let mut rows = partition_rows(&tx, tenant.as_deref())
         .await
         .map_err(anyhow::Error::msg)?;
     let mut withhold = BTreeMap::new();
     let mut as_read_by = None;
     if scope == "export" {
+        views_whole(&tx).await?;
         let tenant = tenant.as_deref().unwrap_or_default();
         let reader = anonymous_reader(&tx, tenant).await?;
         // Only what an export may carry: `public` partitions, none of a restricted graph.
@@ -223,6 +227,10 @@ pub async fn export(args: &Export) -> Result<Vec<BundlePartition>> {
     }
     let file_scopes = file_scopes(&rows);
     let mut partitions = Vec::new();
+    if rows.iter().any(|r| r.origin.is_none()) {
+        // One that recorded none may take its origin from its tenant's present settings.
+        views_whole(&tx).await?;
+    }
     for row in rows {
         // A backup carries each partition's registry row, so that a restore registers it
         // as it was (0103 A2); an export does not need it.

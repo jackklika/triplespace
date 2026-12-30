@@ -50,7 +50,7 @@ use tokio_postgres::Client;
 use triplespace_db::Migrator;
 
 use crate::carried::Carried;
-use crate::common::{connect, now};
+use crate::common::{connect_to_log, now};
 use crate::sealed::{Column, Sealed, columns, quote};
 
 /// `triplespace restore`'s arguments.
@@ -671,7 +671,7 @@ pub async fn restore_with(args: &Restore, migrator: &Migrator) -> Result<Restore
         .await
         .context("the backup's instance")?;
 
-    let mut client = connect(&args.database).await?;
+    let mut client = connect_to_log(&args.database).await?;
     // Empty means never migrated: a restore that stopped part-way has made schemas, and
     // run again over them would take the backup's tables for ones already migrated.
     let made: Vec<String> = client

@@ -33,7 +33,7 @@ use triplespace_rdf::bundle::Reader;
 use triplespace_rdf::portable::{self, Left, Options, StandIns, Written};
 use triplespace_rdf::xml::{self, BuildError};
 
-use crate::common::connect;
+use crate::common::{connect, views_whole};
 use crate::follow::tenant_registry;
 
 /// The command's arguments.
@@ -75,6 +75,7 @@ pub async fn run(args: MediawikiDump) -> Result<()> {
     client
         .batch_execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await?;
+    views_whole(&client).await?;
     let tenant = args.tenant.as_str();
     let base = triplespace_rdf::bundle::tenant_base(&client, tenant)
         .await

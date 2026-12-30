@@ -1,5 +1,6 @@
 //! What every command needs: a connection, a pool-backed store, the pipeline, the clock.
 
+use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
@@ -12,6 +13,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio_postgres::{Client, Config, NoTls};
 use triplespace_api_ingest::PgIngest;
 use triplespace_db::pool::{tls, wants_tls};
+use triplespace_projections::tenants::TenantEntry;
 use triplespace_projections::{Farm, PgBackend, milestone_pipeline};
 
 /// The farm a database serves (0046 §6; 0079 §4): the instance `config`'s `farm` record,
@@ -26,8 +28,9 @@ pub async fn farm_of(client: &Client) -> Result<Farm> {
         .is_some_and(|p| p.next_offset > 0)
     {
         bail!(
-            "the views hold no `farm` record, though this database's log is an instance's: a \
-             rebuild stopped before its end; run `triplespace rebuild`"
+            "the views hold no `farm` record, though this database's log is an instance's: they \
+             were not made from it, or a rebuild of an earlier version stopped before its end; \
+             run `triplespace rebuild`"
         );
     }
     bail!("this database holds no instance (no `farm` record); run `instance create` first")
@@ -36,27 +39,12 @@ pub async fn farm_of(client: &Client) -> Result<Farm> {
 /// The farm as a log holds it: the newest `farm` record of the instance `config` partition.
 /// For what makes the views and so cannot read it from them: a restore, whose database has
 /// none yet, and a rebuild, which empties them before it replays anything, so that one run
-/// after another that stopped finds no farm there (03 §6.1; 0013 A131).
+/// after another that stopped finds no farm there (03 §6.1; 0013 A131); and for a backup and
+/// a server that starts, which work whatever state the views are in (0013 A133).
 pub async fn farm_in<S: scatter_log::store::LogStore>(log: &S) -> Result<Farm> {
-    use scatter_log::header::CONFIG_PARTITION;
-    let head = log
-        .head(CONFIG_PARTITION)
-        .await
-        .context("the instance config partition")?;
-    let mut farm = None;
-    for offset in 0..head.size {
-        let slot = log.read(CONFIG_PARTITION, offset).await?;
-        let Some(record) = slot.record() else {
-            continue;
-        };
-        // Its key is `farm`; the registry gives it the code `farm` too.
-        if !matches!(record.header().key.as_deref(), Some("farm" | "farm:farm")) {
-            continue;
-        }
-        if let Ok(Some(v)) = record.body().content().value() {
-            farm = Some(v.to_json()?);
-        }
-    }
+    let config = instance_config(log).await?;
+    // Its key is `farm`; the registry gives it the code `farm` too.
+    let farm = config.get("farm:farm").or_else(|| config.get("farm"));
     let c = farm.context("the instance config partition holds no `farm` record")?;
     let text = |k: &str| {
         c.get(k)
@@ -69,6 +57,80 @@ pub async fn farm_in<S: scatter_log::store::LogStore>(log: &S) -> Result<Farm> {
         code: text("code")?,
         base: text("base")?,
     })
+}
+
+/// The farm of the database at `database` and its registered tenants, by slug, as its log
+/// holds them ([`triplespace_projections::tenants::tenants`] is the views' answer): for a
+/// server that starts, whatever state the views are in (0013 A133).
+///
+/// # Errors
+///
+/// As [`instance_in`].
+pub async fn registered_at(database: &str) -> Result<(Farm, Vec<TenantEntry>)> {
+    let log = scatter_log_postgres::PgLog::new(connect_to_log(database).await?);
+    let farm = instance_in(&log).await?;
+    let tenants = instance_config(&log)
+        .await?
+        .iter()
+        .filter_map(|(key, config)| {
+            TenantEntry::from_config(key.strip_prefix("tenant:")?.to_owned(), config)
+        })
+        .filter(|t| t.status != "erased")
+        .collect();
+    Ok((farm, tenants))
+}
+
+/// The instance `config` partition's entries by key: of each key, the newest record that
+/// still has its content, as the registry's projection keeps it (0126 A29), and nothing
+/// where that retired it.
+async fn instance_config<S: scatter_log::store::LogStore>(
+    log: &S,
+) -> Result<BTreeMap<String, serde_json::Value>> {
+    use scatter_log::header::CONFIG_PARTITION;
+    const PAGE: usize = 500;
+    let size = log
+        .head(CONFIG_PARTITION)
+        .await
+        .context("the instance config partition")?
+        .size;
+    let mut entries = BTreeMap::new();
+    let mut from = 0;
+    while from < size {
+        let records = log.scan(CONFIG_PARTITION, from, PAGE).await?;
+        let Some((last, _)) = records.last() else {
+            break;
+        };
+        from = last + 1;
+        for (_, record) in records {
+            let Some(key) = record.header().key.clone() else {
+                continue;
+            };
+            if record.body().content().is_erased() {
+                continue;
+            }
+            match triplespace_projections::common::content(&record) {
+                Ok(Some(v)) => {
+                    entries.insert(key, triplespace_projections::common::to_jsonb(&v));
+                }
+                Ok(None) => {
+                    entries.remove(&key);
+                }
+                Err(e) => bail!("the record of `{key}` in the instance config: {e}"),
+            }
+        }
+    }
+    Ok(entries)
+}
+
+/// [`farm_in`] for a database that may hold no instance, which the error then says.
+///
+/// # Errors
+///
+/// As [`farm_in`].
+pub async fn instance_in<S: scatter_log::store::LogStore>(log: &S) -> Result<Farm> {
+    farm_in(log)
+        .await
+        .context("this database holds no instance (no `farm` record); run `instance create` first")
 }
 
 /// The attestor rules the command line's appends are judged by (01 §1.4; 0046 A15, A17).
@@ -196,8 +258,44 @@ pub fn random_partition() -> Result<u64> {
     Ok(u64::from_le_bytes(bytes).max(1))
 }
 
-/// A plain connection, over TLS when the URL says `sslmode=require` (0033 A25).
+/// A connection for a command, refused while a rebuild has emptied the views and not made
+/// them all again (03 §6.1; 0013 A133): what a command reads of them would lack what hides
+/// or restricts it, and what it wrote by them would be wrong for good.
+///
+/// Nearly every command reads the views, so this is the connection there is, and one that
+/// works from the log alone asks for [`connect_to_log`] by name.
+///
+/// # Errors
+///
+/// As [`connect_to_log`], and where the mark stands, naming `triplespace rebuild`.
 pub async fn connect(database: &str) -> Result<Client> {
+    let client = connect_to_log(database).await?;
+    views_whole(&client).await?;
+    Ok(client)
+}
+
+/// Refuses while the mark of a rebuild that has not finished stands. A command that reads
+/// the views in a snapshot asks again inside it, since a rebuild may have begun since it
+/// connected.
+///
+/// # Errors
+///
+/// The mark stands, or the database's.
+pub async fn views_whole<C: tokio_postgres::GenericClient>(client: &C) -> Result<()> {
+    if triplespace_db::rebuild::standing(client).await?.is_some() {
+        bail!(triplespace_db::rebuild::STANDING);
+    }
+    Ok(())
+}
+
+/// A plain connection, over TLS when the URL says `sslmode=require` (0033 A25), whatever
+/// state the views are in: for what reads the log and makes the views or asks how they
+/// stand, and reads nothing they hold.
+///
+/// # Errors
+///
+/// A URL that does not parse, or the server's.
+pub async fn connect_to_log(database: &str) -> Result<Client> {
     let config: Config = database.parse().context("database URL")?;
     if wants_tls(&config) {
         let (client, connection) = config
@@ -287,7 +385,18 @@ pub fn store_sized(
     size: usize,
 ) -> Result<(PgIngest, Pipeline<PgIngest>)> {
     let pool = triplespace_db::pool::pool(database, size).context("pool")?;
-    let store = PgIngest::new(PgBackend::new(pool));
+    over(PgBackend::new(pool), farm)
+}
+
+/// [`store`] whatever state the views are in: for what asks how far each stands
+/// ([`Pipeline::lags`]), and neither reads what they hold nor writes to them.
+pub fn store_in_any_state(database: &str, farm: &Farm) -> Result<(PgIngest, Pipeline<PgIngest>)> {
+    let pool = triplespace_db::pool::pool(database, 8).context("pool")?;
+    over(PgBackend::new(pool).in_any_state(), farm)
+}
+
+fn over(backend: PgBackend, farm: &Farm) -> Result<(PgIngest, Pipeline<PgIngest>)> {
+    let store = PgIngest::new(backend);
     let pipeline = milestone_pipeline(IssuerRegistry::default_registry().clone(), farm.clone())
         .and_then(triplespace_notify::with_addressing)
         .context("pipeline")?;

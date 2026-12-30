@@ -160,6 +160,7 @@ struct Server {
     child: Child,
     /// What it has written to standard error.
     lines: Arc<Mutex<Vec<String>>>,
+    port: u16,
 }
 
 impl Server {
@@ -196,7 +197,7 @@ impl Server {
                 sink.lock().unwrap().push(line);
             }
         });
-        let server = Self { child, lines };
+        let server = Self { child, lines, port };
         server.wait_for("the server listens", |l| {
             l.contains(&format!("127.0.0.1:{port}"))
         });
@@ -226,6 +227,29 @@ impl Server {
             .filter(|l| l.ends_with("finished"))
             .filter_map(|l| l.split_once(": job ")?.1.split(' ').next()?.parse().ok())
             .collect()
+    }
+
+    /// The status line and the headers `path` is answered with, asked of the first tenant.
+    async fn get(&self, path: &str) -> String {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let mut to = tokio::net::TcpStream::connect(("127.0.0.1", self.port))
+            .await
+            .unwrap();
+        let host = TENANTS[0].1;
+        to.write_all(
+            format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut answer = Vec::new();
+        to.read_to_end(&mut answer).await.unwrap();
+        let answer = String::from_utf8_lossy(&answer).to_lowercase();
+        answer.split("\r\n\r\n").next().unwrap().to_string()
+    }
+
+    /// How often it has said something with `part` in it.
+    fn said(&self, part: &str) -> usize {
+        self.lines().iter().filter(|l| l.contains(part)).count()
     }
 
     /// Ends the process with `signal` and waits for it.
@@ -446,5 +470,96 @@ async fn two_processes_share_the_queue() {
         .get(0);
     assert_eq!(pages, i64::try_from(LONG_PAGES).unwrap());
     drop(c);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// 03 §6.1; 0013 A133: a server started beside the views a rebuild left unfinished, which hold
+// not even the instance's farm, serves its 503 and does nothing in the background until a
+// rebuild has made them; one that is running when a rebuild begins stops what it does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_waits_for_the_rebuild_that_has_not_finished() {
+    use triplespace_cli::status;
+    let Some((database, key_file)) = setup("tsrebuildwait_test").await else {
+        eprintln!("TRIPLESPACE_TEST_DATABASE_URL is not set; skipping");
+        return;
+    };
+    let dir = key_file.parent().unwrap().to_path_buf();
+    let farm = triplespace_cli::common::farm_at(&database).await.unwrap();
+    let (store, _pipeline) = triplespace_cli::common::store(&database, &farm).unwrap();
+    let owner: String = query(
+        &database,
+        "SELECT actor_key FROM view.actor WHERE tenant = 'wiki' AND name = 'Owner'",
+    )
+    .await[0]
+        .get(0);
+    let job = jobs::submit(&store, &import(TENANTS[0].0, &owner, "Waits", 3))
+        .await
+        .unwrap();
+    let db = triplespace_cli::common::connect(&database).await.unwrap();
+    db.batch_execute(
+        "ALTER TABLE view.registry ADD CONSTRAINT stops CHECK (kind <> 'farm') NOT VALID",
+    )
+    .await
+    .unwrap();
+    let rebuild = async || {
+        status::rebuild(status::Target {
+            database: database.clone(),
+        })
+        .await
+    };
+    rebuild().await.expect_err("the replay stops");
+
+    let (waits, runs) = ("background work: waits", "the views are whole again");
+    let server = Server::start(&database, &key_file, &dir);
+    server.wait_for("it says that it waits", |l| {
+        l.contains(waits) && l.contains("triplespace rebuild")
+    });
+    let page = server.get("/wiki/Main_Page").await;
+    assert!(page.starts_with("http/1.1 503"), "{page}");
+    assert!(page.contains("retry-after: "), "{page}");
+    let live = server.get("/healthz").await;
+    assert!(live.starts_with("http/1.1 200"), "{live}");
+    // Longer than its runner waits between two looks at the queue.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let claimed = db
+        .query(
+            "SELECT 1 FROM ops.job_queue WHERE claimed_at IS NOT NULL",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(claimed.is_empty(), "a job was begun: {:#?}", server.lines());
+    assert_eq!(server.said(waits), 1, "once: {:#?}", server.lines());
+
+    db.batch_execute("ALTER TABLE view.registry DROP CONSTRAINT stops")
+        .await
+        .unwrap();
+    rebuild().await.expect("the cause, fixed");
+    server.wait_for("it goes on", |l| l.contains(runs));
+    server.wait_for("the job runs", |l| {
+        l.contains(&format!(": job {job} ")) && l.ends_with("finished")
+    });
+    let page = server.get("/wiki/Main_Page").await;
+    assert!(!page.starts_with("http/1.1 503"), "{page}");
+
+    // The mark of another, set while the server runs.
+    let (backend, end) = (store.backend(), Instant::now() + Duration::from_secs(30));
+    let cx = scatter_projection::Backend::begin_rebuild(backend)
+        .await
+        .unwrap();
+    scatter_projection::Backend::commit(backend, cx)
+        .await
+        .unwrap();
+    while server.said(waits) < 2 {
+        assert!(Instant::now() < end, "{:#?}", server.lines());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let page = server.get("/wiki/Main_Page").await;
+    assert!(page.starts_with("http/1.1 503"), "{page}");
+    backend.rebuilt().await.unwrap();
+    while server.said(runs) < 2 {
+        assert!(Instant::now() < end, "{:#?}", server.lines());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

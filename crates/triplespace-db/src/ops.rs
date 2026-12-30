@@ -95,6 +95,9 @@ pub const OPS_TABLES: &[(&str, Backup)] = &[
     // The dumps whose tag was queued on their withdrawal (0118 A28): without the rows
     // each is queued once more, to no harm.
     ("dump_withdrawn", Backup::Left),
+    // The mark of a rebuild that has not finished (03 §6.1; 0013 A133): a restore makes the
+    // views from the log with a rebuild of its own, whatever state the backup's were in.
+    ("rebuild", Backup::Left),
 ];
 
 /// Why the live schema disagrees with [`OPS_TABLES`].

@@ -344,7 +344,8 @@ readlink /srv/triplespace/releases/current
 
 Pause the timer before you run a long `triplespace` command such as an adoption or a rebuild.
 That command's connection already blocks the cut-over. Pausing also stops the build from
-competing with it for the machine.
+competing with it for the machine. During a rebuild the wiki answers 503 to everyone, and goes
+on doing so if the rebuild stops with an error, until you run `triplespace rebuild` again.
 
 ## Undoing an update by hand
 

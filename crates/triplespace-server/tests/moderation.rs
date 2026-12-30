@@ -43,6 +43,8 @@ mod names;
 mod put_back;
 #[path = "moderation/queues.rs"]
 mod queues;
+#[path = "moderation/rebuild.rs"]
+mod rebuild;
 #[path = "moderation/shown_text.rs"]
 mod shown_text;
 #[path = "moderation/viewer.rs"]
@@ -2806,6 +2808,8 @@ async fn a_partition_rebuild_keeps_the_other_partitions_acls() {
             .rebuild(app.accounts_store(), &log_store, &[partition], 500)
             .await
             .unwrap();
+        // The views are whole again (0013 A133).
+        app.accounts_store().backend().rebuilt().await.unwrap();
         assert_eq!(targets().await, before, "after rebuilding {partition:#x}");
     }
 }

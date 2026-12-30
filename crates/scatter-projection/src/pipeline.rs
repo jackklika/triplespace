@@ -673,6 +673,8 @@ impl<B: Backend> Pipeline<B> {
     /// record was written. Records one transaction appended to several partitions share
     /// an `appended_at`, and replay in the order the group lists their partitions: the
     /// caller lists a partition before those whose records depend on it.
+    /// The views are emptied in one unit of work ([`Backend::begin_rebuild`]) and filled in
+    /// many, so a rebuild that stops leaves them short of the log.
     /// Returns each partition's progress, in the order replayed.
     pub async fn rebuild_grouped<S: LogStore>(
         &self,
@@ -681,7 +683,7 @@ impl<B: Backend> Pipeline<B> {
         groups: &[Vec<u64>],
         batch: usize,
     ) -> Result<Vec<(u64, Progress)>, ProjectionError> {
-        let mut cx = backend.begin().await?;
+        let mut cx = backend.begin_rebuild().await?;
         for &partition in groups.iter().flatten() {
             for p in &self.projections {
                 p.reset(&mut cx, partition)

@@ -27,14 +27,14 @@
 //!   without reading siblings or the root back.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use deadpool_postgres::{ClientWrapper, Pool};
 use scatter_log_postgres::ids::{partition_to_db, to_db};
 use scatter_log_postgres::{Frontiers, PgClient};
 use scatter_projection::{Backend, ProjectionError, QueueLag, Queued, Stored, Work};
 use triplespace_db::lease::{self, Conn};
-use triplespace_db::projection_state;
+use triplespace_db::{projection_state, rebuild};
 
 use crate::common::{PartitionInfo, Partitions};
 
@@ -101,6 +101,8 @@ pub struct PgCx {
     leaving: Mutex<BTreeMap<String, BTreeSet<String>>>,
     /// The instance act this unit of work writes as part of, where one is open.
     attester: Option<AttesterSlot>,
+    /// The rebuild this unit of work empties the views for, by its name in the mark it set.
+    rebuild: Option<String>,
 }
 
 /// [`Attester`], shown by its presence alone.
@@ -120,6 +122,20 @@ struct PartitionCache {
 }
 
 impl PgCx {
+    /// A unit of work on a connection whose transaction is open.
+    fn on(conn: Held) -> Self {
+        Self {
+            conn,
+            positions: BTreeMap::new(),
+            partitions: Mutex::new(PartitionCache::default()),
+            frontiers: Frontiers::new(),
+            deferred: Vec::new(),
+            leaving: Mutex::default(),
+            attester: None,
+            rebuild: None,
+        }
+    }
+
     /// Notes that `partition` has records to compose once this unit of work commits.
     pub fn defer(&mut self, partition: u64) {
         if !self.deferred.contains(&partition) {
@@ -259,9 +275,17 @@ impl Partitions for PgCx {
 }
 
 /// The backend.
+///
+/// While the mark of a rebuild that has not finished stands (`ops.rebuild`; 03 §6.1; 0013
+/// A133), it opens no unit of work but that rebuild's own: whatever would be composed,
+/// written or judged in one would go by views that may lack what hides a thing they show.
 #[derive(Debug, Clone)]
 pub struct PgBackend {
     pool: Pool,
+    /// The rebuild this backend and its clones are running, by its name in the mark.
+    rebuild: Arc<Mutex<Option<String>>>,
+    /// Whether it opens units of work whatever the mark says.
+    any_state: bool,
 }
 
 fn backend(e: impl std::fmt::Display) -> ProjectionError {
@@ -307,7 +331,50 @@ impl PgBackend {
     /// Over a pool.
     #[must_use]
     pub fn new(pool: Pool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            rebuild: Arc::default(),
+            any_state: false,
+        }
+    }
+
+    /// The same pool behind a backend that opens units of work whatever state the views
+    /// are in, and does not ask: for what reads how far each stands, and nothing they hold.
+    #[must_use]
+    pub fn in_any_state(&self) -> Self {
+        Self {
+            any_state: true,
+            ..Self::new(self.pool.clone())
+        }
+    }
+
+    /// Takes away the mark of the rebuild this backend ran ([`Backend::begin_rebuild`]): the
+    /// views are whole, and are read again from here.
+    ///
+    /// # Errors
+    ///
+    /// The database's; or another rebuild has emptied the views since, whose mark stays.
+    pub async fn rebuilt(&self) -> Result<(), ProjectionError> {
+        let Some(run) = self.rebuild.lock().expect("the rebuild").clone() else {
+            return Ok(());
+        };
+        let client = self.pool.get().await.map_err(backend)?;
+        if !rebuild::clear(&**client, &run).await.map_err(pg)? {
+            return Err(backend(rebuild::SUPERSEDED));
+        }
+        *self.rebuild.lock().expect("the rebuild") = None;
+        Ok(())
+    }
+
+    /// A connection for a unit of work, not yet in a transaction: the request's, unless a
+    /// unit of work is open on it already, since one opened inside another takes a
+    /// connection of its own.
+    async fn connection(&self) -> Result<Held, ProjectionError> {
+        let mut conn = lease::get(&self.pool).await.map_err(backend)?;
+        if !conn.begin_unit() {
+            conn = Conn::from(self.pool.get().await.map_err(backend)?);
+        }
+        Ok(Held(Some(conn)))
     }
 
     /// The pool.
@@ -321,23 +388,35 @@ impl Backend for PgBackend {
     type Cx = PgCx;
 
     async fn begin(&self) -> Result<PgCx, ProjectionError> {
-        // The request's connection, unless a unit of work is open on it already: one
-        // opened inside another takes a connection of its own.
-        let mut conn = lease::get(&self.pool).await.map_err(backend)?;
-        if !conn.begin_unit() {
-            conn = Conn::from(self.pool.get().await.map_err(backend)?);
+        let conn = self.connection().await?;
+        if self.any_state {
+            conn.batch_execute("BEGIN").await.map_err(pg)?;
+            return Ok(PgCx::on(conn));
         }
-        let conn = Held(Some(conn));
+        let ours = self.rebuild.lock().expect("the rebuild").clone();
+        // Read in the round trip that opens the transaction (0013 A133).
+        let mark = rebuild::begin(&conn, ours.is_some()).await.map_err(pg)?;
+        if mark != ours {
+            conn.batch_execute("ROLLBACK").await.map_err(pg)?;
+            conn.release();
+            return Err(backend(if ours.is_some() {
+                rebuild::SUPERSEDED
+            } else {
+                rebuild::STANDING
+            }));
+        }
+        Ok(PgCx::on(conn))
+    }
+
+    /// The mark is set before anything is emptied and in the same transaction, in place of
+    /// one an earlier rebuild left (0013 A133). [`PgBackend::rebuilt`] takes it away.
+    async fn begin_rebuild(&self) -> Result<PgCx, ProjectionError> {
+        let conn = self.connection().await?;
         conn.batch_execute("BEGIN").await.map_err(pg)?;
-        Ok(PgCx {
-            conn,
-            positions: BTreeMap::new(),
-            partitions: Mutex::new(PartitionCache::default()),
-            frontiers: Frontiers::new(),
-            deferred: Vec::new(),
-            leaving: Mutex::default(),
-            attester: None,
-        })
+        let run = rebuild::set(&**conn).await.map_err(pg)?;
+        let mut cx = PgCx::on(conn);
+        cx.rebuild = Some(run);
+        Ok(cx)
     }
 
     async fn commit(&self, cx: PgCx) -> Result<(), ProjectionError> {
@@ -356,6 +435,10 @@ impl Backend for PgBackend {
         scatter_log_postgres::client::commit(&cx)
             .await
             .map_err(pg)?;
+        // The views are emptied, and this backend's to fill, from the commit on.
+        if let Some(run) = cx.rebuild {
+            *self.rebuild.lock().expect("the rebuild") = Some(run);
+        }
         cx.conn.release();
         Ok(())
     }

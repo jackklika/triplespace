@@ -44,6 +44,8 @@ struct Subscription {
     base: String,
     graphs: Vec<String>,
     head: Head,
+    /// The views as the request began on them ([`triplespace_projections::tenants::whole`]).
+    views: Option<i64>,
 }
 
 fn graphs_of(q: &BTreeMap<String, String>) -> Result<Vec<String>, Response> {
@@ -78,6 +80,9 @@ async fn subscription(
         .map_err(|e| internal(&e))?;
     let (tenant, _caller) = prelude_inside(app, &client, origin, headers).await?;
     let graphs = graphs_of(q)?;
+    let views = triplespace_projections::tenants::whole(&**client)
+        .await
+        .map_err(|e| internal(&e))?;
     let head = updates::head(&**client, &tenant.slug)
         .await
         .map_err(|e| internal(&e))?
@@ -93,6 +98,7 @@ async fn subscription(
         base: tenant.base.clone(),
         graphs,
         head,
+        views,
     })
 }
 
@@ -256,7 +262,8 @@ pub async fn stream(
         Err(r) => return r,
     };
     // One page of events at a time; when there are none, wait and look again. The stream
-    // ends on a database failure, and the consumer resumes from its last event's ID.
+    // ends on a database failure or where a rebuild has emptied the views, and the consumer
+    // resumes from its last event's ID.
     let state = (
         app,
         sub,
@@ -278,6 +285,14 @@ pub async fn stream(
             let page = updates::events(&**client, &sub.tenant, &sub.base, &sub.graphs, seq, 500)
                 .await
                 .ok()?;
+            // Nothing is sent of views a rebuild has not finished (0013 A133).
+            if !page.is_empty()
+                && !triplespace_projections::tenants::still_whole(&**client, sub.views)
+                    .await
+                    .ok()?
+            {
+                return None;
+            }
             drop(client);
             if page.is_empty() {
                 tokio::time::sleep(POLL).await;

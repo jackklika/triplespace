@@ -18,6 +18,10 @@ use clap::Parser;
 use triplespace_api_action::{App, Config, Mode, router_with};
 use triplespace_client::{Client, ServiceTransport};
 
+mod work;
+
+use work::Works;
+
 /// The Triplespace server.
 #[derive(Debug, Parser)]
 #[command(name = "triplespace-server", version, about)]
@@ -357,140 +361,132 @@ const WORKER_IDLE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Idle batches (16 §2.2; 0104 A14): a keyed batch that has taken no write for its
 /// tenant's `batches.idle_close` is closed, looked for every minute.
-fn idle_batches(app: &triplespace_api_action::App) {
+async fn idle_batches(app: triplespace_api_action::App) {
+    let mut every = tokio::time::interval(PROBE_EVERY);
+    loop {
+        every.tick().await;
+        let client = match app.pool().get().await {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("idle batches: {e}");
+                continue;
+            }
+        };
+        let now = triplespace_api_ingest::tenant_requests::now_micros();
+        if let Err(e) =
+            triplespace_api_ingest::batch::close_idle(app.store(), app.pipeline(), &**client, now)
+                .await
+        {
+            eprintln!("idle batches: {e}");
+        }
+    }
+}
+
+/// The services' states and versions for Special:Version and siteinfo: read now and every
+/// minute, never while answering a request (0077 §4).
+async fn probes(app: &triplespace_api_action::App) {
+    triplespace_api_action::version::refresh(app).await;
     let app = app.clone();
     tokio::spawn(async move {
         let mut every = tokio::time::interval(PROBE_EVERY);
+        every.tick().await;
         loop {
             every.tick().await;
-            let client = match app.pool().get().await {
-                Ok(c) => c,
-                Err(e) => {
-                    eprintln!("idle batches: {e}");
-                    continue;
-                }
-            };
-            let now = triplespace_api_ingest::tenant_requests::now_micros();
-            if let Err(e) = triplespace_api_ingest::batch::close_idle(
-                app.store(),
-                app.pipeline(),
-                &**client,
-                now,
-            )
-            .await
-            {
-                eprintln!("idle batches: {e}");
-            }
+            triplespace_api_action::version::refresh(&app).await;
         }
     });
 }
 
-/// The background work of a running server: the services' states for Special:Version,
-/// the asynchronous projection steps, and the workers.
-async fn background(app: &triplespace_api_action::App, workers: usize) {
-    // The services' states and versions for Special:Version and siteinfo: read now and
-    // every minute, never while answering a request (0077 §4).
-    triplespace_api_action::version::refresh(app).await;
-    {
-        let app = app.clone();
-        tokio::spawn(async move {
-            let mut every = tokio::time::interval(PROBE_EVERY);
-            every.tick().await;
-            loop {
-                every.tick().await;
-                triplespace_api_action::version::refresh(&app).await;
-            }
-        });
+/// The position-based asynchronous step (addressing), behind every write by about this
+/// much (0013 §7).
+async fn addressing(app: triplespace_api_action::App) {
+    let mut every = tokio::time::interval(WORKER_IDLE);
+    loop {
+        every.tick().await;
+        if let Err(e) = app.catch_up_async().await {
+            eprintln!("asynchronous projections: {e}");
+        }
     }
-    // The position-based asynchronous step (addressing), behind every write by about this
-    // much (0013 §7).
-    {
-        let app = app.clone();
-        tokio::spawn(async move {
-            let mut every = tokio::time::interval(WORKER_IDLE);
-            loop {
-                every.tick().await;
-                if let Err(e) = app.catch_up_async().await {
-                    eprintln!("asynchronous projections: {e}");
+}
+
+/// What a write left uncomposed (03 §6.2; 0083 A9): a write composes what it wrote when it
+/// commits, so this finds work only after a request died between its two transactions or a
+/// composition failed.
+async fn composition(app: triplespace_api_action::App) {
+    let mut every = tokio::time::interval(WORKER_IDLE);
+    loop {
+        every.tick().await;
+        if let Err(e) = app.compose_behind().await {
+            eprintln!("composition: {e}");
+        }
+    }
+}
+
+/// The update stream's housekeeping (02 §6.2; 03 §4.11): streams follow their tenants'
+/// `updates.enabled`, and deltas past `updates.retention` are swept, the first on every
+/// pass and the second on every sixtieth, which is hourly.
+async fn update_streams(app: triplespace_api_action::App) {
+    let mut every = tokio::time::interval(PROBE_EVERY);
+    let mut pass: u32 = 0;
+    loop {
+        every.tick().await;
+        let client = match app.pool().get().await {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("update stream: {e}");
+                continue;
+            }
+        };
+        if let Err(e) = triplespace_rdf::updates::reconcile(&**client).await {
+            eprintln!("update stream: {e}");
+        }
+        if pass.is_multiple_of(60)
+            && let Err(e) = triplespace_rdf::updates::sweep(&**client).await
+        {
+            eprintln!("update stream: retention sweep: {e}");
+        }
+        pass = pass.wrapping_add(1);
+    }
+}
+
+/// One of the workers over the work queue (03 §6.1). Each runs a pass, then goes again at
+/// once while there is work and waits when there is none; the queue's per-tenant locks share
+/// the tenants between them. A consumer's failure is logged once per batch and recorded on
+/// the items, which are retried a bounded number of times.
+async fn worker(n: usize, app: triplespace_api_action::App) {
+    loop {
+        match app.work_once().await {
+            Ok(ran) => {
+                for f in &ran.failures {
+                    eprintln!(
+                        "worker {n}: {} for tenant {:?} failed on {} item(s): {}",
+                        f.consumer,
+                        f.tenant,
+                        f.ids.len(),
+                        f.error
+                    );
+                }
+                if ran.idle() {
+                    tokio::time::sleep(WORKER_IDLE).await;
                 }
             }
-        });
-    }
-    // What a write left uncomposed (03 §6.2; 0083 A9): a write composes what it wrote when
-    // it commits, so this finds work only after a request died between its two
-    // transactions or a composition failed.
-    {
-        let app = app.clone();
-        tokio::spawn(async move {
-            let mut every = tokio::time::interval(WORKER_IDLE);
-            loop {
-                every.tick().await;
-                if let Err(e) = app.compose_behind().await {
-                    eprintln!("composition: {e}");
-                }
+            Err(e) => {
+                eprintln!("worker {n}: {e}");
+                tokio::time::sleep(WORKER_IDLE).await;
             }
-        });
+        }
     }
-    // The update stream's housekeeping (02 §6.2; 03 §4.11): streams follow their tenants'
-    // `updates.enabled`, and deltas past `updates.retention` are swept, the first on
-    // every pass and the second on every sixtieth, which is hourly.
-    {
-        let app = app.clone();
-        tokio::spawn(async move {
-            let mut every = tokio::time::interval(PROBE_EVERY);
-            let mut pass: u32 = 0;
-            loop {
-                every.tick().await;
-                let client = match app.pool().get().await {
-                    Ok(c) => c,
-                    Err(e) => {
-                        eprintln!("update stream: {e}");
-                        continue;
-                    }
-                };
-                if let Err(e) = triplespace_rdf::updates::reconcile(&**client).await {
-                    eprintln!("update stream: {e}");
-                }
-                if pass.is_multiple_of(60)
-                    && let Err(e) = triplespace_rdf::updates::sweep(&**client).await
-                {
-                    eprintln!("update stream: retention sweep: {e}");
-                }
-                pass = pass.wrapping_add(1);
-            }
-        });
-    }
-    idle_batches(app);
-    // The workers over the work queue (03 §6.1). Each runs a pass, then goes again at once
-    // while there is work and waits when there is none; the queue's per-tenant locks share
-    // the tenants between them. A consumer's failure is logged once per batch and recorded
-    // on the items, which are retried a bounded number of times.
+}
+
+/// The projections' own background work: the asynchronous steps, the housekeeping that goes
+/// by the settings they hold, and the workers.
+fn background(works: &mut Works, app: &triplespace_api_action::App, workers: usize) {
+    works.on(app, addressing);
+    works.on(app, composition);
+    works.on(app, update_streams);
+    works.on(app, idle_batches);
     for n in 0..workers {
-        let app = app.clone();
-        tokio::spawn(async move {
-            loop {
-                match app.work_once().await {
-                    Ok(ran) => {
-                        for f in &ran.failures {
-                            eprintln!(
-                                "worker {n}: {} for tenant {:?} failed on {} item(s): {}",
-                                f.consumer,
-                                f.tenant,
-                                f.ids.len(),
-                                f.error
-                            );
-                        }
-                        if ran.idle() {
-                            tokio::time::sleep(WORKER_IDLE).await;
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("worker {n}: {e}");
-                        tokio::time::sleep(WORKER_IDLE).await;
-                    }
-                }
-            }
-        });
+        works.on(app, move |app| worker(n, app));
     }
 }
 
@@ -531,7 +527,7 @@ async fn run() -> Result<()> {
     }
     let key = triplespace_cli::common::signing_key(&args.key_file)?;
     let secret = triplespace_accounts_secret(&key);
-    let client = triplespace_cli::common::connect(&args.database).await?;
+    let client = triplespace_cli::common::connect_to_log(&args.database).await?;
     // A database behind this binary's migrations would answer every read that touches a
     // missing table with an internal error; refuse up front and name the fix.
     // One ahead of them would be read and written by code that does not know its
@@ -557,7 +553,9 @@ async fn run() -> Result<()> {
                 .join(", ")
         );
     }
-    let farm = triplespace_cli::common::farm_of(&client).await?;
+    // From the log, since the server starts whatever state the views are in: it answers 503
+    // until a rebuild that emptied them has ended (0013 A133).
+    let (farm, tenants) = triplespace_cli::common::registered_at(&args.database).await?;
     // Sessions and sealed secrets derive from the key, and the log is signed with it: a
     // server with another's would serve logins that hold nowhere else and sign nothing
     // (01 §4.3; 0006 A75). Development, where a copy may be tried without the instance's
@@ -576,7 +574,7 @@ async fn run() -> Result<()> {
         eprintln!("key: warning: {why}. Nothing is signed, and logins hold on this server only");
         signs = false;
     }
-    let auth_base = auth_base(&client, &farm, args.auth_base.as_deref()).await?;
+    let auth_base = auth_base(&tenants, &farm, args.auth_base.as_deref())?;
     let l1 = l1(&args, mode)?;
     if l1.configured() {
         l1.set_epoch(
@@ -634,15 +632,17 @@ async fn run() -> Result<()> {
         let notify = args.notify_database.as_ref().unwrap_or(&args.database);
         tokio::spawn(deliver(app.clone(), notify.clone(), transport));
     }
-    background(&app, args.workers).await;
+    probes(&app).await;
+    // What reads the views or writes by them, which runs while they are whole (0013 A133).
+    let mut works = Works::default();
+    background(&mut works, &app, args.workers);
     // The signing worker (01 §4.2; 0006 A74): the log's heads and sealed segments, signed
     // with the instance key as it grows. A process that runs no workers signs nothing.
     if signs {
-        tokio::spawn(triplespace_cli::signer::run_forever(
-            args.database.clone(),
-            key,
-            app.config().farm.clone(),
-        ));
+        let (database, farm) = (args.database.clone(), app.config().farm.clone());
+        works.add(move || {
+            triplespace_cli::signer::run_forever(database.clone(), key.clone(), farm.clone())
+        });
     }
     // The purge queue's consumer (03 §9.6; 0056 A30): the cache in front of the instance
     // is told what a restriction, an erasure or a purge made stale.
@@ -702,14 +702,10 @@ async fn run() -> Result<()> {
     // The job that destroys bytes (12 §5.3): a hash an erasure left with no reference is
     // deleted as soon as the erasure commits, and the sweeps of lapsed stash entries and
     // unreferenced objects run hourly.
-    tokio::spawn(triplespace_api_action::blob_worker::run_forever(
-        app.clone(),
-    ));
+    works.on(&app, triplespace_api_action::blob_worker::run_forever);
     // A dump that is withdrawn has its tag queued, so a proxy that keeps its files drops
     // them (09 §9.7; 0118 A28).
-    tokio::spawn(triplespace_api_action::dump_worker::run_forever(
-        app.clone(),
-    ));
+    works.on(&app, triplespace_api_action::dump_worker::run_forever);
     // L0 serves what can go stale only while it hears the projections' changes (03 §9.2;
     // 0014 A38).
     tokio::spawn(triplespace_api_action::l0::listen(
@@ -720,6 +716,7 @@ async fn run() -> Result<()> {
     // connect as the public API (0013 §4, A101). An adoption, which appends to accounts
     // partitions, is run by `triplespace adopt` as the owner until it joins the queue.
     job_runners(
+        &mut works,
         &app,
         &args,
         &[(
@@ -727,6 +724,7 @@ async fn run() -> Result<()> {
             triplespace_api_rest::export_job::export_work(app.clone()),
         )],
     )?;
+    tokio::spawn(works.run_while_whole(app.clone()));
     if let Some(admin) = &args.admin_listen {
         let admin_router =
             axum::Router::new().route("/healthz", axum::routing::get(|| async { "ok" }));
@@ -884,48 +882,55 @@ async fn report_privacy(pools: &triplespace_db::pool::Pools) {
 /// followers alone, on the accounts login, since a follower reads its upstream password
 /// from `private` (0092 §10; 0013 A103).
 fn job_runners(
+    works: &mut Works,
     app: &triplespace_api_action::App,
     args: &Args,
-    works: &[(
+    kinds: &[(
         triplespace_api_ingest::jobs::Kind,
         std::sync::Arc<dyn triplespace_api_ingest::jobs::Work>,
     )],
 ) -> Result<()> {
     use triplespace_api_ingest::jobs::{Runner, run_forever};
-    let farm = &app.config().farm;
+    let mut add = |database: &str, runner: Runner| -> Result<()> {
+        // Each start makes a store of its own; one is made here to say what is wrong with it
+        // before the server serves.
+        let made = {
+            let (database, farm) = (database.to_owned(), app.config().farm.clone());
+            move || triplespace_cli::common::store(&database, &farm)
+        };
+        made().with_context(|| runner.name.clone())?;
+        works.add(move || {
+            let (made, runner) = (made(), runner.clone());
+            async move {
+                match made {
+                    Ok((store, pipeline)) => {
+                        let now = triplespace_cli::common::now;
+                        run_forever(store, pipeline, runner, WORKER_IDLE, now).await;
+                    }
+                    Err(e) => eprintln!("{}: {e:#}", runner.name),
+                }
+            }
+        });
+        Ok(())
+    };
     for i in 0..args.job_runners {
-        let (store, pipeline) =
-            triplespace_cli::common::store(&args.database, farm).context("job runner")?;
         let mut runner = triplespace_cli::job_work::with_loads(
             Runner::new(format!("runner {i}")).with_dumps(&args.dumps_dir),
             &args.database,
         );
-        for (kind, work) in works {
+        for (kind, work) in kinds {
             runner = runner.with_work(*kind, work.clone());
         }
-        tokio::spawn(run_forever(
-            store,
-            pipeline,
-            runner,
-            WORKER_IDLE,
-            triplespace_cli::common::now,
-        ));
+        add(&args.database, runner)?;
     }
     if args.job_runners > 0 {
         let accounts = args.accounts_database.as_deref().unwrap_or(&args.database);
-        let (store, pipeline) =
-            triplespace_cli::common::store(accounts, farm).context("follower runner")?;
-        tokio::spawn(run_forever(
-            store,
-            pipeline,
-            triplespace_cli::job_work::with_followers(
-                Runner::only("runner follow"),
-                accounts,
-                &args.key_file,
-            ),
-            WORKER_IDLE,
-            triplespace_cli::common::now,
-        ));
+        let runner = triplespace_cli::job_work::with_followers(
+            Runner::only("runner follow"),
+            accounts,
+            &args.key_file,
+        );
+        add(accounts, runner)?;
     }
     Ok(())
 }
@@ -944,12 +949,11 @@ fn triplespace_accounts_secret(key: &ed25519_dalek::SigningKey) -> triplespace_a
 
 /// The auth base (0089 §1): required once there is a second tenant, and neither a tenant
 /// base nor the farm base.
-async fn auth_base(
-    client: &tokio_postgres::Client,
+fn auth_base(
+    tenants: &[triplespace_projections::tenants::TenantEntry],
     farm: &triplespace_projections::Farm,
     given: Option<&str>,
 ) -> Result<Option<String>> {
-    let tenants = triplespace_api_action::tenant::registered(client).await?;
     let auth_base = given.filter(|a| !a.is_empty()).map(str::to_owned);
     match &auth_base {
         None if tenants.len() > 1 => bail!(

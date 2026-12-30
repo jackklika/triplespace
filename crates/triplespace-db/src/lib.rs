@@ -16,7 +16,8 @@
 //!   query that runs too long or whose caller has gone;
 //! - [`lease`]: one connection per pool for each request, which its units of work share;
 //! - [`routing`]: read-your-writes across replicas by LSN (0013 §7);
-//! - [`projection_state`]: `ops.projection_state`, how far each projection has replayed.
+//! - [`projection_state`]: `ops.projection_state`, how far each projection has replayed;
+//! - [`rebuild`]: `ops.rebuild`, the mark of a rebuild that has not finished.
 //!
 //! Tests run against a real database named by `TRIPLESPACE_TEST_DATABASE_URL`.
 
@@ -27,6 +28,7 @@ pub mod ops;
 pub mod pool;
 pub mod private;
 pub mod projection_state;
+pub mod rebuild;
 pub mod routing;
 pub mod scratch;
 pub mod stores;
@@ -422,6 +424,10 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         name: "0096_hidden_text",
         sql: include_str!("../migrations/0096_hidden_text.sql"),
+    },
+    Migration {
+        name: "0097_rebuild_mark",
+        sql: include_str!("../migrations/0097_rebuild_mark.sql"),
     },
 ];
 

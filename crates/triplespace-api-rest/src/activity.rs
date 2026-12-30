@@ -513,6 +513,8 @@ struct Subscription {
     /// The caller as last resolved.
     caller: Caller,
     holding: Option<Holding>,
+    /// The views as the stream began on them ([`triplespace_projections::tenants::whole`]).
+    views: Option<i64>,
     /// Where the next poll reads from.
     marks: feed::Marks,
     /// The marks as of the last event sent: the next event's ID once its row is added.
@@ -522,7 +524,8 @@ struct Subscription {
 
 /// The next `change` event of a stream: the next row read, or, when none is left, the
 /// rows written since the marks, looked for once a [`POLL`] until there are some. `None`
-/// ends the stream, on a database failure; the consumer resumes from its last event's ID.
+/// ends the stream, on a database failure or once a rebuild has emptied the views (0013
+/// A133); the consumer resumes from its last event's ID.
 async fn next_change(
     mut sub: Subscription,
 ) -> Option<(Result<SseEvent, Infallible>, Subscription)> {
@@ -590,6 +593,15 @@ async fn next_change(
                 )
                 .await
                 .ok()?;
+            }
+            // What a rebuild has made again of the views it emptied may lack what hides
+            // it: the stream ends, and a new subscription is answered when the views are
+            // whole (0013 A133).
+            if !triplespace_projections::tenants::still_whole(&**client, sub.views)
+                .await
+                .ok()?
+            {
+                return None;
             }
         }
         drop(client);
@@ -668,6 +680,10 @@ pub async fn stream(
             Err(e) => return internal(&e),
         },
     };
+    let views = match triplespace_projections::tenants::whole(ctx.db()).await {
+        Ok(v) => v,
+        Err(e) => return internal(&e),
+    };
     let sub = Subscription {
         app,
         tenant: ctx.tenant.clone(),
@@ -677,6 +693,7 @@ pub async fn stream(
         credentials: headers.clone(),
         caller: ctx.caller.clone(),
         holding,
+        views,
         sent: marks.clone(),
         marks,
         queue: VecDeque::new(),

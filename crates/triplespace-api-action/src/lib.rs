@@ -13,7 +13,8 @@
 //! - `GET /wiki/Special:EntityData/{id}.json` and `GET /entity/{id}` (0001 §1; 0002 §4).
 //!
 //! Every request is served for the tenant its `Host` names (0056 §10): an unregistered
-//! host is 421, unless the server runs in development mode with a fallback tenant.
+//! host is 421, unless the server runs in development mode with a fallback tenant, and
+//! every tenant's is 503 while a rebuild has not finished the views ([`rebuilding`]).
 //! Writes run the path of 0013 §7 as far as the milestone builds it: identity and
 //! permissions ([`triplespace_accounts`]), the CSRF token, the base-offset check and the
 //! append with inline projections ([`scatter_ingest::write`]). Rate limits, ACLs beyond
@@ -50,6 +51,7 @@ pub mod prefs;
 pub mod purge_hook;
 pub mod purge_keep;
 pub mod rate;
+pub mod rebuilding;
 pub mod reports;
 pub mod response;
 pub mod rest_actor;
@@ -228,6 +230,10 @@ pub fn router_with(app: App, extra: Router<App>) -> Router {
         .layer(axum::middleware::from_fn_with_state(
             app.clone(),
             forwarded::layer,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            app.clone(),
+            rebuilding::layer,
         ))
         .layer(axum::middleware::from_fn(lease_scope))
         .with_state(app)
